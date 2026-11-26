@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createClassifier } from "./classify.js";
-import { computeDiff, GitError } from "./diff.js";
+import { computeDiff, git } from "./diff.js";
 import { runStryker } from "./engines/stryker.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
 
@@ -38,17 +38,18 @@ export function runCheck(options: CheckOptions): Verdict {
       head: options.head,
     });
   } catch (error) {
-    if (!(error instanceof GitError)) throw error;
     return buildVerdict({
       ...common,
       base: null,
       head: null,
-      error: { code: "git", message: error.message },
+      error: { code: "git", message: (error as Error).message },
       durationMs: elapsed(),
     });
   }
 
-  const classify = createClassifier(options.testGlobs ?? readTestGlobs(diff.root));
+  const classify = createClassifier(
+    options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined),
+  );
   const sources = diff.files.filter(
     (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
   );
@@ -82,10 +83,13 @@ export function runCheck(options: CheckOptions): Verdict {
   });
 }
 
-function readTestGlobs(root: string): string[] | undefined {
+function readTestGlobs(root: string, head: string | undefined): string[] | undefined {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const text = head
+      ? git(root, ["show", `${head}:package.json`])
+      : readFileSync(join(root, "package.json"), "utf8");
+    raw = JSON.parse(text);
   } catch {
     return undefined;
   }

@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VERSION } from "../src/version.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
-const bin = new URL("../dist/main.js", import.meta.url).pathname;
+const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
 const schema = JSON.parse(
   readFileSync(new URL("../../../schema/verdict.v1.json", import.meta.url), "utf8"),
 );
@@ -54,8 +55,23 @@ describe("sniff check", () => {
     expect(validate(JSON.parse(result.stdout))).toBe(true);
   });
 
+  it("exits 2 with an error verdict for a quoted emoji source path", () => {
+    repo.git("checkout", "--", "src/a.ts");
+    repo.write('src/"🐶".ts', "export const dog = 1;\n");
+    repo.commit("head");
+    const result = sniff(["check", "--base", base, "--head", "HEAD"], repo.dir);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout).error.code).toBe("engine_missing");
+  });
+
   it("rejects bad usage", () => {
     expect(sniff(["check", "--threshold", "2"], repo.dir).status).toBe(2);
+    const ok = ["check", "--no-mutation", "--base", base];
+    expect(sniff([...ok, "--threshold", ""], repo.dir).status).toBe(2);
+    expect(sniff([...ok, "--threshold", "  "], repo.dir).status).toBe(2);
+    expect(
+      sniff(["check", "--no-mutation", "--threshold", "0", "--base", base], repo.dir).status,
+    ).toBe(0);
     expect(sniff(["check", "--bogus"], repo.dir).status).toBe(2);
   });
 });
