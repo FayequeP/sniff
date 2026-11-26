@@ -13,7 +13,7 @@ import { delimiter, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Verdict } from "../../src/verdict.js";
-import { buildFixtureRepo, type FixtureRepo, runSniff } from "./harness.js";
+import { buildFixtureRepo, FIXTURES_DIR, type FixtureRepo, runSniff } from "./harness.js";
 
 const hasMutmut =
   spawnSync("python3", ["-I", "-c", "import mutmut"], { encoding: "utf8" }).status === 0;
@@ -144,5 +144,27 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
       process.env.PATH = path;
       rmSync(bin, { recursive: true, force: true });
     }
+  });
+
+  it("skips a touched file the project excludes with do_not_mutate", () => {
+    const pyproject = readFileSync(
+      join(FIXTURES_DIR, "py-pytest-strong", "base", "pyproject.toml"),
+      "utf8",
+    ).replace(
+      'source_paths = ["app"]',
+      'source_paths = ["app"]\ndo_not_mutate = ["app/excluded.py"]',
+    );
+    const verdict = sniff(
+      "py-pytest-strong",
+      { "pyproject.toml": pyproject, "app/excluded.py": "def double(x):\n    return x * 2\n" },
+      true,
+    );
+    expect(verdict.error).toBeNull();
+    expect(verdict.status).toBe("skipped");
+    expect(verdict.skipped).toContainEqual({
+      file: "app/excluded.py",
+      lines: [1, 2],
+      reason: "no_mutants",
+    });
   });
 });

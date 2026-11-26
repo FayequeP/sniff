@@ -160,9 +160,7 @@ export function runMutmut(options: MutmutOptions): EngineResult {
       return fail("engine_failed", `sniff could not read mutmut's results:\n${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout) as MutantMap;
     const nothingMatched =
-      mapped.matched === 0 &&
-      mapped.meta_files > 0 &&
-      `${run.stdout}${run.stderr}`.includes(NO_MATCH);
+      run.status === 1 && mapped.matched === 0 && `${run.stdout}${run.stderr}`.includes(NO_MATCH);
     if (run.status !== 0 && !nothingMatched) {
       return fail(
         "engine_failed",
