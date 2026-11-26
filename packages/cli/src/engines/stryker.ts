@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { ChangedFile, LineRange } from "../diff.js";
 import type { Mutant, MutantCounts, VerdictError } from "../verdict.js";
-
-export const REPORT_PATH = "reports/mutation/mutation.json";
 
 const CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap(
   (name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`),
@@ -82,15 +82,17 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
     const local = relative(cwd, resolve(root, file.path));
     if (local.startsWith("..") || isAbsolute(local) || file.ranges.length === 0) continue;
     rangesByPath.set(resolve(root, file.path), file.ranges);
-    const posix = local.split(sep).join("/");
-    for (const { start, end } of file.ranges) mutate.push(`${posix}:${start}-${end}`);
+    mutate.push(
+      local
+        .split(sep)
+        .join("/")
+        .replace(/[*?[{(]/g, "[$&]"),
+    );
   }
   if (mutate.length === 0) return { version: null, counts, mutants: [], error: null };
 
-  const deps = readDependencies(cwd);
-  const runner = CONFIG_FILES.some((name) => existsSync(join(cwd, name)))
-    ? undefined
-    : RUNNERS.find((name) => name in deps);
+  const configName = CONFIG_FILES.find((name) => existsSync(join(cwd, name)));
+  const runner = configName ? undefined : RUNNERS.find((name) => name in readDependencies(cwd));
   const require = createRequire(join(cwd, "package.json"));
   const missing = [CORE, ...(runner ? [`@stryker-mutator/${runner}-runner`] : [])].filter(
     (name) => !resolves(require, `${name}/package.json`),
@@ -98,7 +100,7 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
   if (missing.length > 0) {
     return fail(
       "engine_missing",
-      `StrykerJS is not installed in ${cwd}; install it with: ${installCommand(root, cwd, missing)}`,
+      `StrykerJS is not installed in this project; install it with: ${installCommand(root, cwd, missing)}`,
     );
   }
 
@@ -107,47 +109,80 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
     version: string;
     bin: { stryker: string };
   };
-  const reportFile = join(cwd, REPORT_PATH);
-  rmSync(reportFile, { force: true });
-  const run = spawnSync(
-    process.execPath,
-    [
-      join(dirname(corePath), core.bin.stryker),
-      "run",
-      "--mutate",
-      mutate.join(","),
-      "--reporters",
-      "json,clear-text",
-      ...(runner ? ["--testRunner", runner] : []),
-    ],
-    { cwd, stdio: ["ignore", 2, 2] },
-  );
-  if (!existsSync(reportFile)) {
-    const reason = run.error ? run.error.message : `exit code ${run.status ?? run.signal}`;
-    return fail(
-      "engine_failed",
-      `Stryker ${core.version} wrote no ${REPORT_PATH} (${reason}); see its output above.`,
-      core.version,
+  const scratch = mkdtempSync(join(tmpdir(), "sniff-stryker-"));
+  let report: z.infer<typeof Report>;
+  try {
+    const reportFile = join(scratch, "mutation.json");
+    const configFile = join(scratch, "stryker.config.mjs");
+    let user = "const user = {};";
+    if (configName?.endsWith(".json")) {
+      try {
+        user = `const user = ${JSON.stringify(JSON.parse(readFileSync(join(cwd, configName), "utf8")))};`;
+      } catch (error) {
+        return fail(
+          "engine_failed",
+          `Cannot read ${configName}: ${(error as Error).message}`,
+          core.version,
+        );
+      }
+    } else if (configName) {
+      user = `import user from ${JSON.stringify(pathToFileURL(join(cwd, configName)).href)};`;
+    }
+    const overrides = {
+      mutate,
+      reporters: ["json", "clear-text"],
+      jsonReporter: { fileName: reportFile },
+      incremental: false,
+      ...(runner ? { testRunner: runner } : {}),
+    };
+    writeFileSync(
+      configFile,
+      `${user}\nexport default { ...user, ...${JSON.stringify(overrides)}, thresholds: { high: 80, low: 60, ...user.thresholds, break: null } };\n`,
     );
-  }
-
-  const parsed = Report.safeParse(JSON.parse(readFileSync(reportFile, "utf8")));
-  if (!parsed.success) {
-    return fail(
-      "engine_failed",
-      `Unrecognized Stryker report ${REPORT_PATH}: ${z.prettifyError(parsed.error)}`,
-      core.version,
+    const run = spawnSync(
+      process.execPath,
+      [join(dirname(corePath), core.bin.stryker), "run", configFile],
+      { cwd, stdio: ["ignore", 2, 2] },
     );
+    if (run.status !== 0 || !existsSync(reportFile)) {
+      const reason = run.error ? run.error.message : `exit code ${run.status ?? run.signal}`;
+      return fail(
+        "engine_failed",
+        `Stryker ${core.version} failed (${reason}); see its output above.`,
+        core.version,
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(reportFile, "utf8"));
+    } catch (error) {
+      return fail(
+        "engine_failed",
+        `Cannot read the Stryker report: ${(error as Error).message}`,
+        core.version,
+      );
+    }
+    const parsed = Report.safeParse(raw);
+    if (!parsed.success) {
+      return fail(
+        "engine_failed",
+        `Unrecognized Stryker report: ${z.prettifyError(parsed.error)}`,
+        core.version,
+      );
+    }
+    report = parsed.data;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 
   const testNames = new Map(
-    Object.entries(parsed.data.testFiles ?? {}).flatMap(([file, { tests }]) =>
+    Object.entries(report.testFiles ?? {}).flatMap(([file, { tests }]) =>
       tests.map((test) => [test.id, file ? `${file} › ${test.name}` : test.name] as const),
     ),
   );
   const mutants: Mutant[] = [];
   let untested = 0;
-  for (const [reportPath, { source, mutants: results }] of Object.entries(parsed.data.files)) {
+  for (const [reportPath, { source, mutants: results }] of Object.entries(report.files)) {
     const absolute = resolve(cwd, reportPath);
     const ranges = rangesByPath.get(absolute);
     if (!ranges) continue;

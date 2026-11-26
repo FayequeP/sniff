@@ -1,35 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ChangedFile } from "../src/diff.js";
-import { REPORT_PATH, runStryker } from "../src/engines/stryker.js";
+import { runStryker } from "../src/engines/stryker.js";
+import { cannedReport, installFakeStryker, writeFile } from "./helpers/fake-stryker.js";
 
-const FAKE_BIN = `const fs = require("node:fs");
-fs.writeFileSync("argv.json", JSON.stringify(process.argv.slice(2)));
-if (fs.existsSync("canned.json")) {
-  fs.mkdirSync("reports/mutation", { recursive: true });
-  fs.copyFileSync("canned.json", "${REPORT_PATH}");
-}
-process.exitCode = fs.existsSync("exit-code") ? Number(fs.readFileSync("exit-code", "utf8")) : 0;
-`;
-
-const SOURCE = "export function f(a: number) {\n  return a > 1;\n}\nexport const g = 1;\n";
+const SOURCE =
+  "export function f(a: number) {\n  return a > 1;\n}\nexport const xs = [\n  1,\n];\n";
 
 let dir: string;
-
-function write(path: string, content: string): void {
-  mkdirSync(dirname(join(dir, path)), { recursive: true });
-  writeFileSync(join(dir, path), content);
-}
-
-function installFake(pkg: string, at = ""): void {
-  write(
-    join(at, "node_modules", pkg, "package.json"),
-    JSON.stringify({ name: pkg, version: "10.1.1", bin: { stryker: "bin/stryker.cjs" } }),
-  );
-  write(join(at, "node_modules", pkg, "bin/stryker.cjs"), FAKE_BIN);
-}
+const write = (path: string, content: string) => writeFile(dir, path, content);
 
 function mutant(status: string, line: number, extra: Record<string, unknown> = {}) {
   return {
@@ -42,20 +23,13 @@ function mutant(status: string, line: number, extra: Record<string, unknown> = {
   };
 }
 
-function canned(mutants: unknown[], at = "", file = "src/f.ts"): void {
-  write(
-    join(at, "canned.json"),
-    JSON.stringify({
-      schemaVersion: "2",
-      files: { [file]: { language: "typescript", source: SOURCE, mutants } },
-      testFiles: { "src/f.test.ts": { tests: [{ id: "0", name: "f > compares" }] } },
-    }),
-  );
-}
+const canned = (mutants: unknown[], at = "") =>
+  write(join(at, "canned.json"), cannedReport("src/f.ts", SOURCE, mutants));
 
 const changed: ChangedFile[] = [{ path: "src/f.ts", status: "M", ranges: [{ start: 2, end: 2 }] }];
 const run = (files = changed, cwd = dir) => runStryker({ root: dir, cwd, files });
-const argv = (at = "") => JSON.parse(readFileSync(join(dir, at, "argv.json"), "utf8")) as string[];
+const config = (at = "") =>
+  JSON.parse(readFileSync(join(dir, at, "config.dump.json"), "utf8")) as Record<string, unknown>;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "sniff-stryker-"));
@@ -77,7 +51,8 @@ describe("runStryker", () => {
   it("reports engine_missing with the npm install command for core and the detected runner", () => {
     expect(run().error).toEqual({
       code: "engine_missing",
-      message: `StrykerJS is not installed in ${dir}; install it with: npm install --save-dev @stryker-mutator/core @stryker-mutator/vitest-runner`,
+      message:
+        "StrykerJS is not installed in this project; install it with: npm install --save-dev @stryker-mutator/core @stryker-mutator/vitest-runner",
     });
   });
 
@@ -87,9 +62,8 @@ describe("runStryker", () => {
     expect(run().error?.message).toMatch(/install it with: pnpm add -D @stryker-mutator\/core$/);
   });
 
-  it("passes one range per hunk, the reporters and the detected runner", () => {
-    installFake("@stryker-mutator/core");
-    installFake("@stryker-mutator/vitest-runner");
+  it("selects whole changed files as literal paths and detects the runner", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
     canned([]);
     const files: ChangedFile[] = [
       {
@@ -100,31 +74,56 @@ describe("runStryker", () => {
           { start: 4, end: 5 },
         ],
       },
-      { path: "src/new file.ts", status: "A", ranges: [{ start: 1, end: 3 }] },
+      { path: "src/a,b.ts", status: "A", ranges: [{ start: 1, end: 3 }] },
+      { path: "src/routes/[id]/{x}(y)*?.ts", status: "A", ranges: [{ start: 1, end: 1 }] },
     ];
     expect(run(files)).toMatchObject({ version: "10.1.1", error: null });
-    expect(argv()).toEqual([
-      "run",
-      "--mutate",
-      "src/f.ts:2-2,src/f.ts:4-5,src/new file.ts:1-3",
-      "--reporters",
-      "json,clear-text",
-      "--testRunner",
-      "vitest",
-    ]);
+    expect(config()).toMatchObject({
+      mutate: ["src/f.ts", "src/a,b.ts", "src/routes/[[]id]/[{]x}[(]y)[*][?].ts"],
+      reporters: ["json", "clear-text"],
+      incremental: false,
+      testRunner: "vitest",
+      thresholds: { high: 80, low: 60, break: null },
+    });
   });
 
-  it("omits --testRunner when the project has a stryker config", () => {
-    installFake("@stryker-mutator/core");
-    write("stryker.config.json", "{}");
+  it("wraps a JSON config, forcing a fresh run and a private report without touching the user's", () => {
+    installFakeStryker(dir);
+    write(
+      "stryker.config.json",
+      JSON.stringify({
+        testRunner: "jest",
+        incremental: true,
+        jsonReporter: { fileName: "custom/report.json" },
+        thresholds: { high: 90, low: 70, break: 95 },
+      }),
+    );
+    write("reports/mutation/mutation.json", "user's report");
+    canned([]);
+    expect(run().error).toBeNull();
+    const effective = config();
+    expect(effective).toMatchObject({
+      testRunner: "jest",
+      incremental: false,
+      thresholds: { high: 90, low: 70, break: null },
+    });
+    const reportFile = (effective.jsonReporter as { fileName: string }).fileName;
+    expect(reportFile.startsWith(dir)).toBe(false);
+    expect(existsSync(reportFile)).toBe(false);
+    expect(readFileSync(join(dir, "reports/mutation/mutation.json"), "utf8")).toBe("user's report");
+    expect(existsSync(join(dir, "custom"))).toBe(false);
+  });
+
+  it("wraps a JavaScript config", () => {
+    installFakeStryker(dir);
+    write("stryker.config.mjs", 'export default { testRunner: "mocha", incremental: true };');
     canned([]);
     run();
-    expect(argv()).not.toContain("--testRunner");
+    expect(config()).toMatchObject({ testRunner: "mocha", incremental: false });
   });
 
   it("keeps only mutants that start on changed lines and maps every status", () => {
-    installFake("@stryker-mutator/core");
-    installFake("@stryker-mutator/vitest-runner");
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
     canned([
       mutant("Survived", 2, { coveredBy: ["0"], testsCompleted: 1 }),
       mutant("NoCoverage", 2, { coveredBy: [] }),
@@ -154,50 +153,77 @@ describe("runStryker", () => {
     ]);
   });
 
+  it("keeps a multi-line mutant that starts on a changed line and ends outside it", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    const array = {
+      id: "a",
+      mutatorName: "ArrayDeclaration",
+      replacement: "[]",
+      status: "Survived",
+      coveredBy: ["0"],
+      testsCompleted: 1,
+      location: { start: { line: 4, column: 19 }, end: { line: 6, column: 2 } },
+    };
+    canned([
+      array,
+      {
+        ...array,
+        id: "b",
+        location: { start: { line: 3, column: 1 }, end: { line: 4, column: 2 } },
+      },
+    ]);
+    const result = run([{ path: "src/f.ts", status: "M", ranges: [{ start: 4, end: 4 }] }]);
+    expect(result.mutants).toEqual([
+      expect.objectContaining({ line: 4, endLine: 6, original: "[\n  1,\n]" }),
+    ]);
+  });
+
   it("runs in a subdirectory and reports paths relative to the repository root", () => {
     write("pkg/package.json", "{}");
     write("pkg/stryker.config.json", "{}");
-    installFake("@stryker-mutator/core", "pkg");
+    installFakeStryker(join(dir, "pkg"));
     canned([mutant("Survived", 2, { coveredBy: [] })], "pkg");
     const files: ChangedFile[] = [
       { path: "pkg/src/f.ts", status: "M", ranges: [{ start: 2, end: 2 }] },
       { path: "other/x.ts", status: "M", ranges: [{ start: 1, end: 1 }] },
     ];
     const result = run(files, join(dir, "pkg"));
-    expect(argv("pkg")).toContain("src/f.ts:2-2");
+    expect(config("pkg").mutate).toEqual(["src/f.ts"]);
     expect(result.mutants.map((m) => m.file)).toEqual(["pkg/src/f.ts"]);
   });
 
-  it("trusts a fresh report even when Stryker exits non-zero for its own break threshold", () => {
-    installFake("@stryker-mutator/core");
-    installFake("@stryker-mutator/vitest-runner");
+  it("fails with engine_failed when Stryker exits non-zero, even with a report", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
     canned([mutant("Killed", 2)]);
-    write("exit-code", "1");
-    expect(run()).toMatchObject({ error: null, counts: { killed: 1 } });
-  });
-
-  it("deletes a stale report and fails with engine_failed when Stryker writes none", () => {
-    installFake("@stryker-mutator/core");
-    installFake("@stryker-mutator/vitest-runner");
-    write(REPORT_PATH, "{}");
     write("exit-code", "1");
     expect(run().error).toEqual({
       code: "engine_failed",
-      message: `Stryker 10.1.1 wrote no ${REPORT_PATH} (exit code 1); see its output above.`,
+      message: "Stryker 10.1.1 failed (exit code 1); see its output above.",
     });
-    expect(existsSync(join(dir, REPORT_PATH))).toBe(false);
   });
 
-  it("fails with engine_failed on a report it cannot read", () => {
-    installFake("@stryker-mutator/core");
-    installFake("@stryker-mutator/vitest-runner");
+  it("fails with engine_failed when Stryker writes no report", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    expect(run().error?.code).toBe("engine_failed");
+  });
+
+  it("turns a truncated report into engine_failed", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    write("canned.json", '{"files": {');
+    expect(run().error).toMatchObject({
+      code: "engine_failed",
+      message: expect.stringContaining("Cannot read the Stryker report"),
+    });
+  });
+
+  it("fails with engine_failed on a report it does not recognize", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
     canned([mutant("Pending", 2)]);
     expect(run().error?.code).toBe("engine_failed");
   });
 
   it("does not trust survivors whose covering tests never ran", () => {
-    installFake("@stryker-mutator/core");
-    installFake("@stryker-mutator/vitest-runner");
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
     canned([mutant("Survived", 2, { coveredBy: ["0"], testsCompleted: 0 })]);
     expect(run().error).toMatchObject({
       code: "engine_failed",
