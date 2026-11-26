@@ -38,6 +38,7 @@ const DIFF_FLAGS = [
   "--no-relative",
   "--src-prefix=a/",
   "--dst-prefix=b/",
+  "--inter-hunk-context=0",
   "-M",
 ];
 
@@ -111,15 +112,14 @@ export function parseNumstatBinaries(output: string): Set<string> {
   const tokens = output.split("\0");
   const binary = new Set<string>();
   for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (!token) continue;
-    const [added, , path] = token.split("\t");
-    let newPath = path;
+    const record = /^(-|\d+)\t(-|\d+)\t([\s\S]*)$/.exec(tokens[i] ?? "");
+    if (!record) continue;
+    let path = record[3];
     if (path === "") {
       i += 2;
-      newPath = tokens[i];
+      path = tokens[i];
     }
-    if (added === "-" && newPath) binary.add(newPath);
+    if (record[1] === "-" && path) binary.add(path);
   }
   return binary;
 }
@@ -163,16 +163,18 @@ const ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12,
 
 function unquote(quoted: string): string {
   const bytes: number[] = [];
-  const end = quoted.lastIndexOf('"');
-  for (let i = 1; i < end; i++) {
-    const ch = quoted[i] ?? "";
+  const body = quoted.slice(1, quoted.lastIndexOf('"'));
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i] ?? "";
     if (ch !== "\\") {
-      bytes.push(...Buffer.from(ch, "utf8"));
+      const literal = String.fromCodePoint(body.codePointAt(i) ?? 0);
+      bytes.push(...Buffer.from(literal, "utf8"));
+      i += literal.length - 1;
       continue;
     }
-    const next = quoted[++i] ?? "";
+    const next = body[++i] ?? "";
     if (/[0-7]/.test(next)) {
-      bytes.push(Number.parseInt(quoted.slice(i, i + 3), 8));
+      bytes.push(Number.parseInt(body.slice(i, i + 3), 8));
       i += 2;
     } else {
       bytes.push(ESCAPES[next] ?? next.charCodeAt(0));
