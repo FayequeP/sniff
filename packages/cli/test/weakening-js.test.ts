@@ -268,6 +268,24 @@ describe("analyzeJsTests", () => {
     ]);
   });
 
+  it("fails on the net loss when more tests are removed than added", () => {
+    const base = ["a", "b", "c", "d"]
+      .map((n) => `it("${n}", () => {\n  expect(${n}()).toBe(1);\n});\n`)
+      .join("");
+    const head =
+      base.split("});\n").slice(0, 1).join("") +
+      '});\nit("e", () => {\n  expect(other()).toEqual(2);\n});\n';
+    const findings = analyzeJsTests([{ path: "a.test.ts", base, head }]);
+    expect(findings.map((finding) => [finding.test, finding.severity])).toEqual([
+      ["a.test.ts › b", "error"],
+      ["a.test.ts › c", "error"],
+      ["a.test.ts › d", "warning"],
+    ]);
+    expect(findings[0]?.detail).toBe(
+      "3 tests removed and only 1 added in this file, so at least 2 were lost",
+    );
+  });
+
   it("pairs describe.each registrations that share a title template one to one", () => {
     const base =
       'describe.each([[1], [2]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\ndescribe.each([[3]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\n';
