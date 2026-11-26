@@ -66,8 +66,12 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
       repo.git("diff", "--name-only", base, "HEAD").split("\n").filter(Boolean),
     );
     for (const mutant of verdict.mutants) expect(changed).toContain(mutant.file);
-    if (expected.survivors?.length === 0) {
+    if (expected.status === "pass" && expected.survivors?.length === 0) {
       expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
+    }
+    if (expected.status === "skipped") {
+      expect(verdict.score.killRate).toBeNull();
+      expect(verdict.skipped.map((entry) => entry.reason)).toContain("stryker_no_mutants");
     }
   });
 });

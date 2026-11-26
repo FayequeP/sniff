@@ -139,7 +139,13 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
     };
     writeFileSync(
       configFile,
-      `${user}\nexport default { ...user, ...${JSON.stringify(overrides)}, thresholds: { high: 80, low: 60, ...user.thresholds, break: null } };\n`,
+      [
+        user,
+        `const config = { ...user, ...${JSON.stringify(overrides)}, thresholds: { high: 80, low: 60, ...user.thresholds, break: null } };`,
+        'if (config.testRunner === "vitest") config.vitest = { ...config.vitest, related: false };',
+        'if (config.testRunner === "jest") config.jest = { ...config.jest, enableFindRelatedTests: false };',
+        "export default config;\n",
+      ].join("\n"),
     );
     const run = spawnSync(
       process.execPath,
