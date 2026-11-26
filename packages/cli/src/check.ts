@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createClassifier } from "./classify.js";
-import { computeDiff, git } from "./diff.js";
+import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
+import { runStryker } from "./engines/stryker.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
+import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
   cwd: string;
@@ -53,31 +55,54 @@ export function runCheck(options: CheckOptions): Verdict {
   const sources = diff.files.filter(
     (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
   );
-  const mutation = options.mutation !== false;
+  const mutate = options.mutation !== false;
   const python = sources.filter((file) => classify(file.path)?.language === "py");
-  const others = sources.length - python.length;
-  const mutmut =
-    mutation && python.length > 0
-      ? runMutmut({ root: diff.root, projectDir: options.cwd, files: python })
-      : undefined;
-  const error =
-    mutmut?.error ??
-    (mutation && others > 0
-      ? {
-          code: "engine_missing" as const,
-          message: `No mutation engine is available in this build of sniff for ${others} changed source file(s); run with --no-mutation.`,
+  const scripts = sources.filter((file) => !python.includes(file));
+  let stryker: ReturnType<typeof runStryker> | undefined;
+  let mutmut: ReturnType<typeof runMutmut> | undefined;
+  try {
+    if (mutate && sources.length > 0) {
+      withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) => {
+        if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts });
+        if (python.length > 0) {
+          mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python });
         }
-      : null);
+      });
+    }
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+    return buildVerdict({
+      ...common,
+      base: diff.base,
+      head: diff.head,
+      error: { code: "git", message: (error as Error).message },
+      durationMs: elapsed(),
+    });
+  }
+  const results = [stryker, mutmut].filter((result) => result !== undefined);
+  const engines = Object.fromEntries(
+    [
+      ["stryker", stryker?.version],
+      ["mutmut", mutmut?.version],
+    ].filter(([, version]) => version),
+  );
+  const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
+    results.reduce((sum, result) => sum + result.counts[key], 0);
 
   return buildVerdict({
     ...common,
     base: diff.base,
     head: diff.head,
-    engines: mutmut?.version ? { mutmut: mutmut.version } : undefined,
-    counts: mutmut?.counts,
-    mutants: mutmut?.mutants,
-    skipped: mutmut?.skipped,
-    error,
+    engines,
+    counts: {
+      killed: total("killed"),
+      survived: total("survived"),
+      noCoverage: total("noCoverage"),
+      excluded: total("excluded"),
+    },
+    mutants: results.flatMap((result) => result.mutants),
+    skipped: results.flatMap((result) => result.skipped),
+    error: results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
   });
 }
