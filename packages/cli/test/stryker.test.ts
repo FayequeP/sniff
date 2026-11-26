@@ -136,6 +136,25 @@ describe("runStryker", () => {
     expect(existsSync(join(dir, "custom"))).toBe(false);
   });
 
+  it("runs the whole suite so a change with no mutants is not a runner failure", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    write("canned.json", JSON.stringify({ schemaVersion: "2", files: {} }));
+    expect(run()).toMatchObject({
+      error: null,
+      skipped: [{ file: "src/f.ts", lines: [2], reason: "stryker_no_mutants" }],
+    });
+    expect(config()).toMatchObject({ vitest: { related: false } });
+    write(
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "jest", jest: { projectType: "custom" } }),
+    );
+    run();
+    expect(config()).toMatchObject({
+      jest: { projectType: "custom", enableFindRelatedTests: false },
+    });
+    expect(config()).not.toHaveProperty("vitest");
+  });
+
   it("wraps a JavaScript config", () => {
     installFakeStryker(dir);
     write("stryker.config.mjs", 'export default { testRunner: "mocha", incremental: true };');
