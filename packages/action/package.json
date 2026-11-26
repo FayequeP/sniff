@@ -1,0 +1,16 @@
+{
+  "name": "@sniffci/action",
+  "version": "0.1.0",
+  "private": true,
+  "license": "FSL-1.1-MIT",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=../../dist/index.js"
+  },
+  "dependencies": {
+    "@sniffci/cli": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

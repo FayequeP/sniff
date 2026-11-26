@@ -1,0 +1,22 @@
+{
+  "name": "sniff",
+  "private": true,
+  "type": "module",
+  "license": "FSL-1.1-MIT",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "vitest run",
+    "lint": "biome ci . && tsc -p tsconfig.json",
+    "format": "biome check --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "^22.20.7",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
