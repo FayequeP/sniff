@@ -253,10 +253,15 @@ describe("a fixed-ref verdict", () => {
         verdict.mutants.filter((mutant) => mutant.file === "app/pricing.py").length;
       const fixed = runCheck({ cwd: repo.dir, base, head: "HEAD" });
       expect(fixed).toMatchObject({ status: "fail", error: null });
+      expect(fixed.tool.engines).toMatchObject({ stryker: "10.1.1", mutmut: expect.any(String) });
+      expect(fixed.mutants.some((mutant) => mutant.file === "src/f.ts")).toBe(true);
       expect(python(fixed)).toBeGreaterThan(0);
+      expect(fixed.score.survived).toBe(fixed.mutants.length);
+      expect(worktrees()).toBe(1);
       const live = runCheck({ cwd: repo.dir, base });
       expect(live).toMatchObject({ status: "pass", error: null });
       expect(python(live)).toBe(0);
+      expect(worktrees()).toBe(1);
       expect(existsSync(join(repo.dir, "mutants"))).toBe(false);
     },
   );

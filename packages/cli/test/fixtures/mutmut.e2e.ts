@@ -6,12 +6,14 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { runMutmut } from "../../src/engines/mutmut.js";
 import type { Verdict } from "../../src/verdict.js";
 import { buildFixtureRepo, FIXTURES_DIR, type FixtureRepo, runSniff } from "./harness.js";
 
@@ -48,10 +50,14 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     return verdict;
   }
 
-  function check(name: string, setup?: (dir: string) => void): Verdict {
+  function check(name: string, setup?: (dir: string) => void, fixedHead = true): Verdict {
     fixture = buildFixtureRepo(name);
     setup?.(fixture.repo.dir);
-    const run = runSniff(fixture.repo.dir, ["--base", fixture.base, "--head", "HEAD"]);
+    const run = runSniff(fixture.repo.dir, [
+      "--base",
+      fixture.base,
+      ...(fixedHead ? ["--head", "HEAD"] : []),
+    ]);
     expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
     const verdict = run.verdict as Verdict;
     expect(verdict.error).toBeNull();
@@ -88,11 +94,35 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
   });
 
+  it("runs against a project rooted at a symlinked path", () => {
+    fixture = buildFixtureRepo("py-pytest-weak");
+    const dir = mkdtempSync(join(tmpdir(), "sniff-symlink-"));
+    try {
+      const link = join(dir, "project");
+      symlinkSync(fixture.repo.dir, link);
+      const result = runMutmut({
+        root: link,
+        projectDir: link,
+        files: [{ path: "app/pricing.py", status: "M", ranges: [{ start: 8, end: 17 }] }],
+      });
+      expect(result.error).toBeNull();
+      expect(result.counts.survived).toBe(8);
+      expect(result.mutants.map((mutant) => mutant.file)).toEqual(Array(8).fill("app/pricing.py"));
+      expect(result.skipped).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("moves an existing mutants/ aside and restores it", () => {
-    const verdict = check("py-pytest-strong", (dir) => {
-      mkdirSync(join(dir, "mutants"));
-      writeFileSync(join(dir, "mutants", "keep.txt"), "mine\n");
-    });
+    const verdict = check(
+      "py-pytest-strong",
+      (dir) => {
+        mkdirSync(join(dir, "mutants"));
+        writeFileSync(join(dir, "mutants", "keep.txt"), "mine\n");
+      },
+      false,
+    );
     expect(verdict.score.killRate).toBe(1);
     expect(readFileSync(join(fixture?.repo.dir ?? "", "mutants", "keep.txt"), "utf8")).toBe(
       "mine\n",
