@@ -12,14 +12,17 @@ import configparser
 import fnmatch
 import hashlib
 import json
-import re
+import shlex
 import sys
 import warnings
 
 try:
     import tomllib
 except ImportError:
-    tomllib = None
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
 
 SKIP_MARKS = {"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"}
 CONDITION_FIRST = {"xfail", "skipIf", "skipUnless"}
@@ -332,52 +335,8 @@ CONFIG_FILES = [
     ("setup.cfg", "ini", False),
 ]
 INI_SECTIONS = {"pytest.ini": "pytest", ".pytest.ini": "pytest", "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
-TOML_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'')
-
-
-def strip_toml_comment(line):
-    quote = None
-    for index, ch in enumerate(line):
-        if quote:
-            if ch == quote and line[index - 1] != "\\":
-                quote = None
-        elif ch in "\"'":
-            quote = ch
-        elif ch == "#":
-            return line[:index]
-    return line
-
-
-def minimal_toml(text):
-    tables, current, pending = {}, None, None
-    for raw in text.splitlines():
-        line = strip_toml_comment(raw).strip()
-        if pending is not None:
-            pending[1] += " " + line
-            if pending[1].count("[") <= pending[1].count("]"):
-                current[pending[0]] = [a or b for a, b in TOML_STRING.findall(pending[1])]
-                pending = None
-            continue
-        header = re.fullmatch(r"\[\s*([^\[\]]+?)\s*\]", line)
-        if header:
-            current = tables
-            for part in header.group(1).split("."):
-                current = current.setdefault(part.strip().strip("\"'"), {})
-        elif current is not None and "=" in line:
-            key, value = (part.strip() for part in line.split("=", 1))
-            if value.startswith("["):
-                pending = [key, value]
-                if value.count("[") <= value.count("]"):
-                    current[key] = [a or b for a, b in TOML_STRING.findall(value)]
-                    pending = None
-            else:
-                match = TOML_STRING.fullmatch(value)
-                current[key] = (match.group(1) or match.group(2)) if match else value
-    return tables
-
-
 def toml_table(name, text):
-    data = tomllib.loads(text) if tomllib else minimal_toml(text)
+    data = tomllib.loads(text)
     if name != "pyproject.toml":
         return data.get("pytest")
     pytest = data.get("tool", {}).get("pytest")
@@ -399,6 +358,16 @@ def discover(configs):
     for name, kind, always in CONFIG_FILES:
         if name not in configs:
             continue
+        if kind == "toml" and tomllib is None:
+            if not always and "tool.pytest" not in configs[name]:
+                continue
+            version = "{}.{}".format(*sys.version_info[:2])
+            return dict(
+                DEFAULT_DISCOVERY,
+                warning=f"could not read pytest discovery settings from {name}: Python {version} has "
+                "no tomllib and tomli is not installed, so test discovery could not be verified",
+                config=name,
+            )
         try:
             table = (toml_table if kind == "toml" else ini_table)(name, configs[name])
         except (ValueError, configparser.Error):
@@ -410,7 +379,10 @@ def discover(configs):
         for field, key in DISCOVERY_KEYS.items():
             value = table.get(key)
             if isinstance(value, str):
-                value = value.split()
+                try:
+                    value = shlex.split(value)
+                except ValueError:
+                    value = value.split()
             result[field] = [str(v) for v in value] if isinstance(value, list) else DEFAULT_DISCOVERY[field]
         return result
     return DEFAULT_DISCOVERY

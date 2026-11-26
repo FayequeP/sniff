@@ -36,4 +36,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm vitest run packages/cli/test/weakening-py.test.ts
+      - name: Install tomli on Python 3.10, as pytest does
+        if: matrix.python == '3.10'
+        run: python3 -m pip install tomli==2.5.0
       - run: pnpm test:fixtures -t "weakening-py|py-pytest"

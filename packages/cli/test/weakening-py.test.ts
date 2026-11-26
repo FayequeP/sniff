@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCheck } from "../src/check.js";
 import {
@@ -33,6 +34,9 @@ function readDiscovery(files: (path: string) => string | null): Discovery {
 import { createRepo } from "./helpers/repo.js";
 
 const PATH = "tests/test_cart.py";
+const HAS_TOML =
+  spawnSync("python3", ["-I", "-c", "try:\n import tomllib\nexcept ImportError:\n import tomli"])
+    .status === 0;
 
 function test(base: string | null, head: string | null, extra: Partial<PySource> = {}): PySource {
   return {
@@ -485,6 +489,7 @@ class CartChecks(Base):
 
 describe("pytest discovery", () => {
   const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
+  const readable = ([path]: string[]) => HAS_TOML || !path?.endsWith(".toml");
 
   it("falls back to pytest's defaults", () => {
     expect(readDiscovery(files({}))).toEqual(DEFAULT_DISCOVERY);
@@ -494,24 +499,29 @@ describe("pytest discovery", () => {
     expect(readDiscovery(files({ "pytest.ini": "" }))).toEqual(DEFAULT_DISCOVERY);
   });
 
-  it.each([
-    ["pytest.toml", '[pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n'],
-    [".pytest.toml", '[pytest]\npython_files = [\n  "check_*.py",\n]\npython_classes = "Check"\n'],
-    ["pytest.ini", "[pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+  it.each(
     [
-      "pyproject.toml",
-      '[tool.pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n',
-    ],
-    [
-      "pyproject.toml",
-      '[tool.pytest.ini_options]\npython_files = "check_*.py"\npython_classes = "Check"\n',
-    ],
-    [
-      "tox.ini",
-      "[tox]\nenvlist = py\n\n[pytest]\npython_files =\n    check_*.py\npython_classes = Check\n",
-    ],
-    ["setup.cfg", "[tool:pytest]\npython_files = check_*.py\npython_classes = Check\n"],
-  ])("reads python_files and python_classes from %s", (path, content) => {
+      ["pytest.toml", '[pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n'],
+      [
+        ".pytest.toml",
+        '[pytest]\npython_files = [\n  "check_*.py",\n]\npython_classes = "Check"\n',
+      ],
+      ["pytest.ini", "[pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+      [
+        "pyproject.toml",
+        '[tool.pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n',
+      ],
+      [
+        "pyproject.toml",
+        '[tool.pytest.ini_options]\npython_files = "check_*.py"\npython_classes = "Check"\n',
+      ],
+      [
+        "tox.ini",
+        "[tox]\nenvlist = py\n\n[pytest]\npython_files =\n    check_*.py\npython_classes = Check\n",
+      ],
+      ["setup.cfg", "[tool:pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+    ].filter(readable),
+  )("reads python_files and python_classes from %s", (path, content) => {
     expect(readDiscovery(files({ [path]: content }))).toEqual({
       ...DEFAULT_DISCOVERY,
       files: ["check_*.py"],
@@ -519,12 +529,52 @@ describe("pytest discovery", () => {
     });
   });
 
-  it.each([
-    ["pytest.toml", '[pytest]\npython_files = ["check_*.py"] # our naming\n'],
-    ["pyproject.toml", '[tool.pytest.ini_options]\npython_files = "check_*.py"  # our naming\n'],
-    ["pytest.ini", "[pytest]\npython_files = check_*.py  # our naming\n"],
-    ["setup.cfg", "[tool:pytest]\npython_files = check_*.py ; our naming\n"],
-  ])("strips inline comments in %s", (path, content) => {
+  it("splits INI values like pytest's args type, honouring quotes", () => {
+    const ini = '[pytest]\npython_files = "check_*.py" "spec *.py"\ntestpaths = "tests" \'it\'\n';
+    expect(readDiscovery(files({ "pytest.ini": ini }))).toMatchObject({
+      files: ["check_*.py", "spec *.py"],
+      testpaths: ["tests", "it"],
+    });
+  });
+
+  it.runIf(HAS_TOML)("splits a TOML string value the same way", () => {
+    const toml = "[tool.pytest.ini_options]\npython_files = \"'check_*.py' spec_*.py\"\n";
+    expect(readDiscovery(files({ "pyproject.toml": toml })).files).toEqual([
+      "check_*.py",
+      "spec_*.py",
+    ]);
+  });
+
+  it.runIf(!HAS_TOML)("warns instead of guessing when TOML can't be read on this Python", () => {
+    const discovery = readDiscovery(
+      files({ "pyproject.toml": '[tool.pytest]\npython_files = ["check_*.py"]\n' }),
+    );
+    expect(discovery).toMatchObject({ ...DEFAULT_DISCOVERY, config: "pyproject.toml" });
+    expect(discovery.warning).toMatch(
+      /no tomllib and tomli is not installed, so test discovery could not be verified/,
+    );
+    expect(
+      readDiscovery(files({ "pyproject.toml": '[project]\nname = "x"\n' })).warning,
+    ).toBeUndefined();
+  });
+
+  it.runIf(HAS_TOML)("reads TOML with tomllib or tomli and no warning", () => {
+    expect(
+      readDiscovery(files({ "pyproject.toml": '[tool.pytest]\npython_files = ["check_*.py"]\n' })),
+    ).toEqual({
+      ...DEFAULT_DISCOVERY,
+      files: ["check_*.py"],
+    });
+  });
+
+  it.each(
+    [
+      ["pytest.toml", '[pytest]\npython_files = ["check_*.py"] # our naming\n'],
+      ["pyproject.toml", '[tool.pytest.ini_options]\npython_files = "check_*.py"  # our naming\n'],
+      ["pytest.ini", "[pytest]\npython_files = check_*.py  # our naming\n"],
+      ["setup.cfg", "[tool:pytest]\npython_files = check_*.py ; our naming\n"],
+    ].filter(readable),
+  )("strips inline comments in %s", (path, content) => {
     expect(readDiscovery(files({ [path]: content })).files).toEqual(["check_*.py"]);
   });
 
