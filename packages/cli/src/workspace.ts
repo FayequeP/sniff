@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
-import { git } from "./diff.js";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { GitError, git } from "./diff.js";
 
 export interface Workspace {
   root: string;
@@ -17,27 +25,67 @@ export function withWorkspace<T>(
   const local = relative(root, realpathSync(cwd));
   if (!head) return run({ root, cwd: join(root, local) });
 
-  const scratch = mkdtempSync(join(tmpdir(), "sniff-head-"));
-  const tree = join(scratch, "tree");
+  let scratch: string;
+  let tree: string;
   try {
+    scratch = mkdtempSync(join(tmpdir(), "sniff-head-"));
+    tree = join(scratch, "tree");
     git(root, ["worktree", "add", "--detach", "--quiet", tree, head]);
-    const parts = local ? local.split(sep) : [];
-    for (let depth = 0; depth <= parts.length; depth++) {
-      const dir = join(...parts.slice(0, depth), "node_modules");
-      const live = join(root, dir);
-      const linked = join(tree, dir);
-      if (!existsSync(live) || existsSync(linked)) continue;
-      mkdirSync(dirname(linked), { recursive: true });
-      symlinkSync(live, linked, "dir");
-    }
-    return run({ root: tree, cwd: join(tree, local) });
-  } finally {
+    for (const dir of liveNodeModules(root)) mirror(root, tree, dir);
+  } catch (error) {
+    throw new GitError(`Cannot create a snapshot of ${head}: ${(error as Error).message}`);
+  }
+  const remove = () => {
     try {
       git(root, ["worktree", "remove", "--force", tree]);
-    } catch {
-      rmSync(tree, { recursive: true, force: true });
-      git(root, ["worktree", "prune"]);
+      rmSync(scratch, { recursive: true, force: true });
+    } catch (error) {
+      throw new GitError(`Cannot remove the snapshot at ${tree}: ${(error as Error).message}`);
     }
-    rmSync(scratch, { recursive: true, force: true });
+  };
+  let result: T;
+  try {
+    result = run({ root: tree, cwd: join(tree, local) });
+  } catch (error) {
+    remove();
+    throw error;
   }
+  remove();
+  return result;
+}
+
+function liveNodeModules(root: string): string[] {
+  return git(root, ["ls-files", "--others", "--directory", "-z"])
+    .split("\0")
+    .map((path) => path.replace(/\/$/, ""))
+    .filter((path) => {
+      const parts = path.split("/");
+      return parts.at(-1) === "node_modules" && parts.indexOf("node_modules") === parts.length - 1;
+    });
+}
+
+function mirror(root: string, tree: string, dir: string): void {
+  mkdirSync(join(tree, dir), { recursive: true });
+  for (const name of readdirSync(join(root, dir))) {
+    const entry = join(dir, name);
+    const live = join(root, entry);
+    if ((name.startsWith("@") || name === ".bin") && !lstatSync(live).isSymbolicLink()) {
+      mirror(root, tree, entry);
+      continue;
+    }
+    const target = workspaceTarget(root, live);
+    symlinkSync(target === undefined ? live : join(tree, target), join(tree, entry));
+  }
+}
+
+function workspaceTarget(root: string, live: string): string | undefined {
+  if (!lstatSync(live).isSymbolicLink()) return undefined;
+  let resolved: string;
+  try {
+    resolved = relative(root, realpathSync(live));
+  } catch {
+    return undefined;
+  }
+  const inRepo = resolved !== "" && !resolved.startsWith("..") && !isAbsolute(resolved);
+  return inRepo && !resolved.split(sep).includes("node_modules") ? resolved : undefined;
 }
