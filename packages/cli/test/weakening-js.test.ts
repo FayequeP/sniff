@@ -198,7 +198,120 @@ describe("analyzeJsTests", () => {
     expect(rules(base, base.replace("test.extend({})", "test.extend({ x: 1 })"))).toEqual([]);
   });
 
-  it("skips a file pair it cannot parse instead of guessing", () => {
-    expect(rules(BASE, 'it("adds", () => {{{{')).toEqual([]);
+  it("reports a file it cannot parse instead of inferring deletions from it", () => {
+    const [finding, ...rest] = analyzeJsTests([
+      { path: "src/a.test.ts", base: BASE, head: 'it("adds", () => {{{{' },
+    ]);
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({
+      rule: "test_parse_failed",
+      severity: "warning",
+      line: 1,
+      test: null,
+    });
+    expect(finding?.detail).toMatch(
+      /^could not parse head: .+; 2 base tests could not be verified$/,
+    );
+    expect(rules('it("adds", () => {{{{', BASE)).toEqual(["test_parse_failed"]);
+  });
+
+  it("treats recovered parser errors as an incomplete scan", () => {
+    const head = BASE.replace("describe(", "const x = 1;\nconst x = 2;\ndescribe(");
+    expect(rules(BASE, head)).toEqual(["test_parse_failed"]);
+  });
+
+  it("parses decorators, so skipping a test next to a decorated class is reported", () => {
+    const base = BASE.replace(
+      "describe(",
+      "class Fixture {\n  @inject() service!: unknown;\n}\ndescribe(",
+    );
+    expect(rules(base, base)).toEqual([]);
+    expect(rules(base, base.replace('it("adds"', 'it.skip("adds"'))).toEqual(["test_skipped"]);
+  });
+
+  it("reports a test replaced by an unrelated one", () => {
+    const head = BASE.replace(
+      /it\("throws", \(\) => \{[\s\S]*?\n {2}\}\);/,
+      'it("formats currency", () => {\n    expect(format(12.5, "EUR")).toEqual("€12.50");\n  });',
+    );
+    expect(rules(BASE, head)).toEqual(["test_deleted"]);
+  });
+
+  it("compares a renamed and rewritten test against its original", () => {
+    const head = BASE.replace('it("adds", () => {', 'it("sums", () => {').replace(
+      "    expect(add(0, 0)).toEqual(0);\n",
+      "    add(0, 0);\n",
+    );
+    expect(rules(BASE, head)).toEqual(["assertions_removed"]);
+  });
+
+  it("recognizes aliased test functions, also in a deleted file", () => {
+    const base =
+      'import { it as check } from "vitest";\ncheck("a", () => {\n  expect(1).toBe(1);\n});\n';
+    expect(rules(base, base.replace("check(", "check.skip("))).toEqual(["test_skipped"]);
+    const [finding] = analyzeJsTests([{ path: "src/a.test.ts", base, head: null }]);
+    expect(finding).toMatchObject({
+      rule: "test_file_deleted",
+      detail: "test file deleted with 1 test not found in another changed test file",
+    });
+  });
+
+  it("reports a deleted test file even when no test call was recognized", () => {
+    const [finding] = analyzeJsTests([
+      { path: "src/a.test.ts", base: 'runCases(require("./cases"));\n', head: null },
+    ]);
+    expect(finding).toMatchObject({
+      rule: "test_file_deleted",
+      detail: "test file deleted; its base version has no recognizable tests",
+    });
+  });
+
+  it("resolves a callback extracted into a local function", () => {
+    const base = 'it("adds", () => {\n  expect(add(1, 2)).toBe(3);\n});\n';
+    const extracted = 'const adds = () => {\n  expect(add(1, 2)).toBe(3);\n};\nit("adds", adds);\n';
+    const declared = 'function adds() {\n  expect(add(1, 2)).toBe(3);\n}\nit("adds", adds);\n';
+    expect(rules(base, extracted)).toEqual([]);
+    expect(rules(base, declared)).toEqual([]);
+    expect(rules(base, extracted.replace("toBe(3)", "toBeDefined()"))).toEqual([
+      "assertion_loosened",
+    ]);
+  });
+
+  it("treats an unresolvable callback as unknown, not as zero assertions", () => {
+    const head = 'import { adds } from "./cases";\nit("adds", adds);\n';
+    expect(rules('it("adds", () => {\n  expect(add(1, 2)).toBe(3);\n});\n', head)).toEqual([]);
+    expect(rules(null, head)).toEqual([]);
+  });
+
+  it("reports fewer literal .each rows", () => {
+    const base =
+      'describe.each([[1], [2], [3]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\n';
+    const [finding, ...rest] = analyzeJsTests([
+      { path: "src/a.test.ts", base, head: base.replace("[[1], [2], [3]]", "[[1]]") },
+    ]);
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({
+      rule: "test_deleted",
+      line: 1,
+      detail: "describe.each rows fell from 3 to 1",
+    });
+    expect(rules(base, base.replace("[[1], [2], [3]]", "[[1], [2], [3], [4]]"))).toEqual([]);
+    expect(rules(base, base.replace("[[1], [2], [3]]", "rows"))).toEqual([]);
+  });
+
+  it("reads literal skipIf and runIf conditions", () => {
+    expect(rules(BASE, BASE.replace('it("adds"', 'it.skipIf(false)("adds"'))).toEqual([]);
+    expect(rules(BASE, BASE.replace('it("adds"', 'it.runIf(true)("adds"'))).toEqual([]);
+    expect(rules(BASE, BASE.replace('it("adds"', 'it.skipIf(true)("adds"'))).toEqual([
+      "test_skipped",
+    ]);
+    expect(rules(BASE, BASE.replace('it("adds"', 'it.runIf(false)("adds"'))).toEqual([
+      "test_skipped",
+    ]);
+  });
+
+  it("counts only completed expect chains as assertions", () => {
+    const head = BASE.replace("expect(add(0, 0)).toEqual(0);", "expect(add(0, 0));");
+    expect(rules(BASE, head)).toEqual(["assertions_removed"]);
   });
 });

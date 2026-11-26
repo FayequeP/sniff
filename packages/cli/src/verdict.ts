@@ -16,6 +16,7 @@ export const RULES = [
   "assertion_loosened",
   "no_assertions",
   "test_config_changed",
+  "test_parse_failed",
 ] as const;
 
 export const Score = z.object({
