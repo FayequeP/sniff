@@ -163,3 +163,96 @@ describe("roundtable JS weakening regressions", () => {
     });
   });
 });
+
+describe("roundtable JS weakening round-two regressions", () => {
+  const target = (body: string) => `test('target', (t) => {${body}});`;
+  const assertion = "expect(2).toBe(2);";
+  const callback = "[2].forEach(n=>expect(n).toBe(2));";
+  const guard = "if (process.platform === 'win32') t.skip();";
+
+  it("preserves an assertion moved into an invoked inline callback", () => {
+    expect(
+      check(target(`expect.assertions(1);${assertion}`), target(`expect.assertions(1);${callback}`))
+        .findings,
+    ).toEqual([]);
+  });
+
+  it("detects removal of an assertion inside an invoked inline callback", () => {
+    expect(check(target(callback + assertion), target(assertion))).toEqual({
+      status: "fail",
+      findings: ["assertions_removed:error"],
+    });
+  });
+
+  it("does not count a nested function which is never called", () => {
+    const unused = "const unused=()=>expect(2).toBe(2);";
+    expect(check(target(unused + assertion), target(unused)).findings).toEqual([
+      "assertions_removed:error",
+    ]);
+  });
+
+  it("does not count callbacks on an empty literal array", () => {
+    const empty = "[].forEach(n=>expect(n).toBe(2));";
+    expect(check(target(empty + assertion), target(empty)).findings).toEqual([
+      "assertions_removed:error",
+    ]);
+  });
+
+  it("still detects assertion loss when a skip might not run", () => {
+    expect(check(target(guard + assertion + assertion), target(guard + assertion))).toEqual({
+      status: "fail",
+      findings: ["assertions_removed:error"],
+    });
+    expect(check(target(assertion + assertion), target(guard + assertion)).findings).toEqual([
+      "test_skipped:warning",
+      "assertions_removed:error",
+    ]);
+  });
+
+  it("does not treat an unresolved callback factory as a missing callback", () => {
+    const factory = "const makeTest=()=>()=>{expect(2).toBe(2)};";
+    expect(
+      check(
+        `${factory}const fn=makeTest();test('target',fn);`,
+        `${factory}test('target',makeTest());`,
+      ).findings,
+    ).toEqual([]);
+    expect(check(target(assertion), "test('target');").findings).toEqual(["test_skipped:error"]);
+  });
+
+  it("recognizes a literal push before registering the parameter table", () => {
+    const body = "test.each(rows)('row %i',n=>expect(n).toBeGreaterThan(0));";
+    expect(
+      check(`const rows=[1,2];${body}`, `const rows=[1];rows.push(2);${body}`).findings,
+    ).toEqual([]);
+    expect(
+      check(`const rows=[1,2];${body}`, `const rows=[1];${body}rows.push(2);`).findings,
+    ).toEqual(["test_deleted:error"]);
+    expect(
+      check(`const rows=[1,2];${body}`, `const rows=[1,2];rows.pop();${body}`).findings,
+    ).toEqual(["test_deleted:warning"]);
+    expect(
+      check(`const rows=[1,2];${body}`, `const rows=[1];append(rows);${body}`).findings,
+    ).toEqual(["test_deleted:warning"]);
+    expect(
+      check(`const rows=[1,2];${body}`, `const rows=[1];const other=rows;other.push(2);${body}`)
+        .findings,
+    ).toEqual(["test_deleted:warning"]);
+  });
+
+  it("preserves a suite skip even when its options say skip false", () => {
+    const base = `describe('suite',{skip:false},()=>{${target(assertion)}});`;
+    expect(check(base, base.replace("describe(", "describe.skip("))).toEqual({
+      status: "fail",
+      findings: ["test_skipped:error"],
+    });
+    expect(
+      check(
+        target(assertion),
+        target(assertion)
+          .replace("test(", "test.skip(")
+          .replace("'target',", "'target',{skip:false},"),
+      ).findings,
+    ).toEqual([]);
+  });
+});

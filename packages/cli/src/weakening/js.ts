@@ -35,6 +35,12 @@ interface AssertionBindings {
   assertFunctions: Set<string>;
 }
 
+interface TableMutation {
+  at: number;
+  topLevel: boolean;
+  append: Node[] | null;
+}
+
 interface TestCase {
   id: string;
   title: string;
@@ -129,6 +135,29 @@ const NODE_ASSERT_FUNCTIONS = new Set([
   "rejects",
   "doesNotReject",
   "fail",
+]);
+const CALLBACK_METHODS = new Set([
+  "forEach",
+  "map",
+  "flatMap",
+  "filter",
+  "some",
+  "every",
+  "find",
+  "findIndex",
+  "reduce",
+  "reduceRight",
+]);
+const MUTATING_ARRAY_METHODS = new Set([
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
 ]);
 const CHAI_TERMINALS = new Set([
   "true",
@@ -333,7 +362,11 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
       if (block.skip) {
         const stopped = head.tests.filter((test) => {
           const previous = before.get(test);
-          return test.chain.includes(block) && previous !== undefined && !isSkipped(previous);
+          return (
+            test.chain.includes(block) &&
+            previous !== undefined &&
+            !previous.chain.some((old) => old.skip && (!old.skipMayRun || block.skipMayRun))
+          );
         }).length;
         if (stopped > 0) {
           report(
@@ -362,7 +395,7 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
 
     for (const test of head.tests) {
       const previous = before.get(test);
-      if (isSkipped(test) || test.counts === null || previous?.counts === null) continue;
+      if (isDefinitelySkipped(test) || test.counts === null || previous?.counts === null) continue;
       const now = test.counts;
       const then = previous?.counts;
       if (then && now.assertions < then.assertions) {
@@ -464,8 +497,8 @@ function configFindings(files: readonly ChangedFile[]): WeakeningFinding[] {
     }));
 }
 
-function isSkipped(test: TestCase): boolean {
-  return test.chain.some((block) => block.skip !== null);
+function isDefinitelySkipped(test: TestCase): boolean {
+  return test.chain.some((block) => block.skip !== null && !block.skipMayRun);
 }
 
 function plural(count: number, noun: string): string {
@@ -489,6 +522,29 @@ function scan(source: string, path: string): Scan {
   const aliases = new Map<string, string>();
   const namespaces = new Set<string>();
   const constants = new Map<string, Node | null>();
+  const mutations = new Map<string, TableMutation[]>();
+  const topLevel = new Set<Node>(
+    program.type === "Program"
+      ? program.body.flatMap((statement) => {
+          if (statement.type === "ExpressionStatement") return [statement.expression];
+          if (statement.type === "VariableDeclaration") {
+            return statement.declarations.flatMap((declaration) =>
+              declaration.init ? [declaration.init] : [],
+            );
+          }
+          return [];
+        })
+      : [],
+  );
+  const recordMutation = (target: Node, expression: Node, append: Node[] | null) => {
+    let root = target;
+    while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
+      root = root.object;
+    if (root.type !== "Identifier") return;
+    const changes = mutations.get(root.name) ?? [];
+    changes.push({ at: expression.start ?? 0, topLevel: topLevel.has(expression), append });
+    mutations.set(root.name, changes);
+  };
   const bindings: AssertionBindings = {
     expect: new Set(["expect"]),
     assert: new Set(["assert"]),
@@ -496,6 +552,50 @@ function scan(source: string, path: string): Scan {
   };
   const functions = new Map<string, Fn | null>();
   const collect = (node: Node) => {
+    if (node.type === "VariableDeclarator" && node.init?.type === "Identifier") {
+      recordMutation(node.init, node, null);
+    }
+    if (node.type === "CallExpression" && node.callee.type === "MemberExpression") {
+      const member = node.callee;
+      const method =
+        !member.computed && member.property.type === "Identifier" ? member.property.name : null;
+      if (method === null || MUTATING_ARRAY_METHODS.has(method)) {
+        const append =
+          method === "push" &&
+          member.object.type === "Identifier" &&
+          topLevel.has(node) &&
+          node.arguments.every(
+            (argument) =>
+              argument.type !== "SpreadElement" && argument.type !== "ArgumentPlaceholder",
+          )
+            ? node.arguments
+            : null;
+        recordMutation(member.object, node, append);
+      }
+    }
+    if (node.type === "CallExpression") {
+      const callee = node.callee;
+      const registersTable =
+        callee.type === "MemberExpression" &&
+        !callee.computed &&
+        callee.property.type === "Identifier" &&
+        (callee.property.name === "each" || callee.property.name === "for");
+      if (!registersTable && topLevel.has(node)) {
+        for (const argument of node.arguments) {
+          if (argument.type === "Identifier") recordMutation(argument, node, null);
+        }
+      }
+    } else if (node.type === "AssignmentExpression" && node.left.type === "MemberExpression") {
+      recordMutation(node.left, node, null);
+    } else if (node.type === "UpdateExpression" && node.argument.type === "MemberExpression") {
+      recordMutation(node.argument, node, null);
+    } else if (
+      node.type === "UnaryExpression" &&
+      node.operator === "delete" &&
+      node.argument.type === "MemberExpression"
+    ) {
+      recordMutation(node.argument, node, null);
+    }
     if (node.type === "VariableDeclaration") {
       for (const declaration of node.declarations) {
         if (declaration.id.type !== "Identifier") continue;
@@ -575,7 +675,10 @@ function scan(source: string, path: string): Scan {
 
   const registered = new Set<Node>();
   const register = (node: Node) => {
-    if (node.type === "CallExpression" && resolveApi(node.callee, aliases, namespaces, constants)) {
+    if (
+      node.type === "CallExpression" &&
+      resolveApi(node.callee, aliases, namespaces, constants, mutations)
+    ) {
       for (const arg of node.arguments) {
         const fn = arg.type === "Identifier" ? functions.get(arg.name) : undefined;
         if (fn) registered.add(fn);
@@ -591,7 +694,7 @@ function scan(source: string, path: string): Scan {
   const visit = (node: Node, chain: Block[]) => {
     const api =
       node.type === "CallExpression"
-        ? resolveApi(node.callee, aliases, namespaces, constants)
+        ? resolveApi(node.callee, aliases, namespaces, constants, mutations)
         : undefined;
     const title = node.type === "CallExpression" ? node.arguments[0] : undefined;
     if (node.type !== "CallExpression" || !api || !title) {
@@ -614,7 +717,18 @@ function scan(source: string, path: string): Scan {
     if (!callback) {
       const named = rest.find((arg) => arg.type === "Identifier" && functions.has(arg.name));
       if (named?.type === "Identifier") callback = functions.get(named.name);
-      else if (rest.some((arg) => arg.type === "Identifier" || arg.type === "MemberExpression")) {
+      else if (
+        rest.some(
+          (arg) =>
+            arg.type === "Identifier" ||
+            arg.type === "MemberExpression" ||
+            arg.type === "CallExpression" ||
+            arg.type === "OptionalCallExpression" ||
+            arg.type === "ConditionalExpression" ||
+            arg.type === "LogicalExpression" ||
+            arg.type === "TSAsExpression",
+        )
+      ) {
         callback = null;
       }
     }
@@ -628,8 +742,10 @@ function scan(source: string, path: string): Scan {
             (property.key.type === "StringLiteral" && property.key.value === "skip"))
         ) {
           if (property.value.type === "BooleanLiteral" && !property.value.value) {
-            block.skip = null;
-            block.skipMayRun = false;
+            if (!api.suite) {
+              block.skip = null;
+              block.skipMayRun = false;
+            }
           } else {
             block.skip ??= "skip option";
             block.skipMayRun = property.value.type !== "BooleanLiteral";
@@ -736,6 +852,7 @@ function resolveApi(
   aliases: Map<string, string>,
   namespaces: Set<string>,
   constants: Map<string, Node | null>,
+  mutations: Map<string, TableMutation[]>,
 ): Api | undefined {
   const modifiers: {
     name: string;
@@ -787,8 +904,9 @@ function resolveApi(
       skip ??= `${name}.${modifier}`;
     }
     if (modifier === "each" || modifier === "for") {
-      const array = first?.type === "Identifier" ? constants.get(first.name) : first;
-      const info = tagged ? taggedRows(tagged) : arrayRows(array);
+      const info = tagged
+        ? taggedRows(tagged)
+        : tableRows(first, constants, mutations, callee.start ?? 0);
       each = { label: `${name}.${modifier}`, ...info };
     }
   }
@@ -800,19 +918,39 @@ function resolveApi(
   return { suite: SUITE_FUNCTIONS.has(name), skip, only, each };
 }
 
-function arrayRows(node: Node | null | undefined): {
+function tableRows(
+  node: Node | null | undefined,
+  constants: Map<string, Node | null>,
+  mutations: Map<string, TableMutation[]>,
+  at: number,
+): { rows: number | null; signature: string | null } {
+  if (node?.type !== "Identifier") return arrayRows(node);
+  const appended: Node[] = [];
+  for (const change of mutations.get(node.name) ?? []) {
+    if (change.topLevel && change.at > at) continue;
+    if (!change.append) return { rows: null, signature: null };
+    appended.push(...change.append);
+  }
+  return arrayRows(constants.get(node.name), appended);
+}
+
+function arrayRows(
+  node: Node | null | undefined,
+  appended: Node[] = [],
+): {
   rows: number | null;
   signature: string | null;
 } {
+  const elements = node?.type === "ArrayExpression" ? [...node.elements, ...appended] : [];
   if (
     node?.type !== "ArrayExpression" ||
-    node.elements.some((element) => element === null || element.type === "SpreadElement")
+    elements.some((element) => element === null || element.type === "SpreadElement")
   ) {
     return { rows: null, signature: null };
   }
-  const values = node.elements.map((element) => element && staticValue(element));
+  const values = elements.map((element) => element && staticValue(element));
   return {
-    rows: node.elements.length,
+    rows: elements.length,
     signature: values.every((value) => value !== null) ? JSON.stringify(values.sort()) : null,
   };
 }
@@ -934,6 +1072,29 @@ function measure(
         active.add(helper);
         visit(helper.body);
         active.delete(helper);
+      }
+      if (
+        node.callee.type === "MemberExpression" &&
+        !node.callee.computed &&
+        node.callee.property.type === "Identifier" &&
+        CALLBACK_METHODS.has(node.callee.property.name) &&
+        (node.callee.object.type !== "ArrayExpression" ||
+          node.callee.object.elements.some((element) => element !== null))
+      ) {
+        for (const argument of node.arguments) {
+          if (
+            argument.type === "ArrowFunctionExpression" ||
+            argument.type === "FunctionExpression"
+          ) {
+            visit(argument.body);
+          }
+        }
+      }
+      if (
+        node.callee.type === "ArrowFunctionExpression" ||
+        node.callee.type === "FunctionExpression"
+      ) {
+        visit(node.callee.body);
       }
     } else if (
       (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
