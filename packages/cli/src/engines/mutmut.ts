@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,8 @@ const MAX_BUFFER = 1 << 28;
 const VERSION_PROBE = "import importlib.metadata as m; print(m.version('mutmut'))";
 const MUTMUT_CLI =
   "import sys; from mutmut.__main__ import cli; sys.argv[0] = 'mutmut'; sys.exit(cli())";
+const SOURCE_PROBE =
+  "import json, os; from mutmut.utils.file_utils import walk_mutatable_files; print(json.dumps([os.path.relpath(p).replace(os.sep, '/') for p in walk_mutatable_files()]))";
 const NO_MATCH = "Filtered for specific mutants, but nothing matches";
 
 export interface MutmutOptions {
@@ -135,44 +137,102 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   result.skipped.push(...scan.skipped.map((entry) => ({ ...entry, file: toRoot(entry.file) })));
   if (scan.functions.length === 0) return result;
 
-  const globs = [...new Set(scan.functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
+  const probe = spawnSync(python, ["-c", SOURCE_PROBE], {
+    cwd: projectDir,
+    encoding: "utf8",
+    maxBuffer: MAX_BUFFER,
+  });
+  if (probe.status !== 0) {
+    return fail("engine_failed", `sniff could not read mutmut's source selection:\n${tail(probe)}`);
+  }
+  let selected: Set<string>;
+  try {
+    const paths: unknown = JSON.parse(probe.stdout);
+    if (!Array.isArray(paths) || paths.some((path) => typeof path !== "string")) {
+      throw new Error("invalid source selection");
+    }
+    selected = new Set(paths);
+  } catch {
+    return fail("engine_failed", "sniff could not read mutmut's source selection");
+  }
+  const functions = scan.functions.filter((fn) => {
+    if (selected.has(fn.file)) return true;
+    result.skipped.push({ file: toRoot(fn.file), lines: fn.lines, reason: "no_mutants" });
+    return false;
+  });
+  if (functions.length === 0) return result;
+
+  const globs = [...new Set(functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
   const mutants = join(projectDir, "mutants");
   const backup = join(projectDir, BACKUP);
-  if (existsSync(backup)) {
+  if (lstatSync(backup, { throwIfNoEntry: false })) {
     return fail(
       "engine_failed",
       `${BACKUP} exists from an interrupted sniff run; restore it to mutants/ or delete it.`,
     );
   }
-  const hadMutants = existsSync(mutants);
-  if (hadMutants) renameSync(mutants, backup);
-  let records: MutantRecord[];
+  const hadMutants = Boolean(lstatSync(mutants, { throwIfNoEntry: false }));
+  let backedUp = false;
+  let owned: { dev: number; ino: number } | undefined;
+  let records: MutantRecord[] = [];
+  let failure: string | undefined;
   try {
+    if (hadMutants) {
+      renameSync(mutants, backup);
+      backedUp = true;
+    }
+    mkdirSync(mutants);
+    const stat = lstatSync(mutants);
+    owned = { dev: stat.dev, ino: stat.ino };
     const run = spawnSync(
       python,
       ["-c", MUTMUT_CLI, "run", "--max-children", String(availableParallelism()), ...globs],
       { cwd: projectDir, encoding: "utf8", maxBuffer: MAX_BUFFER },
     );
-    if (run.error) return fail("engine_failed", `could not start mutmut: ${run.error.message}`);
-    const mapRun = helper(python, ["map", projectDir], { files: [...rangesByFile.keys()], globs });
+    if (run.error) throw new Error(`could not start mutmut: ${run.error.message}`);
+    const mapRun = helper(python, ["map", projectDir], {
+      files: [...new Set(functions.map((fn) => fn.file))],
+      globs,
+    });
     if (mapRun.status !== 0)
-      return fail("engine_failed", `sniff could not read mutmut's results:\n${tail(mapRun)}`);
+      throw new Error(`sniff could not read mutmut's results:\n${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout) as MutantMap;
     const nothingMatched =
       run.status === 1 && mapped.matched === 0 && `${run.stdout}${run.stderr}`.includes(NO_MATCH);
     if (run.status !== 0 && !nothingMatched) {
-      return fail(
-        "engine_failed",
-        `mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`,
-      );
+      throw new Error(`mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`);
     }
     records = mapped.mutants;
+  } catch (error) {
+    failure = (error as Error).message;
   } finally {
-    rmSync(mutants, { recursive: true, force: true });
-    if (hadMutants) renameSync(backup, mutants);
+    try {
+      const current = lstatSync(mutants, { throwIfNoEntry: false });
+      if (
+        current &&
+        owned &&
+        current.isDirectory() &&
+        current.dev === owned.dev &&
+        current.ino === owned.ino
+      ) {
+        rmSync(mutants, { recursive: true, force: true });
+      } else if (current && owned) {
+        failure = `mutants/ changed during the run and was not removed${backedUp ? `; the original is at ${BACKUP}` : ""}`;
+      }
+      if (backedUp) {
+        if (lstatSync(mutants, { throwIfNoEntry: false })) {
+          failure = `mutants/ was not removed; the original is at ${BACKUP}${failure ? `: ${failure}` : ""}`;
+        } else {
+          renameSync(backup, mutants);
+        }
+      }
+    } catch (error) {
+      failure = `could not clean up mutmut files: ${(error as Error).message}`;
+    }
   }
+  if (failure) return fail("engine_failed", failure);
 
-  for (const fn of scan.functions) {
+  for (const fn of functions) {
     const ranges = rangesByFile.get(fn.file) ?? [];
     const own = records.filter(
       (record) =>
@@ -187,13 +247,15 @@ export function runMutmut(options: MutmutOptions): EngineResult {
           (range) => (record.line ?? 0) <= range.end && (record.end_line ?? 0) >= range.start,
         ),
     );
-    if (failed || inRange.length === 0) {
+    if (failed) {
       result.skipped.push({
         file: toRoot(fn.file),
         lines: fn.lines,
-        reason: failed?.error ?? "no_mutants",
+        reason: failed.error ?? "no_mutants",
       });
-      continue;
+    }
+    if (inRange.length === 0 && !failed) {
+      result.skipped.push({ file: toRoot(fn.file), lines: fn.lines, reason: "no_mutants" });
     }
     for (const record of inRange) {
       if (KILLED.has(record.status)) result.counts.killed++;

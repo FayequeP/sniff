@@ -12,7 +12,6 @@ map <project_dir>           stdin {"files": [path], "globs": [glob]}
 """
 
 import ast
-import difflib
 import fnmatch
 import json
 import re
@@ -49,7 +48,7 @@ def regions(tree):
 
 
 def scan_file(project, path, ranges):
-    lines = (project / path).read_text(encoding="utf-8").splitlines()
+    lines = (project / path).read_text(encoding="utf-8").split("\n")
     tree = ast.parse("\n".join(lines))
     changed = sorted({n for r in ranges for n in range(r["start"], r["end"] + 1)
                       if n <= len(lines) and lines[n - 1].strip() and not lines[n - 1].lstrip().startswith("#")})
@@ -95,6 +94,24 @@ def find_defs(tree, cls, name):
     return [n for n in body if isinstance(n, FUNCTION) and n.name == name]
 
 
+def overload_imports(tree):
+    names, modules = set(), set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in ("typing", "typing_extensions"):
+            names.update(alias.asname or alias.name for alias in node.names if alias.name == "overload")
+        elif isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names
+                           if alias.name in ("typing", "typing_extensions"))
+    return names, modules
+
+
+def is_overload(node, names, modules):
+    return any((isinstance(dec, ast.Name) and dec.id in names) or
+               (isinstance(dec, ast.Attribute) and dec.attr == "overload" and
+                isinstance(dec.value, ast.Name) and dec.value.id in modules)
+               for dec in node.decorator_list)
+
+
 def segment(lines, node, old_name, new_name):
     seg = lines[node.lineno - 1:node.end_lineno]
     seg[0] = re.sub(r"(\bdef\s+)" + re.escape(old_name) + r"(?!\w)", lambda m: m.group(1) + new_name, seg[0], count=1)
@@ -108,10 +125,11 @@ def map_file(project, rel, globs, tests_by_function, matched):
     matched.extend(keys)
     if not keys:
         return
-    src_lines = (project / rel).read_text(encoding="utf-8").splitlines()
-    mut_lines = (project / "mutants" / rel).read_text(encoding="utf-8").splitlines()
+    src_lines = (project / rel).read_text(encoding="utf-8").split("\n")
+    mut_lines = (project / "mutants" / rel).read_text(encoding="utf-8").split("\n")
     src_tree = ast.parse("\n".join(src_lines))
     mut_tree = ast.parse("\n".join(mut_lines))
+    names, modules = overload_imports(src_tree)
     for key in keys:
         code = exit_codes[key]
         if code is None:
@@ -121,7 +139,7 @@ def map_file(project, rel, globs, tests_by_function, matched):
         record = {"key": key, "file": rel, "function": f"{cls}.{name}" if cls else name,
                   "status": STATUS.get(code, "suspicious"),
                   "tests": sorted(tests_by_function.get(key.partition("__mutmut_")[0], []))}
-        src_defs = find_defs(src_tree, cls, name)
+        src_defs = [node for node in find_defs(src_tree, cls, name) if not is_overload(node, names, modules)]
         if len(src_defs) > 1:
             yield {**record, "error": "ambiguous_function"}
             continue
@@ -136,15 +154,27 @@ def map_file(project, rel, globs, tests_by_function, matched):
             yield {**record, "error": "orig_copy_mismatch"}
             continue
         mutant = segment(mut_lines, mut_defs[0], mutant_name, name)
-        ops = [op for op in difflib.SequenceMatcher(a=orig, b=mutant, autojunk=False).get_opcodes()
-               if op[0] != "equal"]
-        if not ops:
+        if orig == mutant:
             yield {**record, "error": "no_diff"}
             continue
-        first, last = ops[0][1], max(ops[-1][2], ops[0][1] + 1)
+        first = 0
+        while first < min(len(orig), len(mutant)) and orig[first] == mutant[first]:
+            first += 1
+        orig_end, mutant_end = len(orig), len(mutant)
+        while orig_end > first and mutant_end > first and orig[orig_end - 1] == mutant[mutant_end - 1]:
+            orig_end -= 1
+            mutant_end -= 1
+        ambiguous_deletion = (mutant_end == first and first > 0 and orig_end > first and
+                              orig[first - 1] == orig[orig_end - 1])
+        ambiguous_insertion = (orig_end == first and first > 0 and mutant_end > first and
+                               mutant[first - 1] == mutant[mutant_end - 1])
+        if ambiguous_deletion or ambiguous_insertion:
+            yield {**record, "error": "ambiguous_mutation"}
+            continue
+        last = max(orig_end, first + 1)
         yield {**record, "line": src_def.lineno + first, "end_line": src_def.lineno + last - 1,
                "original": "\n".join(s.strip() for s in orig[first:last]),
-               "replacement": "\n".join(s.strip() for s in mutant[ops[0][3]:ops[-1][4]])}
+               "replacement": "\n".join(s.strip() for s in mutant[first:mutant_end])}
 
 
 def map_mutants(project, request):
