@@ -44,8 +44,30 @@ describe("runStryker", () => {
       version: null,
       counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
       mutants: [],
+      skipped: [],
       error: null,
     });
+  });
+
+  it("lists a selected file Stryker reported nothing for in skipped instead of passing it silently", () => {
+    installFakeStryker(dir);
+    write("stryker.config.json", JSON.stringify({ ignorePatterns: ["src/ignored.ts"] }));
+    canned([mutant("Killed", 2)]);
+    const result = run([
+      ...changed,
+      {
+        path: "src/ignored.ts",
+        status: "A",
+        ranges: [
+          { start: 1, end: 2 },
+          { start: 5, end: 5 },
+        ],
+      },
+    ]);
+    expect(result).toMatchObject({ error: null, counts: { killed: 1 } });
+    expect(result.skipped).toEqual([
+      { file: "src/ignored.ts", lines: [1, 2, 5], reason: "stryker_no_mutants" },
+    ]);
   });
 
   it("reports engine_missing with the npm install command for core and the detected runner", () => {

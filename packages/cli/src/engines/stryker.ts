@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { ChangedFile, LineRange } from "../diff.js";
-import type { Mutant, MutantCounts, VerdictError } from "../verdict.js";
+import type { Mutant, MutantCounts, Skipped, VerdictError } from "../verdict.js";
 
 const CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap(
   (name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`),
@@ -64,6 +64,7 @@ export interface StrykerResult {
   version: string | null;
   counts: MutantCounts;
   mutants: Mutant[];
+  skipped: Skipped[];
   error: VerdictError | null;
 }
 
@@ -73,6 +74,7 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
     version,
     counts,
     mutants: [],
+    skipped: [],
     error: { code, message },
   });
 
@@ -89,7 +91,7 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
         .replace(/[*?[{(]/g, "[$&]"),
     );
   }
-  if (mutate.length === 0) return { version: null, counts, mutants: [], error: null };
+  if (mutate.length === 0) return { version: null, counts, mutants: [], skipped: [], error: null };
 
   const configName = CONFIG_FILES.find((name) => existsSync(join(cwd, name)));
   const runner = configName ? undefined : RUNNERS.find((name) => name in readDependencies(cwd));
@@ -181,11 +183,13 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
     ),
   );
   const mutants: Mutant[] = [];
+  const unreported = new Map(rangesByPath);
   let untested = 0;
   for (const [reportPath, { source, mutants: results }] of Object.entries(report.files)) {
     const absolute = resolve(cwd, reportPath);
     const ranges = rangesByPath.get(absolute);
     if (!ranges) continue;
+    unreported.delete(absolute);
     const lineStarts = [0];
     for (let i = source.indexOf("\n"); i !== -1; i = source.indexOf("\n", i + 1)) {
       lineStarts.push(i + 1);
@@ -231,7 +235,14 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
   }
 
   mutants.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-  return { version: core.version, counts, mutants, error: null };
+  const skipped = [...unreported].map(([absolute, ranges]) => ({
+    file: relative(root, absolute).split(sep).join("/"),
+    lines: ranges.flatMap(({ start, end }) =>
+      Array.from({ length: end - start + 1 }, (_, i) => start + i),
+    ),
+    reason: "stryker_no_mutants",
+  }));
+  return { version: core.version, counts, mutants, skipped, error: null };
 }
 
 function readDependencies(cwd: string): Record<string, string> {
