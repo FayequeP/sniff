@@ -369,7 +369,11 @@ describe("analyzeJsTests", () => {
       detail: "describe.each rows fell from 3 to 1",
     });
     expect(rules(base, base.replace("[[1], [2], [3]]", "[[1], [2], [3], [4]]"))).toEqual([]);
-    expect(rules(base, base.replace("[[1], [2], [3]]", "rows"))).toEqual([]);
+    expect(
+      analyzeJsTests([
+        { path: "src/a.test.ts", base, head: base.replace("[[1], [2], [3]]", "rows") },
+      ]),
+    ).toMatchObject([{ rule: "test_deleted", severity: "warning" }]);
   });
 
   it("reads literal skipIf and runIf conditions", () => {
