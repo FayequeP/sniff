@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -126,6 +126,63 @@ describe("sniff_mutmut.py scan", () => {
         skipped: [
           { file: "m.py", lines: [1, 8, 12, 13, 16], reason: "outside_function" },
           { file: "m.py", lines: [9, 10, 19, 20, 21, 23, 24, 25], reason: "not_mutable" },
+        ],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sniff_mutmut.py map", () => {
+  const helper = fileURLToPath(new URL("../py/sniff_mutmut.py", import.meta.url));
+  const minor = Number(
+    spawnSync("python3", ["-I", "-c", "import sys; print(sys.version_info[1])"], {
+      encoding: "utf8",
+    }).stdout,
+  );
+
+  it.skipIf(minor < 12)("maps generic functions and reads only the target files' metadata", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-map-"));
+    try {
+      mkdirSync(join(dir, "mutants", "app"), { recursive: true });
+      mkdirSync(join(dir, "app"));
+      writeFileSync(join(dir, "app", "g.py"), "def first[T](x: T) -> T:\n    return x\n");
+      writeFileSync(
+        join(dir, "mutants", "app", "g.py"),
+        [
+          "def x_first__mutmut_orig[T](x: T) -> T:",
+          "    return x",
+          "def x_first__mutmut_1[T](x: T) -> T:",
+          "    return None",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "mutants", "app", "g.py.meta"),
+        JSON.stringify({ exit_code_by_key: { "app.g.x_first__mutmut_1": 0 } }),
+      );
+      writeFileSync(join(dir, "mutants", "app", "asset.meta"), "not mutmut json");
+      const run = spawnSync("python3", ["-I", helper, "map", dir], {
+        encoding: "utf8",
+        input: JSON.stringify({ files: ["app/g.py"], globs: ["app.g.x_first__mutmut_*"] }),
+      });
+      expect(run.stderr).toBe("");
+      expect(JSON.parse(run.stdout)).toEqual({
+        meta_files: 1,
+        matched: 1,
+        mutants: [
+          {
+            key: "app.g.x_first__mutmut_1",
+            file: "app/g.py",
+            function: "first",
+            status: "survived",
+            tests: [],
+            line: 2,
+            end_line: 2,
+            original: "return x",
+            replacement: "return None",
+          },
         ],
       });
     } finally {

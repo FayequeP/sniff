@@ -1,6 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Verdict } from "../../src/verdict.js";
@@ -27,13 +36,12 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     fixture = undefined;
   });
 
-  function sniff(name: string, extra?: Record<string, string>): Verdict {
+  function sniff(name: string, extra: Record<string, string>, fromHead = false): Verdict {
     fixture = buildFixtureRepo(name);
-    if (extra) {
-      for (const [path, content] of Object.entries(extra)) fixture.repo.write(path, content);
-      fixture.repo.commit("extra");
-    }
-    const run = runSniff(fixture.repo.dir, ["--base", fixture.base, "--head", "HEAD"]);
+    for (const [path, content] of Object.entries(extra)) fixture.repo.write(path, content);
+    fixture.repo.commit("extra");
+    const base = fromHead ? fixture.head : fixture.base;
+    const run = runSniff(fixture.repo.dir, ["--base", base, "--head", "HEAD"]);
     expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
     const verdict = run.verdict as Verdict;
     expect(existsSync(join(fixture.repo.dir, "mutants"))).toBe(false);
@@ -108,5 +116,33 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     });
     expect(verdict.status).toBe("error");
     expect(verdict.error?.code).toBe("engine_failed");
+  });
+
+  it("fails closed when the suite is red and the only touched function has no mutants", () => {
+    const verdict = sniff(
+      "py-pytest-strong",
+      {
+        "app/noop.py": "def noop():\n    pass\n",
+        "tests/test_broken.py": "def test_broken():\n    assert False\n",
+      },
+      true,
+    );
+    expect(verdict.status).toBe("error");
+    expect(verdict.error?.code).toBe("engine_failed");
+  });
+
+  it("runs mutmut from the interpreter it version-checked, not from PATH", () => {
+    const path = process.env.PATH;
+    const bin = mkdtempSync(join(tmpdir(), "sniff-fake-mutmut-"));
+    try {
+      writeFileSync(join(bin, "mutmut"), "#!/bin/sh\necho fake mutmut >&2\nexit 3\n");
+      chmodSync(join(bin, "mutmut"), 0o755);
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      const verdict = check("py-pytest-strong");
+      expect(verdict.score).toMatchObject({ survived: 0, killRate: 1 });
+    } finally {
+      process.env.PATH = path;
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 });

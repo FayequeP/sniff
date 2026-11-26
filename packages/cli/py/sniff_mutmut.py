@@ -5,7 +5,8 @@ Stdlib only; run it as `python3 -I sniff_mutmut.py <command> <project_dir> ...`.
 scan <project_dir>          stdin {"files": [{"path", "ranges": [{"start", "end"}]}]}
                             stdout {"functions": [{"file", "class", "name", "lines"}],
                                     "skipped": [{"file", "lines", "reason"}]}
-map <project_dir> [glob...] stdout {"meta_files", "matched", "mutants": [{"key", "file", "function",
+map <project_dir>           stdin {"files": [path], "globs": [glob]}
+                            stdout {"meta_files", "matched", "mutants": [{"key", "file", "function",
                                     "status", "tests", "line", "end_line", "original",
                                     "replacement"} | {"key", ..., "tests", "error"}]}
 """
@@ -14,6 +15,7 @@ import ast
 import difflib
 import fnmatch
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -95,12 +97,12 @@ def find_defs(tree, cls, name):
 
 def segment(lines, node, old_name, new_name):
     seg = lines[node.lineno - 1:node.end_lineno]
-    seg[0] = seg[0].replace("def " + old_name + "(", "def " + new_name + "(", 1)
+    seg[0] = re.sub(r"(\bdef\s+)" + re.escape(old_name) + r"(?!\w)", lambda m: m.group(1) + new_name, seg[0], count=1)
     return seg
 
 
-def map_file(project, meta_path, globs, tests_by_function, matched):
-    rel = meta_path.relative_to(project / "mutants").as_posix().removesuffix(".meta")
+def map_file(project, rel, globs, tests_by_function, matched):
+    meta_path = project / "mutants" / (rel + ".meta")
     exit_codes = json.loads(meta_path.read_text(encoding="utf-8"))["exit_code_by_key"]
     keys = [key for key in exit_codes if any(fnmatch.fnmatchcase(key, g) for g in globs)]
     matched.extend(keys)
@@ -145,19 +147,20 @@ def map_file(project, meta_path, globs, tests_by_function, matched):
                "replacement": "\n".join(s.strip() for s in mutant[ops[0][3]:ops[-1][4]])}
 
 
-def map_mutants(project, globs):
+def map_mutants(project, request):
+    globs = request["globs"]
     stats_path = project / "mutants" / "mutmut-stats.json"
     tests = json.loads(stats_path.read_text(encoding="utf-8")).get("tests_by_mangled_function_name", {}) \
         if stats_path.exists() else {}
-    metas = sorted((project / "mutants").rglob("*.meta"))
+    metas = [rel for rel in request["files"] if (project / "mutants" / (rel + ".meta")).is_file()]
     matched = []
-    mutants = [r for meta in metas for r in map_file(project, meta, globs, tests, matched)]
+    mutants = [r for rel in metas for r in map_file(project, rel, globs, tests, matched)]
     return {"meta_files": len(metas), "matched": len(matched), "mutants": mutants}
 
 
 def main():
     command, project = sys.argv[1], Path(sys.argv[2]).resolve()
-    result = scan(project) if command == "scan" else map_mutants(project, sys.argv[3:])
+    result = scan(project) if command == "scan" else map_mutants(project, json.load(sys.stdin))
     json.dump(result, sys.stdout, ensure_ascii=False)
 
 
