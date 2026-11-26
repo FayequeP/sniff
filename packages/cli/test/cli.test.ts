@@ -55,8 +55,23 @@ describe("sniff check", () => {
     expect(validate(JSON.parse(result.stdout))).toBe(true);
   });
 
+  it("exits 2 with an error verdict for a quoted emoji source path", () => {
+    repo.git("checkout", "--", "src/a.ts");
+    repo.write('src/"🐶".ts', "export const dog = 1;\n");
+    repo.commit("head");
+    const result = sniff(["check", "--base", base, "--head", "HEAD"], repo.dir);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout).error.code).toBe("engine_missing");
+  });
+
   it("rejects bad usage", () => {
     expect(sniff(["check", "--threshold", "2"], repo.dir).status).toBe(2);
+    const ok = ["check", "--no-mutation", "--base", base];
+    expect(sniff([...ok, "--threshold", ""], repo.dir).status).toBe(2);
+    expect(sniff([...ok, "--threshold", "  "], repo.dir).status).toBe(2);
+    expect(
+      sniff(["check", "--no-mutation", "--threshold", "0", "--base", base], repo.dir).status,
+    ).toBe(0);
     expect(sniff(["check", "--bogus"], repo.dir).status).toBe(2);
   });
 });
