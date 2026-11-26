@@ -1,0 +1,7 @@
+{
+  "status": "pass",
+  "survivors": [],
+  "rules": [
+    "test_config_changed"
+  ]
+}

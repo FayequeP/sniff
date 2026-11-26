@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createClassifier } from "./classify.js";
 import { computeDiff, GitError } from "./diff.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
+import { jsWeakening } from "./weakening/js.js";
 
 export interface CheckOptions {
   cwd: string;
@@ -63,6 +64,7 @@ export function runCheck(options: CheckOptions): Verdict {
     ...common,
     base: diff.base,
     head: diff.head,
+    weakening: jsWeakening(diff, classify, options.head === undefined),
     error,
     durationMs: elapsed(),
   });
