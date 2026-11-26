@@ -1,4 +1,15 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
@@ -78,6 +89,41 @@ describe("withWorkspace", () => {
       expect(realpathSync(join(at.root, "node_modules/ext"))).toBe(
         join(root(), "node_modules/.pnpm/ext@1/node_modules/ext"),
       );
+    });
+  });
+
+  it("refuses to write through a symlinked directory in the snapshot and cleans up", () => {
+    const outside = mkdtempSync(join(tmpdir(), "sniff-outside-"));
+    try {
+      repo.write("pkg/node_modules/a/index.js", "");
+      repo.remove("pkg");
+      symlinkSync(outside, join(repo.dir, "pkg"));
+      const head = repo.commit("pkg becomes a symlink");
+      repo.git("checkout", "-q", base);
+      repo.write("pkg/node_modules/a/index.js", "");
+      expect(() => withWorkspace(root(), repo.dir, head, () => 1)).toThrow(
+        /Cannot create a snapshot .*pkg is not a directory in the snapshot/,
+      );
+      expect(readdirSync(outside)).toEqual([]);
+      expect(worktrees()).toBe(1);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a node_modules entry the snapshot already tracks", () => {
+    repo.write("node_modules/vendored/index.js", "tracked\n");
+    repo.git("add", "-f", "node_modules/vendored/index.js");
+    const head = repo.commit("vendored");
+    repo.git("checkout", "-q", base);
+    repo.write("node_modules/vendored/index.js", "live\n");
+    repo.write("node_modules/other/index.js", "");
+    withWorkspace(root(), repo.dir, head, (at) => {
+      expect(lstatSync(join(at.root, "node_modules/vendored")).isSymbolicLink()).toBe(false);
+      expect(readFileSync(join(at.root, "node_modules/vendored/index.js"), "utf8")).toBe(
+        "tracked\n",
+      );
+      expect(lstatSync(join(at.root, "node_modules/other")).isSymbolicLink()).toBe(true);
     });
   });
 
