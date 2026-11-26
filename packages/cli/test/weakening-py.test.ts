@@ -289,19 +289,27 @@ class CartCase(unittest.TestCase):
     expect(rules(test(base, ""))).toEqual([]);
   });
 
-  it("fails the scan with the file, side and parser diagnostic when a version does not parse", () => {
-    expect(analyzePython([test(BASE, "def test_total(:\n")])).toEqual({
-      findings: [],
-      error: {
-        code: "engine_failed",
-        message: expect.stringMatching(
-          /could not parse the head version of tests\/test_cart\.py: SyntaxError: .*line 1.*Python 3\.\d+/,
+  it("warns that a file which does not parse could not be verified, naming the side", () => {
+    const result = analyzePython([test(BASE, "def test_total(:\n")]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toEqual([
+      {
+        rule: "test_parse_failed",
+        severity: "warning",
+        file: PATH,
+        line: 1,
+        test: null,
+        detail: expect.stringMatching(
+          /^could not parse head: SyntaxError: .*line 1.*Python 3\.\d+\); 2 base tests could not be verified$/,
         ),
       },
-    });
-    expect(analyzePython([test("def test_x(:\n", BASE)]).error?.message).toContain(
-      "base version of tests/test_cart.py",
+    ]);
+    expect(analyzePython([test("def test_x(:\n", BASE)]).findings[0]?.detail).toMatch(
+      /^could not parse base: .*; its tests could not be verified$/,
     );
+    expect(rules(test("def test_x(:\n", null))).toEqual([
+      { rule: "test_file_deleted", test: null, line: 1 },
+    ]);
   });
 
   it("reports a test or class renamed out of pytest discovery as deleted", () => {

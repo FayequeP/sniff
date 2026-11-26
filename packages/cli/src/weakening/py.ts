@@ -135,7 +135,7 @@ export function analyzePython(sources: readonly PySource[]): PythonWeakening {
   return { findings, error: null };
 }
 
-function scan(sources: readonly PySource[]): Map<string, PyTest[]> | VerdictError {
+function scan(sources: readonly PySource[]): Map<string, PyTest[] | string> | VerdictError {
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
       const content = source[side];
@@ -163,22 +163,14 @@ function scan(sources: readonly PySource[]): Map<string, PyTest[]> | VerdictErro
     };
   }
   const results = (JSON.parse(run.stdout) as { files: ScanResult[] }).files;
-  const failed = results.find((result) => "error" in result);
-  if (failed && "error" in failed) {
-    const [index, side] = failed.key.split(":");
-    const source = sources[Number(index)];
-    const path = side === "base" ? (source?.oldPath ?? source?.path) : source?.path;
-    return {
-      code: "engine_failed",
-      message: `sniff_pyscan.py could not parse the ${side} version of ${path}: ${failed.error}`,
-    };
-  }
-  return new Map(results.map((result) => [result.key, "tests" in result ? result.tests : []]));
+  return new Map(
+    results.map((result) => [result.key, "error" in result ? result.error : result.tests]),
+  );
 }
 
 function testFindings(
   sources: readonly PySource[],
-  scanned: Map<string, PyTest[]>,
+  scanned: Map<string, PyTest[] | string>,
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const pairs: [Located, Located][] = [];
@@ -200,6 +192,23 @@ function testFindings(
     }
     const baseTests = scanned.get(`${index}:base`) ?? [];
     const headTests = scanned.get(`${index}:head`) ?? [];
+    if (typeof baseTests === "string" || typeof headTests === "string") {
+      if (source.status === "D") return;
+      const failed = [
+        typeof baseTests === "string" ? `base: ${baseTests}` : null,
+        typeof headTests === "string" ? `head: ${headTests}` : null,
+      ].filter((reason) => reason !== null);
+      const count = typeof baseTests === "string" ? null : baseTests.length;
+      findings.push({
+        rule: "test_parse_failed",
+        severity: "warning",
+        file: source.path,
+        line: 1,
+        test: null,
+        detail: `could not parse ${failed.join("; ")}; ${count === null ? "its tests" : `${count} base test${count === 1 ? "" : "s"}`} could not be verified`,
+      });
+      return;
+    }
     const baseFile = source.oldPath ?? source.path;
     const before = new Map(baseTests.map((test) => [test.name, test]));
     for (const test of headTests) {
