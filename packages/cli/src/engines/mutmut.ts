@@ -10,6 +10,10 @@ export const MUTMUT_INSTALL = 'pip install "mutmut==3.8.*"';
 const HELPER = fileURLToPath(new URL("../../py/sniff_mutmut.py", import.meta.url));
 const BACKUP = "mutants.sniff-bak";
 const MAX_BUFFER = 1 << 28;
+const VERSION_PROBE = "import importlib.metadata as m; print(m.version('mutmut'))";
+const MUTMUT_CLI =
+  "import sys; from mutmut.__main__ import cli; sys.argv[0] = 'mutmut'; sys.exit(cli())";
+const NO_MATCH = "Filtered for specific mutants, but nothing matches";
 
 export interface MutmutOptions {
   root: string;
@@ -85,11 +89,8 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     error: { code, message },
   });
 
-  const version = spawnSync(
-    python,
-    ["-I", "-c", "import importlib.metadata as m; print(m.version('mutmut'))"],
-    { encoding: "utf8" },
-  );
+  const projectDir = realpathSync(options.projectDir);
+  const version = spawnSync(python, ["-c", VERSION_PROBE], { cwd: projectDir, encoding: "utf8" });
   if (version.status !== 0) {
     return fail(
       "engine_missing",
@@ -104,7 +105,6 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     );
   }
 
-  const projectDir = realpathSync(options.projectDir);
   const toProject = (path: string) =>
     relative(projectDir, join(options.root, path)).split("\\").join("/");
   const toRoot = (path: string) =>
@@ -150,21 +150,20 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   let records: MutantRecord[];
   try {
     const run = spawnSync(
-      "mutmut",
-      ["run", "--max-children", String(availableParallelism()), ...globs],
+      python,
+      ["-c", MUTMUT_CLI, "run", "--max-children", String(availableParallelism()), ...globs],
       { cwd: projectDir, encoding: "utf8", maxBuffer: MAX_BUFFER },
     );
-    if (run.error) {
-      return fail(
-        "engine_missing",
-        `could not start mutmut (${run.error.message}): ${MUTMUT_INSTALL}`,
-      );
-    }
-    const mapRun = helper(python, ["map", projectDir, ...globs]);
+    if (run.error) return fail("engine_failed", `could not start mutmut: ${run.error.message}`);
+    const mapRun = helper(python, ["map", projectDir], { files: [...rangesByFile.keys()], globs });
     if (mapRun.status !== 0)
       return fail("engine_failed", `sniff could not read mutmut's results:\n${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout) as MutantMap;
-    if (run.status !== 0 && !(mapped.matched === 0 && mapped.meta_files > 0)) {
+    const nothingMatched =
+      mapped.matched === 0 &&
+      mapped.meta_files > 0 &&
+      `${run.stdout}${run.stderr}`.includes(NO_MATCH);
+    if (run.status !== 0 && !nothingMatched) {
       return fail(
         "engine_failed",
         `mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`,
