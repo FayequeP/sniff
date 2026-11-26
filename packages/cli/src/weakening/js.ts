@@ -13,6 +13,7 @@ export interface TestFileVersions {
 }
 
 interface Block {
+  key: string;
   id: string;
   line: number;
   skip: string | null;
@@ -104,7 +105,17 @@ const SKIPPED_KEYS = new Set([
   "trailingComments",
   "innerComments",
 ]);
-const SIMILAR = 0.6;
+const RUNNERS = new Set(["vitest", "@jest/globals", "node:test", "bun:test", "mocha"]);
+const CHAI_TERMINALS = new Set([
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "ok",
+  "empty",
+  "exist",
+  "NaN",
+]);
 
 export function jsWeakening(
   diff: Diff,
@@ -242,21 +253,24 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
       }
       continue;
     }
+    const unmatched = head.tests.filter((test) => !before.has(test)).length;
     for (const test of gone) {
       report(
         path,
         "test_deleted",
-        "error",
+        unmatched > 0 ? "warning" : "error",
         test.line,
         test.id,
-        "test removed and not found renamed or moved in a changed test file",
+        unmatched > 0
+          ? `test removed; ${plural(unmatched, "new test")} in this file may replace it, so check it was not dropped`
+          : "test removed and not found renamed or moved in a changed test file",
       );
     }
 
-    const baseBlocks = new Map(base?.blocks.map((block) => [block.id, block]));
-    const baseOnlys = new Set(base?.blocks.filter((block) => block.only).map((block) => block.id));
+    const baseBlocks = new Map(base?.blocks.map((block) => [block.key, block]));
+    const baseOnlys = new Set(base?.blocks.filter((block) => block.only).map((block) => block.key));
     for (const block of head.blocks) {
-      const old = baseBlocks.get(block.id)?.each;
+      const old = baseBlocks.get(block.key)?.each;
       if (old && block.each && block.each.rows < old.rows) {
         report(
           path,
@@ -283,7 +297,7 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
           );
         }
       }
-      if (block.only && !baseOnlys.has(block.id)) {
+      if (block.only && !baseOnlys.has(block.key)) {
         report(
           path,
           "test_focused",
@@ -335,41 +349,20 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
 }
 
 function matchRewrites(removed: TestCase[], added: TestCase[]): [TestCase, TestCase][] {
-  const candidates = removed.flatMap((old) =>
-    added.map((renamed) => {
-      let score = 0;
-      if (old.body !== null && old.body === renamed.body) score = 3;
-      else if (old.title === renamed.title) score = 2;
-      else if (old.body !== null && renamed.body !== null)
-        score = similarity(old.body, renamed.body);
-      return { old, renamed, score };
-    }),
-  );
   const pairs: [TestCase, TestCase][] = [];
   const used = new Set<TestCase>();
-  for (const { old, renamed, score } of candidates.sort((a, b) => b.score - a.score)) {
-    if (score < SIMILAR || used.has(old) || used.has(renamed)) continue;
-    used.add(old).add(renamed);
-    pairs.push([old, renamed]);
-  }
-  return pairs;
-}
-
-function similarity(a: string, b: string): number {
-  const tokens = (text: string) => text.match(/[\w$]+|\S/g) ?? [];
-  const left = new Map<string, number>();
-  for (const token of tokens(a)) left.set(token, (left.get(token) ?? 0) + 1);
-  const right = tokens(b);
-  let shared = 0;
-  for (const token of right) {
-    const count = left.get(token) ?? 0;
-    if (count > 0) {
-      shared++;
-      left.set(token, count - 1);
+  for (const same of [
+    (old: TestCase, renamed: TestCase) => old.body !== null && old.body === renamed.body,
+    (old: TestCase, renamed: TestCase) => old.title === renamed.title,
+  ]) {
+    for (const old of removed) {
+      const renamed = added.find((test) => !used.has(test) && !used.has(old) && same(old, test));
+      if (!renamed) continue;
+      used.add(old).add(renamed);
+      pairs.push([old, renamed]);
     }
   }
-  const total = tokens(a).length + right.length;
-  return total === 0 ? 0 : (2 * shared) / total;
+  return pairs;
 }
 
 function configFindings(files: readonly ChangedFile[]): WeakeningFinding[] {
@@ -410,17 +403,32 @@ function scan(source: string, path: string): Scan {
   const aliases = new Map<string, string>();
   const functions = new Map<string, Fn | null>();
   const collect = (node: Node) => {
-    if (node.type === "ImportSpecifier") {
-      const imported =
-        node.imported.type === "Identifier" ? node.imported.name : node.imported.value;
-      if (isApiName(imported)) aliases.set(node.local.name, imported);
+    if (node.type === "ImportDeclaration" && RUNNERS.has(node.source.value)) {
+      for (const specifier of node.specifiers) {
+        if (specifier.type !== "ImportSpecifier") continue;
+        const { imported } = specifier;
+        const name = imported.type === "Identifier" ? imported.name : imported.value;
+        if (isApiName(name)) aliases.set(specifier.local.name, name);
+      }
     } else if (
-      node.type === "ObjectProperty" &&
-      node.key.type === "Identifier" &&
-      node.value.type === "Identifier" &&
-      isApiName(node.key.name)
+      node.type === "VariableDeclarator" &&
+      node.id.type === "ObjectPattern" &&
+      node.init?.type === "CallExpression" &&
+      node.init.callee.type === "Identifier" &&
+      node.init.callee.name === "require" &&
+      node.init.arguments[0]?.type === "StringLiteral" &&
+      RUNNERS.has(node.init.arguments[0].value)
     ) {
-      aliases.set(node.value.name, node.key.name);
+      for (const property of node.id.properties) {
+        if (
+          property.type === "ObjectProperty" &&
+          property.key.type === "Identifier" &&
+          property.value.type === "Identifier" &&
+          isApiName(property.key.name)
+        ) {
+          aliases.set(property.value.name, property.key.name);
+        }
+      }
     } else if (node.type === "FunctionDeclaration" && node.id) {
       define(functions, node.id.name, node);
     } else if (
@@ -434,20 +442,35 @@ function scan(source: string, path: string): Scan {
   };
   collect(program);
 
+  const registered = new Set<Node>();
+  const register = (node: Node) => {
+    if (node.type === "CallExpression" && resolveApi(node.callee, aliases)) {
+      for (const arg of node.arguments) {
+        const fn = arg.type === "Identifier" ? functions.get(arg.name) : undefined;
+        if (fn) registered.add(fn);
+      }
+    }
+    for (const child of children(node)) register(child);
+  };
+  register(program);
+
   const suite: Suite = { blocks: [], tests: [] };
   const seen = new Map<string, number>();
+  const seenBlocks = new Map<string, number>();
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
 
   const visit = (node: Node, chain: Block[]) => {
     const api = node.type === "CallExpression" ? resolveApi(node.callee, aliases) : undefined;
     const title = node.type === "CallExpression" ? node.arguments[0] : undefined;
     if (node.type !== "CallExpression" || !api || !title) {
-      for (const child of children(node)) visit(child, chain);
+      for (const child of children(node)) if (!registered.has(child)) visit(child, chain);
       return;
     }
     const name = titleText(title, text);
     const id = [...chain.map((block) => block.id), name].join(" › ");
-    const block: Block = { id, line: node.loc?.start.line ?? 1, ...api };
+    const index = seenBlocks.get(id) ?? 0;
+    seenBlocks.set(id, index + 1);
+    const block: Block = { key: `${id}#${index}`, id, line: node.loc?.start.line ?? 1, ...api };
     suite.blocks.push(block);
     const rest = node.arguments.slice(1);
     let callback: Fn | null | undefined = rest.findLast(
@@ -565,6 +588,13 @@ function measure(body: Node, context: string | null): Counts {
   const visit = (node: Node) => {
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, counts);
+    } else if (
+      (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
+      node.property.type === "Identifier" &&
+      CHAI_TERMINALS.has(node.property.name) &&
+      isExpectChain(node.object)
+    ) {
+      counts.assertions++;
     }
     for (const child of children(node)) visit(child);
   };
