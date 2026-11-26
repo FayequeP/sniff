@@ -60,7 +60,7 @@ describe("roundtable JS weakening regressions", () => {
   it("keeps a running replacement ambiguous rather than failing", () => {
     expect(check(test, "test('other',()=>expect(2).toBe(2));")).toEqual({
       status: "pass",
-      findings: ["test_deleted:warning"],
+      findings: ["weakening_unverified:warning"],
     });
   });
 
@@ -111,7 +111,7 @@ describe("roundtable JS weakening regressions", () => {
     expect(check(base, base.replace("{expect", "{ctx.skip(false);expect")).findings).toEqual([]);
     expect(
       check(base, base.replace("{expect", "{if (condition) ctx.skip();expect")).findings,
-    ).toEqual(["test_skipped:warning"]);
+    ).toEqual(["weakening_unverified:warning"]);
     const destructured = "test('case',({skip})=>{expect(1).toBe(1)});";
     expect(check(destructured, destructured.replace("{expect", "{skip();expect")).findings).toEqual(
       ["test_skipped:error"],
@@ -201,11 +201,11 @@ describe("roundtable JS weakening round-two regressions", () => {
   it("still detects assertion loss when a skip might not run", () => {
     expect(check(target(guard + assertion + assertion), target(guard + assertion))).toEqual({
       status: "fail",
-      findings: ["assertions_removed:error"],
+      findings: ["assertions_removed:error", "weakening_unverified:warning"],
     });
     expect(check(target(assertion + assertion), target(guard + assertion)).findings).toEqual([
-      "test_skipped:warning",
       "assertions_removed:error",
+      "weakening_unverified:warning",
     ]);
   });
 
@@ -230,14 +230,14 @@ describe("roundtable JS weakening round-two regressions", () => {
     ).toEqual(["test_deleted:error"]);
     expect(
       check(`const rows=[1,2];${body}`, `const rows=[1,2];rows.pop();${body}`).findings,
-    ).toEqual(["test_deleted:warning"]);
+    ).toEqual(["weakening_unverified:warning"]);
     expect(
       check(`const rows=[1,2];${body}`, `const rows=[1];append(rows);${body}`).findings,
-    ).toEqual(["test_deleted:warning"]);
+    ).toEqual(["weakening_unverified:warning"]);
     expect(
       check(`const rows=[1,2];${body}`, `const rows=[1];const other=rows;other.push(2);${body}`)
         .findings,
-    ).toEqual(["test_deleted:warning"]);
+    ).toEqual(["weakening_unverified:warning"]);
   });
 
   it("preserves a suite skip even when its options say skip false", () => {
