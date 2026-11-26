@@ -58,7 +58,6 @@ export function runCheck(options: CheckOptions): Verdict {
     base: diff.base,
     head: options.head && diff.head,
     files: diff.files,
-    classify,
   });
   const error =
     options.mutation !== false && sources.length > 0

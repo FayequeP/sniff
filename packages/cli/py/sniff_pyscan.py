@@ -1,11 +1,12 @@
 """Extract pytest/unittest test facts from Python sources for sniff's weakening rules.
 
-Reads {"files": [{"key": str, "source": str}]} as JSON on stdin and writes
+Reads {"files": [{"key": str, "source": str, "classes": [str], "functions": [str]}]} as JSON on stdin and writes
 {"files": [{"key": str, "tests": [...]} | {"key": str, "error": str}]} to stdout.
 Stdlib only; run as "python3 -I sniff_pyscan.py" on Python 3.10 or newer.
 """
 
 import ast
+import fnmatch
 import hashlib
 import json
 import sys
@@ -137,9 +138,21 @@ def param_groups(decorators, names):
     return [param_group(d, names) for d in decorators if is_parametrize(d)]
 
 
+def argnames_key(node):
+    if isinstance(constant(node), str):
+        names = constant(node).split(",")
+    elif isinstance(node, (ast.List, ast.Tuple)) and all(
+        isinstance(constant(e), str) for e in node.elts
+    ):
+        names = [constant(e) for e in node.elts]
+    else:
+        return ast.unparse(node)
+    return ",".join(name.strip() for name in names if name.strip())
+
+
 def param_group(decorator, names):
     argnames = argument(decorator, 0, "argnames")
-    group = constant(argnames) if isinstance(constant(argnames), str) else ast.unparse(argnames)
+    group = argnames_key(argnames)
     values = literal_list(argument(decorator, 1, "argvalues"), names)
     if values is None:
         return {"group": group, "rows": None}
@@ -236,10 +249,21 @@ def is_case(cls, cases):
     return any(dotted(b).endswith("TestCase") or dotted(b) in cases for b in cls.bases)
 
 
-def collect(body, prefix, inherited, params, tests, cases, names):
+def unittest_method(name):
+    return name.startswith("test")
+
+
+def matches(name, patterns):
+    return any(
+        fnmatch.fnmatchcase(name, p) if any(ch in p for ch in "*?[") else name.startswith(p)
+        for p in patterns
+    )
+
+
+def collect(body, prefix, inherited, params, tests, cases, names, scope, discovery):
     names = literal_names(body, names)
     for stmt in body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test"):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and scope(stmt.name):
             total, strict, loose = assertion_counts(stmt)
             tests[prefix + stmt.name] = {
                 "name": prefix + stmt.name,
@@ -254,21 +278,26 @@ def collect(body, prefix, inherited, params, tests, cases, names):
         elif isinstance(stmt, ast.ClassDef):
             if is_case(stmt, cases):
                 cases.add(stmt.name)
-            elif not stmt.name.startswith("Test"):
+                methods = unittest_method
+            elif matches(stmt.name, discovery["classes"]):
+                methods = discovery["functions"]
+            else:
                 continue
             marks = inherited + skip_marks(stmt.decorator_list) + module_level_marks(stmt.body)
             groups = params + param_groups(stmt.decorator_list, names)
-            collect(stmt.body, prefix + stmt.name + "::", marks, groups, tests, cases, names)
+            path = prefix + stmt.name + "::"
+            collect(stmt.body, path, marks, groups, tests, cases, names, methods, discovery)
 
 
-def scan(source):
+def scan(source, classes, functions):
     tree = ast.parse(source)
     defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     module_marks = module_level_marks(tree.body) + skip_calls(
         [stmt for stmt in tree.body if not isinstance(stmt, defs)]
     )
     tests = {}
-    collect(tree.body, "", module_marks, [], tests, set(), {})
+    discovery = {"classes": classes, "functions": lambda name: matches(name, functions)}
+    collect(tree.body, "", module_marks, [], tests, set(), {}, discovery["functions"], discovery)
     return list(tests.values())
 
 
@@ -278,7 +307,7 @@ def main():
     results = []
     for item in request["files"]:
         try:
-            results.append({"key": item["key"], "tests": scan(item["source"])})
+            results.append({"key": item["key"], "tests": scan(item["source"], item["classes"], item["functions"])})
         except (SyntaxError, ValueError, RecursionError) as error:
             version = "{}.{}".format(*sys.version_info[:2])
             message = f"{type(error).__name__}: {error} (parsed with Python {version})"

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Classification } from "../classify.js";
+import picomatch from "picomatch";
 import { type ChangedFile, type FileStatus, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
 
@@ -21,7 +21,6 @@ const CONFIG_SECTIONS: Record<string, RegExp> = {
   "setup.cfg": /^(tool:pytest|mutmut|coverage:.*)$/,
   "tox.ini": /^(pytest|coverage:.*)$/,
 };
-const COLLECTED_FILE = /^(test_.*|.*_test)\.py$/;
 const SECTION_HEADER = /^\[{1,2}\s*([\w.:\-" ]+?)\s*\]{1,2}\s*(#.*)?$/;
 
 export interface PySource {
@@ -30,6 +29,8 @@ export interface PySource {
   oldPath?: string;
   status: FileStatus;
   movedTo?: string;
+  baseDiscovery?: Discovery;
+  headDiscovery?: Discovery;
   base: string | null;
   head: string | null;
   firstLine: number;
@@ -45,8 +46,32 @@ export interface PythonWeakeningInput {
   base: string;
   head?: string;
   files: readonly ChangedFile[];
-  classify: (path: string) => Classification | undefined;
 }
+
+export interface Discovery {
+  files: string[];
+  classes: string[];
+  functions: string[];
+  testpaths: string[];
+}
+
+export const DEFAULT_DISCOVERY: Discovery = {
+  files: ["test_*.py", "*_test.py"],
+  classes: ["Test"],
+  functions: ["test"],
+  testpaths: [],
+};
+
+const PYTEST_CONFIGS: [string, RegExp][] = [
+  ["pytest.toml", /^pytest$/],
+  [".pytest.toml", /^pytest$/],
+  ["pytest.ini", /^pytest$/],
+  [".pytest.ini", /^pytest$/],
+  ["pyproject.toml", /^tool\.pytest(\.ini_options)?$/],
+  ["tox.ini", /^pytest$/],
+  ["setup.cfg", /^tool:pytest$/],
+];
+const ALWAYS_MATCH = new Set(["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini"]);
 
 interface PyTest {
   name: string;
@@ -86,20 +111,19 @@ export function pythonWeakening({
   base,
   head,
   files,
-  classify,
 }: PythonWeakeningInput): PythonWeakening {
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
   const sources: PySource[] = [];
-  const collected = (path: string) => {
-    const kind = classify(path);
-    return (
-      !isPythonConfig(path) &&
-      COLLECTED_FILE.test(basename(path)) &&
-      kind?.language === "py" &&
-      kind.role === "test"
-    );
-  };
   const read = (path: string) => (head ? show(head, path) : readFileSync(join(root, path), "utf8"));
+  const optional = (load: (path: string) => string) => (path: string) => {
+    try {
+      return load(path);
+    } catch {
+      return null;
+    }
+  };
+  const baseDiscovery = readDiscovery(optional((path) => show(base, path)));
+  const headDiscovery = readDiscovery(optional(read));
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -113,8 +137,8 @@ export function pythonWeakening({
         firstLine,
       });
     }
-    const wasTest = file.status !== "A" && collected(oldPath);
-    const nowTest = file.status !== "D" && collected(file.path);
+    const wasTest = file.status !== "A" && isCollected(oldPath, baseDiscovery);
+    const nowTest = file.status !== "D" && isCollected(file.path, headDiscovery);
     if (!wasTest && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
     sources.push({
@@ -123,12 +147,65 @@ export function pythonWeakening({
       oldPath: wasTest && nowTest ? file.oldPath : undefined,
       status: wasTest && nowTest ? file.status : wasTest ? "D" : "A",
       movedTo: movedOut ? file.path : undefined,
+      baseDiscovery,
+      headDiscovery,
       base: wasTest ? show(base, oldPath) : null,
       head: nowTest ? read(file.path) : null,
       firstLine,
     });
   }
   return analyzePython(sources);
+}
+
+export function isCollected(path: string, discovery: Discovery): boolean {
+  if (!path.endsWith(".py") || isPythonConfig(path)) return false;
+  const named = discovery.files.some((pattern) =>
+    picomatch.isMatch(pattern.includes("/") ? path : basename(path), pattern, { dot: true }),
+  );
+  const within =
+    discovery.testpaths.length === 0 ||
+    discovery.testpaths.some((dir) => {
+      const prefix = dir.replace(/^\.\//, "").replace(/\/+$/, "");
+      return (
+        prefix === "" || prefix === "." || picomatch.isMatch(path, `${prefix}/**`, { dot: true })
+      );
+    });
+  return named && within;
+}
+
+export function readDiscovery(read: (path: string) => string | null): Discovery {
+  for (const [file, pattern] of PYTEST_CONFIGS) {
+    const content = read(file);
+    if (content === null) continue;
+    const section = [...sections(content, pattern).values()][0];
+    if (!section && !ALWAYS_MATCH.has(file)) continue;
+    const text = section?.text ?? "";
+    return {
+      files: option(text, "python_files") ?? DEFAULT_DISCOVERY.files,
+      classes: option(text, "python_classes") ?? DEFAULT_DISCOVERY.classes,
+      functions: option(text, "python_functions") ?? DEFAULT_DISCOVERY.functions,
+      testpaths: option(text, "testpaths") ?? DEFAULT_DISCOVERY.testpaths,
+    };
+  }
+  return DEFAULT_DISCOVERY;
+}
+
+function option(text: string, key: string): string[] | undefined {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
+  if (start === -1) return undefined;
+  let value = lines[start]?.slice(lines[start]?.indexOf("=") + 1).trim() ?? "";
+  if (value.startsWith("[")) {
+    for (let i = start + 1; !value.includes("]") && i < lines.length; i++) value += lines[i];
+    return [...value.matchAll(/"([^"]*)"|'([^']*)'/g)].map((match) => match[1] ?? match[2] ?? "");
+  }
+  for (let i = start + 1; i < lines.length && /^\s+\S/.test(lines[i] ?? ""); i++) {
+    value += ` ${lines[i]}`;
+  }
+  return value
+    .replace(/^["']|["']$/g, "")
+    .split(/\s+/)
+    .filter(Boolean);
 }
 
 export function analyzePython(sources: readonly PySource[]): PythonWeakening {
@@ -154,7 +231,18 @@ function scan(sources: readonly PySource[]): Map<string, PyTest[] | string> | Ve
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
       const content = source[side];
-      return content === null ? [] : [{ key: `${index}:${side}`, source: content }];
+      const discovery =
+        (side === "base" ? source.baseDiscovery : source.headDiscovery) ?? DEFAULT_DISCOVERY;
+      return content === null
+        ? []
+        : [
+            {
+              key: `${index}:${side}`,
+              source: content,
+              classes: discovery.classes,
+              functions: discovery.functions,
+            },
+          ];
     }),
   );
   const run = spawnSync("python3", ["-I", SCANNER], {
