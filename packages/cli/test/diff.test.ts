@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { computeDiff, GitError, parseNameStatus, parsePatch } from "../src/diff.js";
+import {
+  computeDiff,
+  GitError,
+  parseNameStatus,
+  parseNumstatBinaries,
+  parsePatch,
+} from "../src/diff.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 const lines = (n: number, prefix = "line") =>
@@ -138,6 +144,30 @@ describe("computeDiff", () => {
     expect(diff.files.map((f) => f.path)).toEqual(["src/feature.ts"]);
   });
 
+  it("keeps separate one-line ranges even when diff.interHunkContext is set", () => {
+    repo.git("config", "diff.interHunkContext", "10");
+    repo.write("src/keep.ts", lines(10).replace("line 1\n", "one\n").replace("line 5\n", "five\n"));
+    repo.commit("head");
+    expect(byPath(diffHead().files, "src/keep.ts")?.ranges).toEqual([
+      { start: 1, end: 1 },
+      { start: 5, end: 5 },
+    ]);
+  });
+
+  it("keeps ranges for a quoted path that contains an emoji", () => {
+    repo.write('src/"🐶".ts', lines(1));
+    repo.commit("head");
+    expect(diffHead().files).toEqual([
+      { path: 'src/"🐶".ts', status: "A", ranges: [{ start: 1, end: 1 }] },
+    ]);
+  });
+
+  it("ignores a binary file whose name contains a tab", () => {
+    repo.write("counts\tfile.py", Buffer.from([0, 1, 2]));
+    repo.commit("head");
+    expect(diffHead().files).toEqual([]);
+  });
+
   it("returns repo-root-relative paths when run from a subdirectory", () => {
     repo.write("src/keep.ts", lines(11));
     repo.commit("head");
@@ -174,6 +204,20 @@ describe("parsePatch", () => {
         ],
       ],
     ]);
+  });
+});
+
+describe("parseNumstatBinaries", () => {
+  it("keeps tabs inside path names and handles renames", () => {
+    const out = [
+      "-\t-\tcounts\tfile.py",
+      "1\t0\ttext.ts",
+      "-\t-\t",
+      "old.bin",
+      "new\tname.bin",
+      "",
+    ].join("\0");
+    expect([...parseNumstatBinaries(out)]).toEqual(["counts\tfile.py", "new\tname.bin"]);
   });
 });
 
