@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VERSION } from "../src/version.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
-const bin = new URL("../dist/main.js", import.meta.url).pathname;
+const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
 const schema = JSON.parse(
   readFileSync(new URL("../../../schema/verdict.v1.json", import.meta.url), "utf8"),
 );
