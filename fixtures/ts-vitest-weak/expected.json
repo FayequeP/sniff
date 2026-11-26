@@ -1,0 +1,66 @@
+{
+  "status": "fail",
+  "survivors": [
+    {
+      "file": "src/classify.ts",
+      "line": 4,
+      "mutator": "BlockStatement"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 4,
+      "mutator": "ConditionalExpression"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 4,
+      "mutator": "EqualityOperator"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 4,
+      "mutator": "LogicalOperator"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 5,
+      "mutator": "StringLiteral"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 7,
+      "mutator": "ConditionalExpression"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 7,
+      "mutator": "EqualityOperator"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 7,
+      "mutator": "StringLiteral"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 8,
+      "mutator": "ConditionalExpression"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 8,
+      "mutator": "EqualityOperator"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 8,
+      "mutator": "StringLiteral"
+    },
+    {
+      "file": "src/classify.ts",
+      "line": 9,
+      "mutator": "StringLiteral"
+    }
+  ],
+  "rules": []
+}

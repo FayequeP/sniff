@@ -1,0 +1,13 @@
+{
+  "name": "ts-out-of-range",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
+    "vitest": "5.1.2"
+  }
+}
