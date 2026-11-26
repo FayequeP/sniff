@@ -89,6 +89,7 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     error: { code, message },
   });
 
+  const root = realpathSync(options.root);
   const projectDir = realpathSync(options.projectDir);
   const version = spawnSync(python, ["-c", VERSION_PROBE], { cwd: projectDir, encoding: "utf8" });
   if (version.status !== 0) {
@@ -105,10 +106,8 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     );
   }
 
-  const toProject = (path: string) =>
-    relative(projectDir, join(options.root, path)).split("\\").join("/");
-  const toRoot = (path: string) =>
-    relative(options.root, join(projectDir, path)).split("\\").join("/");
+  const toProject = (path: string) => relative(projectDir, join(root, path)).split("\\").join("/");
+  const toRoot = (path: string) => relative(root, join(projectDir, path)).split("\\").join("/");
   const rangesByFile = new Map<string, readonly LineRange[]>();
   for (const file of options.files) {
     const path = toProject(file.path);
