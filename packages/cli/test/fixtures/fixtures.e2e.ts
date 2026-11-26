@@ -32,7 +32,13 @@ describe.each(listFixtures())("%s", (name) => {
     const run = runSniff(repo.dir, ["--base", base, "--head", "HEAD", "--no-mutation"]);
     expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
     const verdict = run.verdict as Verdict;
-    expect(verdict).toMatchObject({ base, head, error: null });
+    const status = verdict.weakening.some((finding) => finding.severity === "error")
+      ? "fail"
+      : verdict.weakening.length > 0
+        ? "pass"
+        : "skipped";
+    expect(run.exitCode, run.stderr).toBe(status === "fail" ? 1 : 0);
+    expect(verdict).toMatchObject({ base, head, status, error: null });
     expect(ruleSet(verdict.weakening)).toEqual([...expected.rules].sort());
   });
 });

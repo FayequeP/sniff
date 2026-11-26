@@ -1,3 +1,4 @@
+import { chmodSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
@@ -39,11 +40,39 @@ describe("runCheck", () => {
     expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
   });
 
+  it("keeps a config-only change out of mutation scope", () => {
+    repo.write("vitest.config.ts", "export default {};\n");
+    repo.write("stryker.config.mjs", "export default {};\n");
+    expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
+  });
+
   it("honours sniff.testGlobs from the root package.json", () => {
     repo.write("package.json", JSON.stringify({ sniff: { testGlobs: ["src/**"] } }));
     repo.write("src/a.ts", "export const a = 2;\n");
     expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
   });
+
+  it("reads sniff.testGlobs from the head commit when --head is explicit", () => {
+    repo.write("src/a.ts", "export const a = 2;\n");
+    repo.commit("head");
+    repo.write("package.json", JSON.stringify({ sniff: { testGlobs: ["src/**"] } }));
+    expect(runCheck({ cwd: repo.dir, base, head: "HEAD" }).error?.code).toBe("engine_missing");
+
+    repo.commit("config at head");
+    expect(runCheck({ cwd: repo.dir, base, head: "HEAD" }).status).toBe("skipped");
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "turns an unreadable untracked file into a git error verdict",
+    () => {
+      repo.write("secret.ts", "x\n");
+      chmodSync(`${repo.dir}/secret.ts`, 0);
+      expect(runCheck({ cwd: repo.dir, base, mutation: false })).toMatchObject({
+        status: "error",
+        error: { code: "git" },
+      });
+    },
+  );
 
   it("ignores an unreadable root package.json", () => {
     repo.write("package.json", "{ not json");
