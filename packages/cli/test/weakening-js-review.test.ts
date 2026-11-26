@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest";
+import { runCheck } from "../src/check.js";
+import { buildVerdict } from "../src/verdict.js";
+import { analyzeJsTests } from "../src/weakening/js.js";
+import { createRepo } from "./helpers/repo.js";
+
+function check(base: string, head: string) {
+  const weakening = analyzeJsTests([{ path: "sample.test.js", base, head }]);
+  const verdict = buildVerdict({ base: null, head: null, weakening, durationMs: 0 });
+  return {
+    status: verdict.status,
+    findings: weakening.map(({ rule, severity }) => `${rule}:${severity}`),
+  };
+}
+
+const test = "test('case',()=>expect(1).toBe(1));";
+
+describe("roundtable JS weakening regressions", () => {
+  it("fails when a running test gets a literal skip option", () => {
+    expect(check(test, test.replace("'case',", "'case',{skip:true},"))).toEqual({
+      status: "fail",
+      findings: ["test_skipped:error"],
+    });
+    expect(check(test, test.replace("'case',", "'case',{skip:false},")).findings).toEqual([]);
+    expect(
+      check(test, test.replace("test(", "test.skip(").replace("'case',", "'case',{skip:false},"))
+        .findings,
+    ).toEqual([]);
+  });
+
+  it.each([
+    "test.todo('later')",
+    "test('later')",
+    "test.skip('other',()=>expect(2).toBe(2));",
+    "test.each([])('other',()=>expect(2).toBe(2));",
+  ])("does not let a non-running registration replace a deleted test: %s", (replacement) => {
+    expect(check(test, replacement)).toEqual({
+      status: "fail",
+      findings: ["test_deleted:error"],
+    });
+  });
+
+  it.each([
+    test.replace("'case',", "'case',{skip:true},"),
+    "test.todo('later')",
+    "test.skip('other',()=>expect(2).toBe(2));",
+  ])("fails the real check for lost execution: %s", (head) => {
+    const repo = createRepo();
+    try {
+      repo.write("sample.test.js", test);
+      const base = repo.commit("base");
+      repo.write("sample.test.js", head);
+      repo.commit("head");
+      expect(runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false }).status).toBe("fail");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("keeps a running replacement ambiguous rather than failing", () => {
+    expect(check(test, "test('other',()=>expect(2).toBe(2));")).toEqual({
+      status: "pass",
+      findings: ["test_deleted:warning"],
+    });
+  });
+
+  it.each([
+    [
+      "import assert from 'node:assert/strict';test('x',()=>assert.strictEqual(1,1))",
+      "import {strictEqual} from 'node:assert/strict';test('x',()=>strictEqual(1,1))",
+    ],
+    [test, "test('case',(t)=>t.expect(1).toBe(1));"],
+    [
+      `import {expect,test} from 'vitest';${test}`,
+      `import {expect as check,test} from 'vitest';${test.replace("expect(1)", "check(1)")}`,
+    ],
+  ])("recognizes the equivalent assertion binding in case %#", (base, head) => {
+    expect(check(base, head).findings).toEqual([]);
+  });
+
+  it("keeps assertion counts when moving a check to a local helper", () => {
+    const head = "const verify = () => expect(1).toBe(1);test('case',()=>verify());";
+    expect(check(test, head).findings).toEqual([]);
+    expect(check(test, head.replace("toBe(1)", "toBeDefined()")).findings).toEqual([
+      "assertion_loosened:warning",
+    ]);
+    expect(check(test, head.replace("expect(1).toBe(1)", "doWork()")).findings).toEqual([
+      "assertions_removed:error",
+    ]);
+  });
+
+  it("recognizes namespace-imported tests and expectations", () => {
+    const base = "import * as v from 'vitest';v.test('case',()=>v.expect(1).toBe(1));";
+    expect(check(base, base.replace("v.test(", "v.test.skip(")).findings).toEqual([
+      "test_skipped:error",
+    ]);
+    expect(check(base, base.replace(".toBe(1)", "")).findings).toEqual([
+      "assertions_removed:error",
+    ]);
+    const assert = "import * as v from 'vitest';v.test('case',()=>v.assert.equal(1,1));";
+    expect(check(assert, assert.replace("v.assert.equal(1,1)", "work()")).findings).toEqual([
+      "assertions_removed:error",
+    ]);
+  });
+
+  it("reports a context skip added to an existing test", () => {
+    const base = "test('case',(ctx)=>{expect(1).toBe(1)});";
+    expect(check(base, base.replace("{expect", "{ctx.skip();expect")).findings).toEqual([
+      "test_skipped:error",
+    ]);
+    expect(check(base, base.replace("{expect", "{ctx.skip(false);expect")).findings).toEqual([]);
+    expect(
+      check(base, base.replace("{expect", "{if (condition) ctx.skip();expect")).findings,
+    ).toEqual(["test_skipped:warning"]);
+    const destructured = "test('case',({skip})=>{expect(1).toBe(1)});";
+    expect(check(destructured, destructured.replace("{expect", "{skip();expect")).findings).toEqual(
+      ["test_skipped:error"],
+    );
+  });
+
+  it("detects a literal parameterized test collapsed into one case", () => {
+    const base = "test.each([1,2,3])('case',n=>expect(n).toBeGreaterThan(0));";
+    expect(check(base, test)).toEqual({ status: "fail", findings: ["test_deleted:error"] });
+  });
+
+  it("detects lost rows in a tagged parameterized suite", () => {
+    const table = (rows: number[]) =>
+      `describe.each\`\nn\n${rows.map((n) => ` \${${n}}\n`).join("")}\`('case $n',({n})=>{test('ok',()=>expect(n).toBeGreaterThan(0))});`;
+    expect(check(table([1, 2]), table([1]))).toEqual({
+      status: "fail",
+      findings: ["test_deleted:error"],
+    });
+  });
+
+  it("detects lost rows in a constant-backed table", () => {
+    const file = (rows: string) =>
+      `const rows = ${rows}; test.each(rows)('case',n=>expect(n).toBeGreaterThan(0));`;
+    expect(check(file("[1,2,3]"), file("[1]"))).toEqual({
+      status: "fail",
+      findings: ["test_deleted:error"],
+    });
+  });
+
+  it("matches reordered suites with equal titles by their literal rows", () => {
+    const suite = (rows: number[]) =>
+      `describe.each(${JSON.stringify(rows)})('number %i',n=>{test('ok',()=>expect(n).toBeGreaterThan(0))});`;
+    expect(check(suite([1, 2]) + suite([3]), suite([3]) + suite([1, 2])).findings).toEqual([]);
+    expect(check(suite([1, 2]) + suite([3]), suite([3]) + suite([1])).findings).toEqual([
+      "test_deleted:error",
+    ]);
+  });
+
+  it("compares the right child after suites with the same title reorder", () => {
+    const suite = (rows: number[], value: number) =>
+      `describe.each(${JSON.stringify(rows)})('n %i',n=>{test('ok',()=>{expect(n).toBe(${value})})});`;
+    const base = suite([1, 2], 2) + suite([3], 3);
+    expect(check(base, suite([3], 3) + suite([1, 2], 2)).findings).toEqual([]);
+    expect(
+      check(base, suite([3], 3) + suite([1, 2], 2).replace("expect(n).toBe(2)", "work()")),
+    ).toMatchObject({
+      status: "fail",
+      findings: ["assertions_removed:error"],
+    });
+  });
+});
