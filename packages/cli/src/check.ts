@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createClassifier } from "./classify.js";
-import { computeDiff, git } from "./diff.js";
+import { computeDiff, GitError, git } from "./diff.js";
 import { runStryker } from "./engines/stryker.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
+import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
   cwd: string;
@@ -55,13 +56,23 @@ export function runCheck(options: CheckOptions): Verdict {
   );
   const mutate = options.mutation !== false;
   const python = sources.filter((file) => classify(file.path)?.language === "py");
-  const stryker = mutate
-    ? runStryker({
-        root: diff.root,
-        cwd: options.cwd,
-        files: sources.filter((file) => !python.includes(file)),
-      })
-    : undefined;
+  let stryker: ReturnType<typeof runStryker> | undefined;
+  try {
+    stryker = withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) =>
+      mutate
+        ? runStryker({ ...at, files: sources.filter((file) => !python.includes(file)) })
+        : undefined,
+    );
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+    return buildVerdict({
+      ...common,
+      base: diff.base,
+      head: diff.head,
+      error: { code: "git", message: (error as Error).message },
+      durationMs: elapsed(),
+    });
+  }
   const error =
     stryker?.error ??
     (mutate && python.length > 0
