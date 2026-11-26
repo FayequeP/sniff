@@ -56,13 +56,14 @@ export function runCheck(options: CheckOptions): Verdict {
   );
   const mutate = options.mutation !== false;
   const python = sources.filter((file) => classify(file.path)?.language === "py");
+  const scripts = sources.filter((file) => !python.includes(file));
   let stryker: ReturnType<typeof runStryker> | undefined;
   try {
-    stryker = withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) =>
-      mutate
-        ? runStryker({ ...at, files: sources.filter((file) => !python.includes(file)) })
-        : undefined,
-    );
+    if (mutate && scripts.length > 0) {
+      stryker = withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) =>
+        runStryker({ ...at, files: scripts }),
+      );
+    }
   } catch (error) {
     if (!(error instanceof GitError)) throw error;
     return buildVerdict({
@@ -89,6 +90,7 @@ export function runCheck(options: CheckOptions): Verdict {
     engines: stryker?.version ? { stryker: stryker.version } : undefined,
     counts: stryker?.counts,
     mutants: stryker?.mutants,
+    skipped: stryker?.skipped,
     error,
     durationMs: elapsed(),
   });

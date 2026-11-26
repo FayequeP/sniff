@@ -6,8 +6,9 @@ import { pathToFileURL } from "node:url";
 const config = (await import(pathToFileURL(process.argv[3]).href)).default;
 fs.writeFileSync("config.dump.json", JSON.stringify(config));
 let canned = fs.existsSync("canned.json") ? fs.readFileSync("canned.json", "utf8") : undefined;
-if (canned && fs.existsSync("src/f.test.ts")) {
-  const strong = fs.readFileSync("src/f.test.ts", "utf8").includes("strong");
+const strength = ["node_modules/@acme/flags/flag", "src/f.test.ts"].find((f) => fs.existsSync(f));
+if (canned && strength) {
+  const strong = fs.readFileSync(strength, "utf8").includes("strong");
   canned = canned.replaceAll("$STATUS", strong ? "Killed" : "Survived");
 }
 if (canned !== undefined) fs.writeFileSync(config.jsonReporter.fileName, canned);
