@@ -56,12 +56,19 @@ describe("analyzeJsTests", () => {
     expect(rules(BASE, head)).toEqual([]);
   });
 
-  it("counts a test rewritten in place as replaced, not deleted", () => {
+  it("warns instead of failing when a removed test may have been rewritten under a new name", () => {
     const head = BASE.replace(
       'it("throws", () => {',
       'it("rejects zero", () => {\n    expect(1).toBe(1);',
     );
-    expect(rules(BASE, head)).toEqual([]);
+    const [finding, ...rest] = analyzeJsTests([{ path: "src/a.test.ts", base: BASE, head }]);
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({
+      rule: "test_deleted",
+      severity: "warning",
+      test: "src/a.test.ts › math › throws",
+      detail: "test removed; 1 new test in this file may replace it, so check it was not dropped",
+    });
   });
 
   it.each([
@@ -237,12 +244,60 @@ describe("analyzeJsTests", () => {
     expect(rules(BASE, head)).toEqual(["test_deleted"]);
   });
 
-  it("compares a renamed and rewritten test against its original", () => {
-    const head = BASE.replace('it("adds", () => {', 'it("sums", () => {').replace(
+  it("compares a test that keeps its title under a renamed describe against its original", () => {
+    const head = BASE.replace('describe("math"', 'describe("arithmetic"').replace(
       "    expect(add(0, 0)).toEqual(0);\n",
       "    add(0, 0);\n",
     );
     expect(rules(BASE, head)).toEqual(["assertions_removed"]);
+  });
+
+  it("does not take shared matcher syntax as evidence of a rename", () => {
+    const base =
+      'it("normalizes names", () => {\n  expect(normalize(" Ann ")).toBe("ann");\n});\nit("keeps ids", () => {\n  expect(id(1)).toBe(1);\n});\n';
+    const replaced = base.replace(
+      'it("normalizes names", () => {\n  expect(normalize(" Ann ")).toBe("ann");',
+      'it("counts orders", () => {\n  expect(count(orders)).toBe(2);',
+    );
+    expect(analyzeJsTests([{ path: "a.test.ts", base, head: replaced }])).toMatchObject([
+      { rule: "test_deleted", severity: "warning", test: "a.test.ts › normalizes names" },
+    ]);
+    const removed = base.replace(/it\("normalizes names"[\s\S]*?\n\}\);\n/, "");
+    expect(analyzeJsTests([{ path: "a.test.ts", base, head: removed }])).toMatchObject([
+      { rule: "test_deleted", severity: "error" },
+    ]);
+  });
+
+  it("pairs describe.each registrations that share a title template one to one", () => {
+    const base =
+      'describe.each([[1], [2]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\ndescribe.each([[3]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\n';
+    expect(
+      rules(base, base.replace("describe.each([[3]])", "// third\ndescribe.each([[3]])")),
+    ).toEqual([]);
+    expect(rules(base, base.replace("[[1], [2]]", "[[1]]"))).toEqual(["test_deleted"]);
+  });
+
+  it("collects aliases only from test runner imports and requires", () => {
+    const base =
+      'const opts = { test: log };\nlog("not a test");\nit("a", () => {\n  expect(1).toBe(1);\n});\n';
+    expect(rules(base, base.replace('log("not a test");\n', ""))).toEqual([]);
+    const required =
+      'const { test: check } = require("node:test");\ncheck("a", (t) => {\n  t.assert.ok(1);\n});\n';
+    expect(rules(required, required.replace("check(", "check.skip("))).toEqual(["test_skipped"]);
+  });
+
+  it("counts a test in a named suite callback once, so inlining it changes nothing", () => {
+    const named =
+      'const body = () => {\n  it("a", () => {\n    expect(1).toBe(1);\n  });\n};\ndescribe("s", body);\n';
+    const inline = 'describe("s", () => {\n  it("a", () => {\n    expect(1).toBe(1);\n  });\n});\n';
+    expect(rules(named, inline)).toEqual([]);
+    expect(rules(inline, named)).toEqual([]);
+  });
+
+  it("counts Chai terminal property assertions but not a bare expectation", () => {
+    const base = 'it("a", () => {\n  expect(ok()).toBe(true);\n});\n';
+    expect(rules(base, base.replace("toBe(true)", "to.be.true"))).toEqual([]);
+    expect(rules(base, base.replace(".toBe(true)", ".to.be"))).toEqual(["assertions_removed"]);
   });
 
   it("recognizes aliased test functions, also in a deleted file", () => {
