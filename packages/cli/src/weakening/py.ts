@@ -62,16 +62,15 @@ export const DEFAULT_DISCOVERY: Discovery = {
   testpaths: [],
 };
 
-const PYTEST_CONFIGS: [string, RegExp][] = [
-  ["pytest.toml", /^pytest$/],
-  [".pytest.toml", /^pytest$/],
-  ["pytest.ini", /^pytest$/],
-  [".pytest.ini", /^pytest$/],
-  ["pyproject.toml", /^tool\.pytest(\.ini_options)?$/],
-  ["tox.ini", /^pytest$/],
-  ["setup.cfg", /^tool:pytest$/],
+const PYTEST_CONFIGS = [
+  "pytest.toml",
+  ".pytest.toml",
+  "pytest.ini",
+  ".pytest.ini",
+  "pyproject.toml",
+  "tox.ini",
+  "setup.cfg",
 ];
-const ALWAYS_MATCH = new Set(["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini"]);
 
 interface PyTest {
   name: string;
@@ -122,8 +121,23 @@ export function pythonWeakening({
       return null;
     }
   };
-  const baseDiscovery = readDiscovery(optional((path) => show(base, path)));
-  const headDiscovery = readDiscovery(optional(read));
+  const configs = (load: (path: string) => string | null) =>
+    Object.fromEntries(
+      PYTEST_CONFIGS.flatMap((path) => {
+        const content = load(path);
+        return content === null ? [] : [[path, content]];
+      }),
+    );
+  const python = files.some((file) => file.path.endsWith(".py") || file.oldPath?.endsWith(".py"));
+  const discovered = python
+    ? discover({
+        base: configs(optional((path) => show(base, path))),
+        head: configs(optional(read)),
+      })
+    : {};
+  if (isScannerError(discovered)) return { findings: [], error: discovered };
+  const { base: baseDiscovery = DEFAULT_DISCOVERY, head: headDiscovery = DEFAULT_DISCOVERY } =
+    discovered;
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -173,39 +187,10 @@ export function isCollected(path: string, discovery: Discovery): boolean {
   return named && within;
 }
 
-export function readDiscovery(read: (path: string) => string | null): Discovery {
-  for (const [file, pattern] of PYTEST_CONFIGS) {
-    const content = read(file);
-    if (content === null) continue;
-    const section = [...sections(content, pattern).values()][0];
-    if (!section && !ALWAYS_MATCH.has(file)) continue;
-    const text = section?.text ?? "";
-    return {
-      files: option(text, "python_files") ?? DEFAULT_DISCOVERY.files,
-      classes: option(text, "python_classes") ?? DEFAULT_DISCOVERY.classes,
-      functions: option(text, "python_functions") ?? DEFAULT_DISCOVERY.functions,
-      testpaths: option(text, "testpaths") ?? DEFAULT_DISCOVERY.testpaths,
-    };
-  }
-  return DEFAULT_DISCOVERY;
-}
-
-function option(text: string, key: string): string[] | undefined {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
-  if (start === -1) return undefined;
-  let value = lines[start]?.slice(lines[start]?.indexOf("=") + 1).trim() ?? "";
-  if (value.startsWith("[")) {
-    for (let i = start + 1; !value.includes("]") && i < lines.length; i++) value += lines[i];
-    return [...value.matchAll(/"([^"]*)"|'([^']*)'/g)].map((match) => match[1] ?? match[2] ?? "");
-  }
-  for (let i = start + 1; i < lines.length && /^\s+\S/.test(lines[i] ?? ""); i++) {
-    value += ` ${lines[i]}`;
-  }
-  return value
-    .replace(/^["']|["']$/g, "")
-    .split(/\s+/)
-    .filter(Boolean);
+export function discover(
+  sides: Record<string, Record<string, string>>,
+): Record<string, Discovery> | VerdictError {
+  return runScanner<Record<string, Discovery>>({ configs: sides });
 }
 
 export function analyzePython(sources: readonly PySource[]): PythonWeakening {
@@ -245,27 +230,9 @@ function scan(sources: readonly PySource[]): Map<string, PyTest[] | string> | Ve
           ];
     }),
   );
-  const run = spawnSync("python3", ["-I", SCANNER], {
-    input: JSON.stringify({ files }),
-    encoding: "utf8",
-    maxBuffer: 1 << 28,
-  });
-  if (run.error) {
-    const missing = (run.error as NodeJS.ErrnoException).code === "ENOENT";
-    return {
-      code: missing ? "engine_missing" : "engine_failed",
-      message: missing
-        ? "python3 is not on PATH; sniff needs Python 3.10+ to scan changed Python test files."
-        : `sniff_pyscan.py failed to start: ${run.error.message}`,
-    };
-  }
-  if (run.status !== 0) {
-    return {
-      code: "engine_failed",
-      message: `sniff_pyscan.py exited with ${run.status}: ${run.stderr.trim().slice(-500)}`,
-    };
-  }
-  const results = (JSON.parse(run.stdout) as { files: ScanResult[] }).files;
+  const scanned = runScanner<{ files: ScanResult[] }>({ files });
+  if ("code" in scanned) return scanned;
+  const results = scanned.files;
   return new Map(
     results.map((result) => [result.key, "error" in result ? result.error : result.tests]),
   );
@@ -433,6 +400,34 @@ function pairRows(
     for (const row of unmatched) pairs.push([row, pool.shift()]);
   }
   return pairs;
+}
+
+function isScannerError(value: object): value is VerdictError {
+  return typeof (value as { code?: unknown }).code === "string";
+}
+
+function runScanner<T>(request: unknown): T | VerdictError {
+  const run = spawnSync("python3", ["-I", SCANNER], {
+    input: JSON.stringify(request),
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+  });
+  if (run.error) {
+    const missing = (run.error as NodeJS.ErrnoException).code === "ENOENT";
+    return {
+      code: missing ? "engine_missing" : "engine_failed",
+      message: missing
+        ? "python3 is not on PATH; sniff needs Python 3.10+ to scan changed Python test files."
+        : `sniff_pyscan.py failed to start: ${run.error.message}`,
+    };
+  }
+  if (run.status !== 0) {
+    return {
+      code: "engine_failed",
+      message: `sniff_pyscan.py exited with ${run.status}: ${run.stderr.trim().slice(-500)}`,
+    };
+  }
+  return JSON.parse(run.stdout) as T;
 }
 
 function noAssertions(file: string, test: PyTest): WeakeningFinding {

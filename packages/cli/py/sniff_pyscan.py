@@ -2,15 +2,24 @@
 
 Reads {"files": [{"key": str, "source": str, "classes": [str], "functions": [str]}]} as JSON on stdin and writes
 {"files": [{"key": str, "tests": [...]} | {"key": str, "error": str}]} to stdout.
+Given {"configs": {side: {filename: text}}} instead, it writes {side: discovery} with the pytest
+python_files, python_classes, python_functions and testpaths each side's first matching config sets.
 Stdlib only; run as "python3 -I sniff_pyscan.py" on Python 3.10 or newer.
 """
 
 import ast
+import configparser
 import fnmatch
 import hashlib
 import json
+import re
 import sys
 import warnings
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 
 SKIP_MARKS = {"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"}
 CONDITION_FIRST = {"xfail", "skipIf", "skipUnless"}
@@ -301,9 +310,119 @@ def scan(source, classes, functions):
     return list(tests.values())
 
 
+DISCOVERY_KEYS = {
+    "files": "python_files",
+    "classes": "python_classes",
+    "functions": "python_functions",
+    "testpaths": "testpaths",
+}
+DEFAULT_DISCOVERY = {
+    "files": ["test_*.py", "*_test.py"],
+    "classes": ["Test"],
+    "functions": ["test"],
+    "testpaths": [],
+}
+CONFIG_FILES = [
+    ("pytest.toml", "toml", True),
+    (".pytest.toml", "toml", True),
+    ("pytest.ini", "ini", True),
+    (".pytest.ini", "ini", True),
+    ("pyproject.toml", "toml", False),
+    ("tox.ini", "ini", False),
+    ("setup.cfg", "ini", False),
+]
+INI_SECTIONS = {"pytest.ini": "pytest", ".pytest.ini": "pytest", "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
+TOML_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'')
+
+
+def strip_toml_comment(line):
+    quote = None
+    for index, ch in enumerate(line):
+        if quote:
+            if ch == quote and line[index - 1] != "\\":
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            return line[:index]
+    return line
+
+
+def minimal_toml(text):
+    tables, current, pending = {}, None, None
+    for raw in text.splitlines():
+        line = strip_toml_comment(raw).strip()
+        if pending is not None:
+            pending[1] += " " + line
+            if pending[1].count("[") <= pending[1].count("]"):
+                current[pending[0]] = [a or b for a, b in TOML_STRING.findall(pending[1])]
+                pending = None
+            continue
+        header = re.fullmatch(r"\[\s*([^\[\]]+?)\s*\]", line)
+        if header:
+            current = tables
+            for part in header.group(1).split("."):
+                current = current.setdefault(part.strip().strip("\"'"), {})
+        elif current is not None and "=" in line:
+            key, value = (part.strip() for part in line.split("=", 1))
+            if value.startswith("["):
+                pending = [key, value]
+                if value.count("[") <= value.count("]"):
+                    current[key] = [a or b for a, b in TOML_STRING.findall(value)]
+                    pending = None
+            else:
+                match = TOML_STRING.fullmatch(value)
+                current[key] = (match.group(1) or match.group(2)) if match else value
+    return tables
+
+
+def toml_table(name, text):
+    data = tomllib.loads(text) if tomllib else minimal_toml(text)
+    if name != "pyproject.toml":
+        return data.get("pytest")
+    pytest = data.get("tool", {}).get("pytest")
+    if not isinstance(pytest, dict):
+        return None
+    return pytest.get("ini_options", pytest)
+
+
+def ini_table(name, text):
+    parser = configparser.ConfigParser(
+        interpolation=None, strict=False, inline_comment_prefixes=("#", ";")
+    )
+    parser.read_string(text)
+    section = INI_SECTIONS[name]
+    return dict(parser[section]) if parser.has_section(section) else None
+
+
+def discover(configs):
+    for name, kind, always in CONFIG_FILES:
+        if name not in configs:
+            continue
+        try:
+            table = (toml_table if kind == "toml" else ini_table)(name, configs[name])
+        except (ValueError, configparser.Error):
+            table = None
+        if table is None and not always:
+            continue
+        table = table or {}
+        result = {}
+        for field, key in DISCOVERY_KEYS.items():
+            value = table.get(key)
+            if isinstance(value, str):
+                value = value.split()
+            result[field] = [str(v) for v in value] if isinstance(value, list) else DEFAULT_DISCOVERY[field]
+        return result
+    return DEFAULT_DISCOVERY
+
+
 def main():
     warnings.simplefilter("ignore")
     request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if "configs" in request:
+        result = {side: discover(configs) for side, configs in request["configs"].items()}
+        sys.stdout.buffer.write(json.dumps(result).encode("utf-8"))
+        return
     results = []
     for item in request["files"]:
         try:

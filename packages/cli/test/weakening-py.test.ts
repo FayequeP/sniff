@@ -3,10 +3,33 @@ import { runCheck } from "../src/check.js";
 import {
   analyzePython,
   DEFAULT_DISCOVERY,
+  type Discovery,
+  discover,
   isCollected,
   type PySource,
-  readDiscovery,
 } from "../src/weakening/py.js";
+
+function readDiscovery(files: (path: string) => string | null): Discovery {
+  const configs = Object.fromEntries(
+    [
+      "pytest.toml",
+      ".pytest.toml",
+      "pytest.ini",
+      ".pytest.ini",
+      "pyproject.toml",
+      "tox.ini",
+      "setup.cfg",
+    ].flatMap((path) => {
+      const content = files(path);
+      return content === null ? [] : [[path, content]];
+    }),
+  );
+  const result = discover({ side: configs });
+  const side = (result as Record<string, Discovery>).side;
+  if (!side) throw new Error(JSON.stringify(result));
+  return side;
+}
+
 import { createRepo } from "./helpers/repo.js";
 
 const PATH = "tests/test_cart.py";
@@ -496,6 +519,15 @@ describe("pytest discovery", () => {
     });
   });
 
+  it.each([
+    ["pytest.toml", '[pytest]\npython_files = ["check_*.py"] # our naming\n'],
+    ["pyproject.toml", '[tool.pytest.ini_options]\npython_files = "check_*.py"  # our naming\n'],
+    ["pytest.ini", "[pytest]\npython_files = check_*.py  # our naming\n"],
+    ["setup.cfg", "[tool:pytest]\npython_files = check_*.py ; our naming\n"],
+  ])("strips inline comments in %s", (path, content) => {
+    expect(readDiscovery(files({ [path]: content })).files).toEqual(["check_*.py"]);
+  });
+
   it("uses the first matching config file, like pytest", () => {
     expect(
       readDiscovery(
@@ -548,7 +580,7 @@ describe("runCheck with Python tests", () => {
     const repo = createRepo();
     try {
       const two = "def test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n";
-      repo.write("pytest.ini", "[pytest]\npython_files = check_*.py\n");
+      repo.write("pytest.ini", "[pytest]\npython_files = check_*.py  # our naming\n");
       repo.write("tests/check_store.py", two);
       const base = repo.commit("base");
       repo.write("tests/check_store.py", "def test_a():\n    assert 1 == 1\n");
