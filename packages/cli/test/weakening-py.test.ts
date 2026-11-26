@@ -103,15 +103,62 @@ def test_total():
     ["@unittest.skip", '@unittest.skip("later")\ndef test_total():'],
     ["@unittest.expectedFailure", "@unittest.expectedFailure\ndef test_total():"],
     ["bare @skip", '@skip("later")\ndef test_total():'],
-    [
-      "a skipped pytest.param",
-      '@pytest.mark.parametrize("n", [pytest.param(1, marks=pytest.mark.skip)])\ndef test_total():',
-    ],
     ["pytest.skip() in the body", 'def test_total():\n    pytest.skip("wip")'],
     ["pytest.xfail() in the body", 'def test_total():\n    pytest.xfail("wip")'],
   ])("flags a test newly skipped by %s", (_, replacement) => {
     const head = BASE.replace("def test_total():", replacement);
     expect(rules(test(BASE, head)).map((finding) => finding.rule)).toEqual(["test_skipped"]);
+  });
+
+  describe("parametrize rows", () => {
+    const rows = (...items: string[]) =>
+      BASE.replace(
+        "def test_total():",
+        `@pytest.mark.parametrize("n", [${items.join(", ")}])\ndef test_total():`,
+      );
+    const ROWS = rows("1", "2", "3");
+
+    it("does not flag the test when a new row is added already skipped", () => {
+      expect(
+        rules(test(ROWS, rows("1", "2", "3", "pytest.param(4, marks=pytest.mark.skip)"))),
+      ).toEqual([]);
+    });
+
+    it("flags an existing row that gains a skip mark", () => {
+      expect(rules(test(ROWS, rows("1", "pytest.param(2, marks=pytest.mark.xfail)", "3")))).toEqual(
+        [{ rule: "test_skipped", test: `${PATH}::test_total[2]`, line: 5 }],
+      );
+    });
+
+    it("flags removed rows but not an edited row", () => {
+      expect(rules(test(ROWS, rows("1")))).toEqual([
+        { rule: "test_deleted", test: `${PATH}::test_total[2]`, line: 5 },
+        { rule: "test_deleted", test: `${PATH}::test_total[3]`, line: 5 },
+      ]);
+      expect(rules(test(ROWS, rows("1", "20", "3")))).toEqual([]);
+    });
+
+    it("matches rows by explicit id", () => {
+      const named = rows('pytest.param(1, id="one")', 'pytest.param(2, id="two")');
+      const reordered = rows(
+        'pytest.param(2, id="two", marks=pytest.mark.skip)',
+        'pytest.param(1, id="one")',
+      );
+      expect(rules(test(named, reordered))).toEqual([
+        { rule: "test_skipped", test: `${PATH}::test_total[two]`, line: 5 },
+      ]);
+    });
+  });
+
+  it("flags a skip condition flipped to skip and ignores a reason-only edit", () => {
+    const off = BASE.replace(
+      "def test_total():",
+      '@pytest.mark.skipif(False, reason="a")\ndef test_total():',
+    );
+    expect(rules(test(off, off.replace("False", "True")))).toEqual([
+      { rule: "test_skipped", test: `${PATH}::test_total`, line: 5 },
+    ]);
+    expect(rules(test(off, off.replace('reason="a"', 'reason="b"')))).toEqual([]);
   });
 
   it("flags every test covered by a new module or class level skip", () => {
@@ -242,8 +289,48 @@ class CartCase(unittest.TestCase):
     expect(rules(test(base, ""))).toEqual([]);
   });
 
-  it("skips a file that does not parse instead of reporting its tests as deleted", () => {
-    expect(rules(test(BASE, "def test_total(:\n"))).toEqual([]);
+  it("fails the scan with the file, side and parser diagnostic when a version does not parse", () => {
+    expect(analyzePython([test(BASE, "def test_total(:\n")])).toEqual({
+      findings: [],
+      error: {
+        code: "engine_failed",
+        message: expect.stringMatching(
+          /could not parse the head version of tests\/test_cart\.py: SyntaxError: .*line 1.*Python 3\.\d+/,
+        ),
+      },
+    });
+    expect(analyzePython([test("def test_x(:\n", BASE)]).error?.message).toContain(
+      "base version of tests/test_cart.py",
+    );
+  });
+
+  it("reports a test or class renamed out of pytest discovery as deleted", () => {
+    expect(rules(test(BASE, BASE.replace("def test_total", "def check_total")))).toEqual([
+      { rule: "test_deleted", test: `${PATH}::test_total`, line: 4 },
+    ]);
+    expect(rules(test(BASE, BASE.replace("class TestCart", "class CartChecks")))).toEqual([
+      { rule: "test_deleted", test: `${PATH}::TestCart::test_empty`, line: 10 },
+    ]);
+  });
+
+  it("follows local TestCase subclasses", () => {
+    const base = `import unittest
+
+
+class Base(unittest.TestCase):
+    pass
+
+
+class CartChecks(Base):
+    def test_total(self):
+        self.assertEqual(total([1]), 1)
+`;
+    expect(
+      rules(test(base, base.replace("self.assertEqual(total([1]), 1)", "total([1])"))),
+    ).toEqual([
+      { rule: "assertions_removed", test: `${PATH}::CartChecks::test_total`, line: 9 },
+      { rule: "no_assertions", test: `${PATH}::CartChecks::test_total`, line: 9 },
+    ]);
   });
 
   it("reports config changes only in test-related sections", () => {
@@ -298,6 +385,28 @@ class CartCase(unittest.TestCase):
 });
 
 describe("runCheck with Python tests", () => {
+  it("reports a test file renamed out of pytest discovery as deleted", () => {
+    const repo = createRepo();
+    try {
+      repo.write("test_case.py", "def test_case():\n    assert 1 + 1 == 2\n");
+      const base = repo.commit("base");
+      repo.write("examples/check_case.py", "def test_case():\n    assert 1 + 1 == 2\n");
+      repo.remove("test_case.py");
+      repo.commit("move");
+      const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      expect(verdict.weakening).toEqual([
+        expect.objectContaining({
+          rule: "test_file_deleted",
+          file: "test_case.py",
+          detail:
+            "test file test_case.py was moved out of test discovery to examples/check_case.py",
+        }),
+      ]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   it("scans the working tree when no head is given", () => {
     const repo = createRepo();
     try {
