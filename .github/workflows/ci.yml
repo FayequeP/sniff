@@ -31,7 +31,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Check dist/ is up to date
-        run: node scripts/check-generated.mjs dist
+      - name: Check dist/ and schema/ are up to date
+        run: node scripts/check-generated.mjs dist schema
       - run: pnpm lint
       - run: pnpm test
