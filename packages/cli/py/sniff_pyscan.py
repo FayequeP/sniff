@@ -12,6 +12,7 @@ import sys
 import warnings
 
 SKIP_MARKS = {"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"}
+CONDITION_FIRST = {"xfail", "skipIf", "skipUnless"}
 SKIP_CALLS = {"pytest.skip", "pytest.xfail", "skipTest"}
 STRICT_OPS = (ast.Eq, ast.NotEq, ast.In, ast.NotIn)
 STRICT_METHODS = {
@@ -48,17 +49,82 @@ def dotted(node):
     return ".".join(reversed(parts))
 
 
+def mark_name(node):
+    if not isinstance(node, (ast.Attribute, ast.Name)):
+        return None
+    name = dotted(node)
+    last = name.rsplit(".", 1)[-1]
+    parent = name.rsplit(".", 2)[-2] if name.count(".") else ""
+    if last in SKIP_MARKS and (parent in ("mark", "unittest") or name == last):
+        return name
+    return None
+
+
+def mark_conditions(call, name):
+    last = name.rsplit(".", 1)[-1]
+    if last == "skipif":
+        conditions = list(call.args)
+    elif last in CONDITION_FIRST:
+        conditions = call.args[:1]
+    else:
+        conditions = []
+    return conditions + [k.value for k in call.keywords if k.arg == "condition"]
+
+
 def skip_marks(nodes):
     marks = []
+    called = set()
     for root in nodes:
         for node in ast.walk(root):
-            if isinstance(node, (ast.Attribute, ast.Name)):
-                name = dotted(node)
-                last = name.rsplit(".", 1)[-1]
-                parent = name.rsplit(".", 2)[-2] if name.count(".") else ""
-                if last in SKIP_MARKS and (parent in ("mark", "unittest") or name == last):
-                    marks.append(name)
+            if isinstance(node, ast.Call) and mark_name(node.func):
+                name = mark_name(node.func)
+                called.add(id(node.func))
+                conditions = mark_conditions(node, name)
+                if conditions:
+                    name += "(" + ", ".join(ast.unparse(c) for c in conditions) + ")"
+                marks.append(name)
+            elif id(node) not in called and mark_name(node):
+                marks.append(mark_name(node))
     return marks
+
+
+def is_parametrize(node):
+    return isinstance(node, ast.Call) and dotted(node.func).endswith("mark.parametrize")
+
+
+def argument(call, index, keyword):
+    if len(call.args) > index:
+        return call.args[index]
+    return next((k.value for k in call.keywords if k.arg == keyword), None)
+
+
+def constant(node):
+    return node.value if isinstance(node, ast.Constant) else None
+
+
+def param_rows(decorator):
+    names = argument(decorator, 0, "argnames")
+    values = argument(decorator, 1, "argvalues")
+    if not isinstance(values, (ast.List, ast.Tuple)):
+        return []
+    ids = argument(decorator, 3, "ids")
+    ids = ids.elts if isinstance(ids, (ast.List, ast.Tuple)) else []
+    group = constant(names) if isinstance(constant(names), str) else ast.unparse(names)
+    rows = []
+    for index, value in enumerate(values.elts):
+        marks = []
+        key = ast.unparse(value)
+        if isinstance(value, ast.Call) and dotted(value.func) == "pytest.param":
+            key = ", ".join(ast.unparse(arg) for arg in value.args)
+            for keyword in value.keywords:
+                if keyword.arg == "id" and isinstance(constant(keyword.value), str):
+                    key = constant(keyword.value)
+                elif keyword.arg == "marks":
+                    marks = skip_marks([keyword.value])
+        elif index < len(ids) and isinstance(constant(ids[index]), str):
+            key = constant(ids[index])
+        rows.append({"group": group, "key": key, "skips": sorted(marks)})
+    return rows
 
 
 def skip_calls(nodes):
@@ -132,14 +198,16 @@ def body_hash(fn):
     return hashlib.sha256(dump.encode()).hexdigest()[:16]
 
 
-def is_test_class(cls):
-    return cls.name.startswith("Test") or any(dotted(b).endswith("TestCase") for b in cls.bases)
+def is_case(cls, cases):
+    return any(dotted(b).endswith("TestCase") or dotted(b) in cases for b in cls.bases)
 
 
-def collect(body, prefix, inherited, tests):
+def collect(body, prefix, inherited, tests, cases):
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test"):
             total, strict, loose = assertion_counts(stmt)
+            decorators = [d for d in stmt.decorator_list if not is_parametrize(d)]
+            rows = [row for d in stmt.decorator_list if is_parametrize(d) for row in param_rows(d)]
             tests[prefix + stmt.name] = {
                 "name": prefix + stmt.name,
                 "line": stmt.lineno,
@@ -147,11 +215,16 @@ def collect(body, prefix, inherited, tests):
                 "assertions": total,
                 "strict": strict,
                 "loose": loose,
-                "skips": sorted(inherited + skip_marks(stmt.decorator_list) + skip_calls(stmt.body)),
+                "skips": sorted(inherited + skip_marks(decorators) + skip_calls(stmt.body)),
+                "rows": rows,
             }
-        elif isinstance(stmt, ast.ClassDef) and is_test_class(stmt):
+        elif isinstance(stmt, ast.ClassDef):
+            if is_case(stmt, cases):
+                cases.add(stmt.name)
+            elif not stmt.name.startswith("Test"):
+                continue
             marks = inherited + skip_marks(stmt.decorator_list) + module_level_marks(stmt.body)
-            collect(stmt.body, prefix + stmt.name + "::", marks, tests)
+            collect(stmt.body, prefix + stmt.name + "::", marks, tests, cases)
 
 
 def scan(source):
@@ -161,7 +234,7 @@ def scan(source):
         [stmt for stmt in tree.body if not isinstance(stmt, defs)]
     )
     tests = {}
-    collect(tree.body, "", module_marks, tests)
+    collect(tree.body, "", module_marks, tests, set())
     return list(tests.values())
 
 
@@ -173,7 +246,9 @@ def main():
         try:
             results.append({"key": item["key"], "tests": scan(item["source"])})
         except (SyntaxError, ValueError, RecursionError) as error:
-            results.append({"key": item["key"], "error": f"{type(error).__name__}: {error}"})
+            version = "{}.{}".format(*sys.version_info[:2])
+            message = f"{type(error).__name__}: {error} (parsed with Python {version})"
+            results.append({"key": item["key"], "error": message})
     sys.stdout.buffer.write(json.dumps({"files": results}).encode("utf-8"))
 
 

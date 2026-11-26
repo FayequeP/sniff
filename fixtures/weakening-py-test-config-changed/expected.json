@@ -1,5 +1,5 @@
 {
-  "status": "pass",
+  "status": "skipped",
   "rules": [
     "test_config_changed"
   ]

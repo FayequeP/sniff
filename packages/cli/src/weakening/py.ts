@@ -28,6 +28,7 @@ export interface PySource {
   path: string;
   oldPath?: string;
   status: FileStatus;
+  movedTo?: string;
   base: string | null;
   head: string | null;
   firstLine: number;
@@ -54,6 +55,13 @@ interface PyTest {
   strict: number;
   loose: number;
   skips: string[];
+  rows: ParamRow[];
+}
+
+interface ParamRow {
+  group: string;
+  key: string;
+  skips: string[];
 }
 
 interface Located {
@@ -77,22 +85,31 @@ export function pythonWeakening({
 }: PythonWeakeningInput): PythonWeakening {
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
   const sources: PySource[] = [];
+  const isTest = (path: string) => {
+    const kind = classify(path);
+    return !isPythonConfig(path) && kind?.language === "py" && kind.role === "test";
+  };
   for (const file of files) {
+    const oldPath = file.oldPath ?? file.path;
     const config = isPythonConfig(file.path);
-    const kind = classify(file.path);
-    if (!config && !(kind?.language === "py" && kind.role === "test")) continue;
+    const wasTest = !config && file.status !== "A" && isTest(oldPath);
+    const nowTest = !config && file.status !== "D" && isTest(file.path);
+    if (!config && !wasTest && !nowTest) continue;
+    const keepBase = config ? file.status !== "A" : wasTest;
+    const keepHead = config ? file.status !== "D" : nowTest;
+    const movedOut = wasTest && !nowTest && file.status === "R";
     sources.push({
       kind: config ? "config" : "test",
-      path: file.path,
-      oldPath: file.oldPath,
-      status: file.status,
-      base: file.status === "A" ? null : show(base, file.oldPath ?? file.path),
-      head:
-        file.status === "D"
-          ? null
-          : head
-            ? show(head, file.path)
-            : readFileSync(join(root, file.path), "utf8"),
+      path: movedOut ? oldPath : file.path,
+      oldPath: keepBase && keepHead ? file.oldPath : undefined,
+      status: keepBase && keepHead ? file.status : keepBase ? "D" : "A",
+      movedTo: movedOut ? file.path : undefined,
+      base: keepBase ? show(base, oldPath) : null,
+      head: !keepHead
+        ? null
+        : head
+          ? show(head, file.path)
+          : readFileSync(join(root, file.path), "utf8"),
       firstLine: file.ranges[0]?.start ?? 1,
     });
   }
@@ -118,7 +135,7 @@ export function analyzePython(sources: readonly PySource[]): PythonWeakening {
   return { findings, error: null };
 }
 
-function scan(sources: readonly PySource[]): Map<string, PyTest[] | null> | VerdictError {
+function scan(sources: readonly PySource[]): Map<string, PyTest[]> | VerdictError {
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
       const content = source[side];
@@ -146,12 +163,22 @@ function scan(sources: readonly PySource[]): Map<string, PyTest[] | null> | Verd
     };
   }
   const results = (JSON.parse(run.stdout) as { files: ScanResult[] }).files;
-  return new Map(results.map((result) => [result.key, "error" in result ? null : result.tests]));
+  const failed = results.find((result) => "error" in result);
+  if (failed && "error" in failed) {
+    const [index, side] = failed.key.split(":");
+    const source = sources[Number(index)];
+    const path = side === "base" ? (source?.oldPath ?? source?.path) : source?.path;
+    return {
+      code: "engine_failed",
+      message: `sniff_pyscan.py could not parse the ${side} version of ${path}: ${failed.error}`,
+    };
+  }
+  return new Map(results.map((result) => [result.key, "tests" in result ? result.tests : []]));
 }
 
 function testFindings(
   sources: readonly PySource[],
-  scanned: Map<string, PyTest[] | null>,
+  scanned: Map<string, PyTest[]>,
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const pairs: [Located, Located][] = [];
@@ -166,12 +193,13 @@ function testFindings(
         file: source.path,
         line: 1,
         test: null,
-        detail: `test file ${source.path} was deleted`,
+        detail: source.movedTo
+          ? `test file ${source.path} was moved out of test discovery to ${source.movedTo}`
+          : `test file ${source.path} was deleted`,
       });
     }
-    const baseTests = source.base === null ? [] : scanned.get(`${index}:base`);
-    const headTests = source.head === null ? [] : scanned.get(`${index}:head`);
-    if (!baseTests || !headTests) return;
+    const baseTests = scanned.get(`${index}:base`) ?? [];
+    const headTests = scanned.get(`${index}:head`) ?? [];
     const baseFile = source.oldPath ?? source.path;
     const before = new Map(baseTests.map((test) => [test.name, test]));
     for (const test of headTests) {
@@ -210,22 +238,31 @@ function testFindings(
   for (const [before, after] of pairs) {
     const { file, test } = after;
     const id = `${file}::${test.name}`;
-    const remaining = [...before.test.skips];
-    const newSkips = test.skips.filter((skip) => {
-      const at = remaining.indexOf(skip);
-      if (at === -1) return true;
-      remaining.splice(at, 1);
-      return false;
-    });
-    if (newSkips.length > 0) {
+    const skipped = (skips: string[], what: string, target: string) => {
+      if (skips.length === 0) return;
       findings.push({
         rule: "test_skipped",
         severity: "error",
         file,
         line: test.line,
-        test: id,
-        detail: `test is newly skipped by ${[...new Set(newSkips)].join(", ")}`,
+        test: target,
+        detail: `${what} is newly skipped by ${[...new Set(skips)].join(", ")}`,
       });
+    };
+    skipped(newItems(before.test.skips, test.skips), "test", id);
+    for (const [old, row] of pairRows(before.test.rows, test.rows)) {
+      if (row) {
+        skipped(newItems(old.skips, row.skips), `parameter row [${row.key}]`, `${id}[${row.key}]`);
+      } else {
+        findings.push({
+          rule: "test_deleted",
+          severity: "error",
+          file,
+          line: test.line,
+          test: `${id}[${old.key}]`,
+          detail: `parameter row [${old.key}] of ${test.name} was removed`,
+        });
+      }
     }
     if (test.assertions < before.test.assertions) {
       findings.push({
@@ -252,6 +289,35 @@ function testFindings(
     }
   }
   return findings;
+}
+
+function newItems(before: readonly string[], after: readonly string[]): string[] {
+  const remaining = [...before];
+  return after.filter((item) => {
+    const at = remaining.indexOf(item);
+    if (at === -1) return true;
+    remaining.splice(at, 1);
+    return false;
+  });
+}
+
+function pairRows(
+  before: readonly ParamRow[],
+  after: readonly ParamRow[],
+): [ParamRow, ParamRow | undefined][] {
+  const pairs: [ParamRow, ParamRow | undefined][] = [];
+  const unmatched: ParamRow[] = [];
+  const pool = [...after];
+  for (const row of before) {
+    const at = pool.findIndex((other) => other.group === row.group && other.key === row.key);
+    if (at === -1) unmatched.push(row);
+    else pairs.push([row, ...pool.splice(at, 1)] as [ParamRow, ParamRow]);
+  }
+  for (const row of unmatched) {
+    const at = pool.findIndex((other) => other.group === row.group);
+    pairs.push([row, at === -1 ? undefined : pool.splice(at, 1)[0]]);
+  }
+  return pairs;
 }
 
 function noAssertions(file: string, test: PyTest): WeakeningFinding {
