@@ -31,7 +31,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Check dist/ is up to date
-        run: git diff --exit-code --stat -- dist || (echo "dist/ is stale; run pnpm build and commit it." && exit 1)
+      - name: Check dist/ and schema/ are up to date
+        run: git diff --exit-code --stat -- dist schema || (echo "dist/ or schema/ is stale; run pnpm build and commit it." && exit 1)
       - run: pnpm lint
       - run: pnpm test

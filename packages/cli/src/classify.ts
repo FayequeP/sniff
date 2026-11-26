@@ -1,0 +1,44 @@
+import picomatch from "picomatch";
+
+export type Language = "ts" | "js" | "py";
+export type Role = "source" | "test";
+
+export interface Classification {
+  language: Language;
+  role: Role;
+}
+
+const JS_EXT = "{ts,tsx,js,jsx,mjs,cjs,mts,cts}";
+
+export const DEFAULT_TEST_GLOBS = [
+  `**/*.{test,spec}.${JS_EXT}`,
+  "**/__tests__/**",
+  "**/test_*.py",
+  "**/*_test.py",
+  "**/tests/**/*.py",
+  "**/conftest.py",
+];
+
+const LANGUAGES: Record<string, Language> = {
+  ts: "ts",
+  tsx: "ts",
+  mts: "ts",
+  cts: "ts",
+  js: "js",
+  jsx: "js",
+  mjs: "js",
+  cjs: "js",
+  py: "py",
+};
+
+export function createClassifier(
+  testGlobs: readonly string[] = DEFAULT_TEST_GLOBS,
+): (path: string) => Classification | undefined {
+  const isTest = picomatch([...testGlobs], { dot: true });
+  return (path) => {
+    if (/\.d\.[mc]?ts$/.test(path)) return undefined;
+    const language = LANGUAGES[path.slice(path.lastIndexOf(".") + 1)];
+    if (!language || !path.includes(".")) return undefined;
+    return { language, role: isTest(path) ? "test" : "source" };
+  };
+}
