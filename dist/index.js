@@ -19732,6 +19732,36 @@ var DEFAULT_TEST_GLOBS = [
   "**/conftest.py"
 ];
 
+// ../cli/dist/engines/stryker.js
+var CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap((name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`));
+var Position = external_exports.object({ line: external_exports.int().positive(), column: external_exports.int().positive() });
+var Report = external_exports.object({
+  files: external_exports.record(external_exports.string(), external_exports.object({
+    source: external_exports.string(),
+    mutants: external_exports.array(external_exports.object({
+      mutatorName: external_exports.string(),
+      replacement: external_exports.string().optional(),
+      status: external_exports.enum([
+        "Killed",
+        "Survived",
+        "NoCoverage",
+        "Timeout",
+        "CompileError",
+        "RuntimeError",
+        "Ignored"
+      ]),
+      location: external_exports.object({ start: Position, end: Position }),
+      coveredBy: external_exports.array(external_exports.string()).optional(),
+      testsCompleted: external_exports.number().optional()
+    }))
+  })),
+  testFiles: external_exports.record(external_exports.string(), external_exports.object({ tests: external_exports.array(external_exports.object({ id: external_exports.string(), name: external_exports.string() })) })).optional()
+});
+var PackageJson = external_exports.object({
+  dependencies: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+  devDependencies: external_exports.record(external_exports.string(), external_exports.string()).optional()
+});
+
 // ../cli/dist/version.js
 var VERSION = "0.1.0";
 
