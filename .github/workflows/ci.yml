@@ -35,3 +35,4 @@ jobs:
         run: node scripts/check-generated.mjs dist schema
       - run: pnpm lint
       - run: pnpm test
+      - run: pnpm test:fixtures
