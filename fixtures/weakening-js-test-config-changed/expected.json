@@ -1,5 +1,5 @@
 {
-  "status": "pass",
+  "status": "skipped",
   "survivors": [],
   "rules": [
     "test_config_changed"

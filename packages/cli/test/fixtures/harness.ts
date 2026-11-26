@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRepo, type Repo } from "../helpers/repo.js";
 
-export const FIXTURES_DIR = new URL("../../../../fixtures/", import.meta.url).pathname;
-const BIN = new URL("../../dist/main.js", import.meta.url).pathname;
+export const FIXTURES_DIR = fileURLToPath(new URL("../../../../fixtures/", import.meta.url));
+const BIN = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
 
 export interface Survivor {
   file: string;
@@ -35,8 +36,8 @@ export function listFixtures(): string[] {
     .sort();
 }
 
-export function buildFixtureRepo(name: string): FixtureRepo {
-  const dir = join(FIXTURES_DIR, name);
+export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): FixtureRepo {
+  const dir = join(fixturesDir, name);
   const repo = createRepo();
   cpSync(join(dir, "base"), repo.dir, { recursive: true });
   const base = repo.commit(`${name}: base`);
@@ -48,7 +49,19 @@ export function buildFixtureRepo(name: string): FixtureRepo {
         .map((path) => path.trim())
         .filter(Boolean)
     : [];
-  for (const path of deleted) repo.remove(path);
+  for (const path of deleted) {
+    try {
+      repo.git("--literal-pathspecs", "rm", "-r", "-q", "--", path);
+    } catch (error) {
+      repo.cleanup();
+      throw new Error(
+        `${name}/head.delete: "${path}" is not a tracked path inside the fixture repo`,
+        {
+          cause: error,
+        },
+      );
+    }
+  }
   const head = repo.commit(`${name}: head`);
   const expected = JSON.parse(readFileSync(join(dir, "expected.json"), "utf8")) as Expected;
   return { repo, base, head, deleted, expected };

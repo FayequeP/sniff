@@ -1,7 +1,7 @@
 import picomatch from "picomatch";
 
 export type Language = "ts" | "js" | "py";
-export type Role = "source" | "test";
+export type Role = "source" | "test" | "config";
 
 export interface Classification {
   language: Language;
@@ -18,6 +18,9 @@ export const DEFAULT_TEST_GLOBS = [
   "**/tests/**/*.py",
   "**/conftest.py",
 ];
+
+const isRunnerConfig = picomatch(`**/{vitest,jest,playwright}.config.${JS_EXT}`, { dot: true });
+const isStrykerConfig = picomatch(`**/stryker.{config,conf}.${JS_EXT}`, { dot: true });
 
 const LANGUAGES: Record<string, Language> = {
   ts: "ts",
@@ -39,6 +42,7 @@ export function createClassifier(
     if (/\.d\.[mc]?ts$/.test(path)) return undefined;
     const language = LANGUAGES[path.slice(path.lastIndexOf(".") + 1)];
     if (!language || !path.includes(".")) return undefined;
+    if (isRunnerConfig(path) || isStrykerConfig(path)) return { language, role: "config" };
     return { language, role: isTest(path) ? "test" : "source" };
   };
 }

@@ -23,6 +23,19 @@ describe("createClassifier", () => {
     expect(classify(path)).toEqual({ language, role });
   });
 
+  it.each([
+    "vitest.config.ts",
+    "packages/web/vitest.config.mts",
+    "jest.config.js",
+    "jest.config.cjs",
+    "stryker.config.mjs",
+    "stryker.conf.js",
+    "e2e/playwright.config.ts",
+  ])("treats %s as test config, never source", (path) => {
+    expect(classify(path)?.role).toBe("config");
+    expect(createClassifier(["nothing/**"])(path)?.role).toBe("config");
+  });
+
   it.each(["README.md", "src/types.d.ts", "src/types.d.mts", "Makefile", "logo.png", "src/py"])(
     "ignores %s",
     (path) => {
