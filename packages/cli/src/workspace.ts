@@ -26,13 +26,22 @@ export function withWorkspace<T>(
   if (!head) return run({ root, cwd: join(root, local) });
 
   let scratch: string;
-  let tree: string;
   try {
     scratch = mkdtempSync(join(tmpdir(), "sniff-head-"));
-    tree = join(scratch, "tree");
+  } catch (error) {
+    throw new GitError(`Cannot create a snapshot of ${head}: ${(error as Error).message}`);
+  }
+  const tree = join(scratch, "tree");
+  try {
     git(root, ["worktree", "add", "--detach", "--quiet", tree, head]);
     for (const dir of liveNodeModules(root)) mirror(root, tree, dir);
   } catch (error) {
+    try {
+      git(root, ["worktree", "remove", "--force", tree]);
+    } catch {
+      git(root, ["worktree", "prune"]);
+    }
+    rmSync(scratch, { recursive: true, force: true });
     throw new GitError(`Cannot create a snapshot of ${head}: ${(error as Error).message}`);
   }
   const remove = () => {
@@ -65,7 +74,15 @@ function liveNodeModules(root: string): string[] {
 }
 
 function mirror(root: string, tree: string, dir: string): void {
-  mkdirSync(join(tree, dir), { recursive: true });
+  let current = tree;
+  for (const part of dir.split("/")) {
+    current = join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) mkdirSync(current);
+    else if (!stat.isDirectory()) {
+      throw new Error(`${relative(tree, current)} is not a directory in the snapshot`);
+    }
+  }
   for (const name of readdirSync(join(root, dir))) {
     const entry = join(dir, name);
     const live = join(root, entry);
@@ -73,6 +90,7 @@ function mirror(root: string, tree: string, dir: string): void {
       mirror(root, tree, entry);
       continue;
     }
+    if (lstatSync(join(tree, entry), { throwIfNoEntry: false })) continue;
     const target = workspaceTarget(root, live);
     symlinkSync(target === undefined ? live : join(tree, target), join(tree, entry));
   }
