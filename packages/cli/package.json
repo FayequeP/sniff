@@ -1,0 +1,25 @@
+{
+  "name": "@sniffci/cli",
+  "version": "0.1.0",
+  "description": "Diff-scoped mutation testing and test-weakening checks for pull requests",
+  "license": "FSL-1.1-MIT",
+  "type": "module",
+  "bin": {
+    "sniff": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}
