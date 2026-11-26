@@ -1,0 +1,77 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Verdict } from "../../src/verdict.js";
+import {
+  buildFixtureRepo,
+  FIXTURES_DIR,
+  type FixtureRepo,
+  listFixtures,
+  runSniff,
+} from "./harness.js";
+
+const schema = JSON.parse(
+  readFileSync(new URL("../../../../schema/verdict.v1.json", import.meta.url), "utf8"),
+);
+const validate = new Ajv2020({ allErrors: true }).compile(schema);
+
+const strykerFixtures = listFixtures().filter((name) => {
+  const manifest = join(FIXTURES_DIR, name, "base", "package.json");
+  return existsSync(manifest) && readFileSync(manifest, "utf8").includes('"@stryker-mutator/core"');
+});
+
+const survivorKeys = (mutants: readonly { file: string; line: number; mutator: string }[]) =>
+  [...new Set(mutants.map(({ file, line, mutator }) => `${file}:${line}:${mutator}`))].sort();
+
+describe.each(strykerFixtures)("%s with Stryker", (name) => {
+  let fixture: FixtureRepo;
+
+  beforeAll(() => {
+    fixture = buildFixtureRepo(name);
+  });
+
+  afterAll(() => fixture?.repo.cleanup());
+
+  it("reports engine_missing with the install command before dependencies are installed", () => {
+    const run = runSniff(fixture.repo.dir, ["--base", fixture.base, "--head", "HEAD"]);
+    const verdict = run.verdict as Verdict;
+    expect(run.exitCode).toBe(2);
+    expect(verdict.error?.code).toBe("engine_missing");
+    expect(verdict.error?.message).toMatch(
+      /install it with: npm install --save-dev @stryker-mutator\/core$/,
+    );
+  });
+
+  it("matches the pinned survivors, status and score", { timeout: 300_000 }, () => {
+    const { repo, base, expected } = fixture;
+    execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], {
+      cwd: repo.dir,
+      stdio: "ignore",
+    });
+    const started = performance.now();
+    const run = runSniff(repo.dir, ["--base", base, "--head", "HEAD"]);
+    const wallMs = Math.round(performance.now() - started);
+    expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
+    const verdict = run.verdict as Verdict;
+    console.log(
+      `[${name}] wall ${wallMs} ms, durationMs ${verdict.durationMs}, score ${JSON.stringify(verdict.score)}`,
+    );
+    expect(verdict.error).toBeNull();
+    expect(verdict.tool.engines.stryker).toBe("10.1.1");
+    expect(verdict.status).toBe(expected.status);
+    expect(survivorKeys(verdict.mutants)).toEqual(survivorKeys(expected.survivors ?? []));
+    const changed = new Set(
+      repo.git("diff", "--name-only", base, "HEAD").split("\n").filter(Boolean),
+    );
+    for (const mutant of verdict.mutants) expect(changed).toContain(mutant.file);
+    if (expected.status === "pass" && expected.survivors?.length === 0) {
+      expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
+    }
+    if (expected.status === "skipped") {
+      expect(verdict.score.killRate).toBeNull();
+      expect(verdict.skipped.map((entry) => entry.reason)).toContain("stryker_no_mutants");
+    }
+  });
+});
