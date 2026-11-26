@@ -71,20 +71,35 @@ def mark_conditions(call, name):
     return conditions + [k.value for k in call.keywords if k.arg == "condition"]
 
 
+def is_active(name, conditions):
+    literals = [c.value for c in conditions if isinstance(c, ast.Constant)]
+    if len(literals) < len(conditions) or any(isinstance(v, (str, bytes)) for v in literals):
+        return True
+    if name.endswith("skipUnless"):
+        return not all(literals)
+    return any(literals)
+
+
 def skip_marks(nodes):
     marks = []
-    called = set()
-    for root in nodes:
-        for node in ast.walk(root):
-            if isinstance(node, ast.Call) and mark_name(node.func):
-                name = mark_name(node.func)
-                called.add(id(node.func))
-                conditions = mark_conditions(node, name)
-                if conditions:
-                    name += "(" + ", ".join(ast.unparse(c) for c in conditions) + ")"
-                marks.append(name)
-            elif id(node) not in called and mark_name(node):
-                marks.append(mark_name(node))
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        if is_parametrize(node):
+            continue
+        if isinstance(node, ast.Call) and mark_name(node.func):
+            name = mark_name(node.func)
+            conditions = mark_conditions(node, name)
+            if conditions and not is_active(name, conditions):
+                continue
+            if conditions:
+                name += "(" + ", ".join(ast.unparse(c) for c in conditions) + ")"
+            marks.append(name)
+            stack.extend(node.args + [k.value for k in node.keywords])
+            continue
+        if mark_name(node):
+            marks.append(mark_name(node))
+        stack.extend(ast.iter_child_nodes(node))
     return marks
 
 
@@ -102,16 +117,35 @@ def constant(node):
     return node.value if isinstance(node, ast.Constant) else None
 
 
-def param_rows(decorator):
-    names = argument(decorator, 0, "argnames")
-    values = argument(decorator, 1, "argvalues")
-    if not isinstance(values, (ast.List, ast.Tuple)):
-        return []
-    ids = argument(decorator, 3, "ids")
-    ids = ids.elts if isinstance(ids, (ast.List, ast.Tuple)) else []
-    group = constant(names) if isinstance(constant(names), str) else ast.unparse(names)
+def literal_list(node, names):
+    if isinstance(node, ast.Name):
+        node = names.get(node.id)
+    return node.elts if isinstance(node, (ast.List, ast.Tuple)) else None
+
+
+def literal_names(body, names):
+    names = dict(names)
+    for stmt in body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, (ast.List, ast.Tuple)):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    names[target.id] = stmt.value
+    return names
+
+
+def param_groups(decorators, names):
+    return [param_group(d, names) for d in decorators if is_parametrize(d)]
+
+
+def param_group(decorator, names):
+    argnames = argument(decorator, 0, "argnames")
+    group = constant(argnames) if isinstance(constant(argnames), str) else ast.unparse(argnames)
+    values = literal_list(argument(decorator, 1, "argvalues"), names)
+    if values is None:
+        return {"group": group, "rows": None}
+    ids = literal_list(argument(decorator, 3, "ids"), names) or []
     rows = []
-    for index, value in enumerate(values.elts):
+    for index, value in enumerate(values):
         marks = []
         key = ast.unparse(value)
         if isinstance(value, ast.Call) and dotted(value.func) == "pytest.param":
@@ -123,8 +157,8 @@ def param_rows(decorator):
                     marks = skip_marks([keyword.value])
         elif index < len(ids) and isinstance(constant(ids[index]), str):
             key = constant(ids[index])
-        rows.append({"group": group, "key": key, "skips": sorted(marks)})
-    return rows
+        rows.append({"key": key, "skips": sorted(marks)})
+    return {"group": group, "rows": rows}
 
 
 def skip_calls(nodes):
@@ -202,12 +236,11 @@ def is_case(cls, cases):
     return any(dotted(b).endswith("TestCase") or dotted(b) in cases for b in cls.bases)
 
 
-def collect(body, prefix, inherited, tests, cases):
+def collect(body, prefix, inherited, params, tests, cases, names):
+    names = literal_names(body, names)
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test"):
             total, strict, loose = assertion_counts(stmt)
-            decorators = [d for d in stmt.decorator_list if not is_parametrize(d)]
-            rows = [row for d in stmt.decorator_list if is_parametrize(d) for row in param_rows(d)]
             tests[prefix + stmt.name] = {
                 "name": prefix + stmt.name,
                 "line": stmt.lineno,
@@ -215,8 +248,8 @@ def collect(body, prefix, inherited, tests, cases):
                 "assertions": total,
                 "strict": strict,
                 "loose": loose,
-                "skips": sorted(inherited + skip_marks(decorators) + skip_calls(stmt.body)),
-                "rows": rows,
+                "skips": sorted(inherited + skip_marks(stmt.decorator_list) + skip_calls(stmt.body)),
+                "params": params + param_groups(stmt.decorator_list, names),
             }
         elif isinstance(stmt, ast.ClassDef):
             if is_case(stmt, cases):
@@ -224,7 +257,8 @@ def collect(body, prefix, inherited, tests, cases):
             elif not stmt.name.startswith("Test"):
                 continue
             marks = inherited + skip_marks(stmt.decorator_list) + module_level_marks(stmt.body)
-            collect(stmt.body, prefix + stmt.name + "::", marks, tests, cases)
+            groups = params + param_groups(stmt.decorator_list, names)
+            collect(stmt.body, prefix + stmt.name + "::", marks, groups, tests, cases, names)
 
 
 def scan(source):
@@ -234,7 +268,7 @@ def scan(source):
         [stmt for stmt in tree.body if not isinstance(stmt, defs)]
     )
     tests = {}
-    collect(tree.body, "", module_marks, tests, set())
+    collect(tree.body, "", module_marks, [], tests, set(), {})
     return list(tests.values())
 
 

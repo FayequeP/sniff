@@ -138,6 +138,35 @@ def test_total():
       expect(rules(test(ROWS, rows("1", "20", "3")))).toEqual([]);
     });
 
+    it("treats a table extracted into a constant as unchanged and an unknown table as unknown", () => {
+      const extracted = BASE.replace(
+        "def test_total():",
+        'CASES = [1, 2, 3]\n\n\n@pytest.mark.parametrize("n", CASES)\ndef test_total():',
+      );
+      expect(rules(test(ROWS, extracted))).toEqual([]);
+      const dynamic = BASE.replace(
+        "def test_total():",
+        '@pytest.mark.parametrize("n", make_cases())\ndef test_total():',
+      );
+      expect(rules(test(ROWS, dynamic))).toEqual([]);
+    });
+
+    it("propagates class-level rows to methods", () => {
+      const cls = (...items: string[]) =>
+        BASE.replace(
+          "class TestCart:",
+          `@pytest.mark.parametrize("n", [${items.join(", ")}])\nclass TestCart:`,
+        );
+      const base = cls("1", "2", "3");
+      expect(
+        rules(test(base, cls("1", "2", "3", "pytest.param(4, marks=pytest.mark.skip)"))),
+      ).toEqual([]);
+      expect(rules(test(base, cls("1")))).toEqual([
+        { rule: "test_deleted", test: `${PATH}::TestCart::test_empty[2]`, line: 11 },
+        { rule: "test_deleted", test: `${PATH}::TestCart::test_empty[3]`, line: 11 },
+      ]);
+    });
+
     it("matches rows by explicit id", () => {
       const named = rows('pytest.param(1, id="one")', 'pytest.param(2, id="two")');
       const reordered = rows(
@@ -148,6 +177,27 @@ def test_total():
         { rule: "test_skipped", test: `${PATH}::test_total[two]`, line: 5 },
       ]);
     });
+  });
+
+  it("does not flag a test that is re-enabled by a literal condition", () => {
+    const mark = (decorator: string) =>
+      BASE.replace("def test_total():", `${decorator}\ndef test_total():`);
+    expect(
+      rules(test(mark("@pytest.mark.skipif(True)"), mark("@pytest.mark.skipif(False)"))),
+    ).toEqual([]);
+    expect(
+      rules(test(mark("@pytest.mark.xfail(True)"), mark("@pytest.mark.xfail(False)"))),
+    ).toEqual([]);
+    expect(
+      rules(
+        test(mark('@unittest.skipUnless(False, "x")'), mark('@unittest.skipUnless(True, "x")')),
+      ),
+    ).toEqual([]);
+    expect(
+      rules(
+        test(mark('@unittest.skipUnless(True, "x")'), mark('@unittest.skipUnless(False, "x")')),
+      ),
+    ).toEqual([{ rule: "test_skipped", test: `${PATH}::test_total`, line: 5 }]);
   });
 
   it("flags a skip condition flipped to skip and ignores a reason-only edit", () => {
@@ -393,6 +443,26 @@ class CartChecks(Base):
 });
 
 describe("runCheck with Python tests", () => {
+  it.each([
+    ["tests/helpers.py", ["test_file_deleted"]],
+    ["tests/conftest.py", ["test_config_changed", "test_file_deleted"]],
+    ["tests/test_other.py", []],
+  ])("treats a rename of tests/test_misc.py to %s by pytest collection", (to, expected) => {
+    const repo = createRepo();
+    try {
+      const content = "def test_misc():\n    assert 1 + 1 == 2\n";
+      repo.write("tests/test_misc.py", content);
+      const base = repo.commit("base");
+      repo.remove("tests/test_misc.py");
+      repo.write(to, content);
+      repo.commit("move");
+      const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      expect(verdict.weakening.map((finding) => finding.rule).sort()).toEqual(expected);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   it("reports a test file renamed out of pytest discovery as deleted", () => {
     const repo = createRepo();
     try {

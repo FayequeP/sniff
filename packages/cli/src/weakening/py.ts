@@ -21,6 +21,7 @@ const CONFIG_SECTIONS: Record<string, RegExp> = {
   "setup.cfg": /^(tool:pytest|mutmut|coverage:.*)$/,
   "tox.ini": /^(pytest|coverage:.*)$/,
 };
+const COLLECTED_FILE = /^(test_.*|.*_test)\.py$/;
 const SECTION_HEADER = /^\[{1,2}\s*([\w.:\-" ]+?)\s*\]{1,2}\s*(#.*)?$/;
 
 export interface PySource {
@@ -55,11 +56,15 @@ interface PyTest {
   strict: number;
   loose: number;
   skips: string[];
-  rows: ParamRow[];
+  params: ParamGroup[];
+}
+
+interface ParamGroup {
+  group: string;
+  rows: ParamRow[] | null;
 }
 
 interface ParamRow {
-  group: string;
   key: string;
   skips: string[];
 }
@@ -85,32 +90,42 @@ export function pythonWeakening({
 }: PythonWeakeningInput): PythonWeakening {
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
   const sources: PySource[] = [];
-  const isTest = (path: string) => {
+  const collected = (path: string) => {
     const kind = classify(path);
-    return !isPythonConfig(path) && kind?.language === "py" && kind.role === "test";
+    return (
+      !isPythonConfig(path) &&
+      COLLECTED_FILE.test(basename(path)) &&
+      kind?.language === "py" &&
+      kind.role === "test"
+    );
   };
+  const read = (path: string) => (head ? show(head, path) : readFileSync(join(root, path), "utf8"));
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
-    const config = isPythonConfig(file.path);
-    const wasTest = !config && file.status !== "A" && isTest(oldPath);
-    const nowTest = !config && file.status !== "D" && isTest(file.path);
-    if (!config && !wasTest && !nowTest) continue;
-    const keepBase = config ? file.status !== "A" : wasTest;
-    const keepHead = config ? file.status !== "D" : nowTest;
+    const firstLine = file.ranges[0]?.start ?? 1;
+    if (isPythonConfig(file.path)) {
+      sources.push({
+        kind: "config",
+        path: file.path,
+        status: file.status,
+        base: file.status === "A" ? null : show(base, oldPath),
+        head: file.status === "D" ? null : read(file.path),
+        firstLine,
+      });
+    }
+    const wasTest = file.status !== "A" && collected(oldPath);
+    const nowTest = file.status !== "D" && collected(file.path);
+    if (!wasTest && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
     sources.push({
-      kind: config ? "config" : "test",
+      kind: "test",
       path: movedOut ? oldPath : file.path,
-      oldPath: keepBase && keepHead ? file.oldPath : undefined,
-      status: keepBase && keepHead ? file.status : keepBase ? "D" : "A",
+      oldPath: wasTest && nowTest ? file.oldPath : undefined,
+      status: wasTest && nowTest ? file.status : wasTest ? "D" : "A",
       movedTo: movedOut ? file.path : undefined,
-      base: keepBase ? show(base, oldPath) : null,
-      head: !keepHead
-        ? null
-        : head
-          ? show(head, file.path)
-          : readFileSync(join(root, file.path), "utf8"),
-      firstLine: file.ranges[0]?.start ?? 1,
+      base: wasTest ? show(base, oldPath) : null,
+      head: nowTest ? read(file.path) : null,
+      firstLine,
     });
   }
   return analyzePython(sources);
@@ -259,7 +274,7 @@ function testFindings(
       });
     };
     skipped(newItems(before.test.skips, test.skips), "test", id);
-    for (const [old, row] of pairRows(before.test.rows, test.rows)) {
+    for (const [old, row] of pairRows(before.test.params, test.params)) {
       if (row) {
         skipped(newItems(old.skips, row.skips), `parameter row [${row.key}]`, `${id}[${row.key}]`);
       } else {
@@ -311,20 +326,23 @@ function newItems(before: readonly string[], after: readonly string[]): string[]
 }
 
 function pairRows(
-  before: readonly ParamRow[],
-  after: readonly ParamRow[],
+  before: readonly ParamGroup[],
+  after: readonly ParamGroup[],
 ): [ParamRow, ParamRow | undefined][] {
   const pairs: [ParamRow, ParamRow | undefined][] = [];
-  const unmatched: ParamRow[] = [];
-  const pool = [...after];
-  for (const row of before) {
-    const at = pool.findIndex((other) => other.group === row.group && other.key === row.key);
-    if (at === -1) unmatched.push(row);
-    else pairs.push([row, ...pool.splice(at, 1)] as [ParamRow, ParamRow]);
-  }
-  for (const row of unmatched) {
-    const at = pool.findIndex((other) => other.group === row.group);
-    pairs.push([row, at === -1 ? undefined : pool.splice(at, 1)[0]]);
+  const remaining = [...after];
+  for (const { group, rows } of before) {
+    const at = remaining.findIndex((other) => other.group === group);
+    const found = at === -1 ? [] : remaining.splice(at, 1)[0]?.rows;
+    if (!rows || !found) continue;
+    const pool = [...found];
+    const unmatched = rows.filter((row) => {
+      const match = pool.findIndex((other) => other.key === row.key);
+      if (match === -1) return true;
+      pairs.push([row, pool.splice(match, 1)[0]]);
+      return false;
+    });
+    for (const row of unmatched) pairs.push([row, pool.shift()]);
   }
   return pairs;
 }
