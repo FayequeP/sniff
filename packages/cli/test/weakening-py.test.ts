@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCheck } from "../src/check.js";
-import { analyzePython, type PySource } from "../src/weakening/py.js";
+import {
+  analyzePython,
+  DEFAULT_DISCOVERY,
+  isCollected,
+  type PySource,
+  readDiscovery,
+} from "../src/weakening/py.js";
 import { createRepo } from "./helpers/repo.js";
 
 const PATH = "tests/test_cart.py";
@@ -165,6 +171,18 @@ def test_total():
         { rule: "test_deleted", test: `${PATH}::TestCart::test_empty[2]`, line: 11 },
         { rule: "test_deleted", test: `${PATH}::TestCart::test_empty[3]`, line: 11 },
       ]);
+    });
+
+    it("ignores cosmetic changes to argument names", () => {
+      const pairs = (names: string) =>
+        BASE.replace(
+          "def test_total():",
+          `@pytest.mark.parametrize(${names}, [(1, 2), (3, 4)])\ndef test_total():`,
+        );
+      const base = pairs('"x,y"');
+      for (const names of ['"x, y"', '("x", "y")', '[" x", "y "]']) {
+        expect(rules(test(base, pairs(names)))).toEqual([]);
+      }
     });
 
     it("matches rows by explicit id", () => {
@@ -442,7 +460,128 @@ class CartChecks(Base):
   });
 });
 
+describe("pytest discovery", () => {
+  const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
+
+  it("falls back to pytest's defaults", () => {
+    expect(readDiscovery(files({}))).toEqual(DEFAULT_DISCOVERY);
+    expect(readDiscovery(files({ "pyproject.toml": '[project]\nname = "x"\n' }))).toEqual(
+      DEFAULT_DISCOVERY,
+    );
+    expect(readDiscovery(files({ "pytest.ini": "" }))).toEqual(DEFAULT_DISCOVERY);
+  });
+
+  it.each([
+    ["pytest.toml", '[pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n'],
+    [".pytest.toml", '[pytest]\npython_files = [\n  "check_*.py",\n]\npython_classes = "Check"\n'],
+    ["pytest.ini", "[pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+    [
+      "pyproject.toml",
+      '[tool.pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n',
+    ],
+    [
+      "pyproject.toml",
+      '[tool.pytest.ini_options]\npython_files = "check_*.py"\npython_classes = "Check"\n',
+    ],
+    [
+      "tox.ini",
+      "[tox]\nenvlist = py\n\n[pytest]\npython_files =\n    check_*.py\npython_classes = Check\n",
+    ],
+    ["setup.cfg", "[tool:pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+  ])("reads python_files and python_classes from %s", (path, content) => {
+    expect(readDiscovery(files({ [path]: content }))).toEqual({
+      ...DEFAULT_DISCOVERY,
+      files: ["check_*.py"],
+      classes: ["Check"],
+    });
+  });
+
+  it("uses the first matching config file, like pytest", () => {
+    expect(
+      readDiscovery(
+        files({
+          "pytest.ini": "[pytest]\npython_functions = it_*\n",
+          "pyproject.toml": '[tool.pytest]\npython_functions = ["check_*"]\n',
+        }),
+      ).functions,
+    ).toEqual(["it_*"]);
+    expect(
+      readDiscovery(
+        files({ "tox.ini": "[tox]\n", "setup.cfg": "[tool:pytest]\ntestpaths = tests\n" }),
+      ).testpaths,
+    ).toEqual(["tests"]);
+  });
+
+  it("collects by python_files and testpaths", () => {
+    const discovery = { ...DEFAULT_DISCOVERY, files: ["check_*.py"], testpaths: ["tests"] };
+    expect(isCollected("tests/unit/check_store.py", discovery)).toBe(true);
+    expect(isCollected("tests/test_store.py", discovery)).toBe(false);
+    expect(isCollected("scripts/check_store.py", discovery)).toBe(false);
+    expect(isCollected("tests/test_store.py", DEFAULT_DISCOVERY)).toBe(true);
+    expect(isCollected("tests/helpers.py", DEFAULT_DISCOVERY)).toBe(false);
+  });
+
+  it("collects tests by python_classes and python_functions", () => {
+    const discovery = { ...DEFAULT_DISCOVERY, classes: ["Check"], functions: ["*_check"] };
+    const base = `class CheckStore:
+    def simple_check(self):
+        assert 1 == 1
+
+    def complex_check(self):
+        assert 2 == 2
+
+
+class TestIgnored:
+    def test_x(self):
+        assert 1 == 1
+`;
+    const head = base.replace("    def complex_check(self):\n        assert 2 == 2\n\n", "");
+    const source = test(base, head, { baseDiscovery: discovery, headDiscovery: discovery });
+    expect(rules(source)).toEqual([
+      { rule: "test_deleted", test: `${PATH}::CheckStore::complex_check`, line: 5 },
+    ]);
+  });
+});
+
 describe("runCheck with Python tests", () => {
+  it("honours python_files from the config at each side", () => {
+    const repo = createRepo();
+    try {
+      const two = "def test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n";
+      repo.write("pytest.ini", "[pytest]\npython_files = check_*.py\n");
+      repo.write("tests/check_store.py", two);
+      const base = repo.commit("base");
+      repo.write("tests/check_store.py", "def test_a():\n    assert 1 == 1\n");
+      repo.commit("drop one");
+      expect(
+        runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false }).weakening.map(
+          (finding) => finding.test,
+        ),
+      ).toEqual(["tests/check_store.py::test_b"]);
+
+      const renamed = repo.commit("noop");
+      repo.remove("tests/check_store.py");
+      repo.write("tests/check_shop.py", "def test_a():\n    assert 1 == 1\n");
+      repo.commit("rename between collected names");
+      expect(
+        runCheck({ cwd: repo.dir, base: renamed, head: "HEAD", mutation: false }).weakening,
+      ).toEqual([]);
+
+      const configured = repo.commit("noop 2");
+      repo.write("pytest.ini", "[pytest]\npython_files = spec_*.py\n");
+      repo.remove("tests/check_shop.py");
+      repo.write("tests/spec_shop.py", "def test_a():\n    assert 1 == 1\n");
+      repo.commit("switch discovery and rename");
+      expect(
+        runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false }).weakening.map(
+          (finding) => finding.rule,
+        ),
+      ).toEqual(["test_config_changed"]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   it.each([
     ["tests/helpers.py", ["test_file_deleted"]],
     ["tests/conftest.py", ["test_config_changed", "test_file_deleted"]],
