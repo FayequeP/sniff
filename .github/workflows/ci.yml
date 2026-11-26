@@ -35,3 +35,4 @@ jobs:
         run: git diff --exit-code --stat -- dist schema || (echo "dist/ or schema/ is stale; run pnpm build and commit it." && exit 1)
       - run: pnpm lint
       - run: pnpm test
+      - run: pnpm test:fixtures
