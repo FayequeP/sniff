@@ -140,6 +140,7 @@ export function pythonWeakening({
   if (isScannerError(discovered)) return { findings: [], error: discovered };
   const { base: baseDiscovery = DEFAULT_DISCOVERY, head: headDiscovery = DEFAULT_DISCOVERY } =
     discovered;
+  const unverified = Boolean(baseDiscovery.warning || headDiscovery.warning);
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -156,6 +157,7 @@ export function pythonWeakening({
     const wasTest = file.status !== "A" && isCollected(oldPath, baseDiscovery);
     const nowTest = file.status !== "D" && isCollected(file.path, headDiscovery);
     if (!wasTest && !nowTest) continue;
+    if (unverified && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
     sources.push({
       kind: "test",
@@ -182,7 +184,14 @@ export function pythonWeakening({
       detail: warning,
     });
   }
-  return analyzePython(sources, [...warnings.values()]);
+  const result = analyzePython(sources, [...warnings.values()]);
+  if (!unverified) return result;
+  return {
+    ...result,
+    findings: result.findings.map((finding) =>
+      finding.severity === "error" ? { ...finding, severity: "warning" } : finding,
+    ),
+  };
 }
 
 export function isCollected(path: string, discovery: Discovery): boolean {

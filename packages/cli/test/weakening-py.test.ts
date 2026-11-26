@@ -626,6 +626,60 @@ class TestIgnored:
 });
 
 describe("runCheck with Python tests", () => {
+  describe("with testpaths in pyproject.toml", () => {
+    const run = (remove: string) => {
+      const repo = createRepo();
+      try {
+        repo.write("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n');
+        repo.write("tests/test_a.py", "def test_a():\n    assert 1 == 1\n");
+        repo.write("examples/test_example.py", "def test_example():\n    assert 2 == 2\n");
+        const base = repo.commit("base");
+        repo.remove(remove);
+        repo.commit("remove");
+        const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+        return {
+          status: verdict.status,
+          findings: verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`),
+        };
+      } finally {
+        repo.cleanup();
+      }
+    };
+
+    it.runIf(HAS_TOML)("ignores a file outside testpaths and fails a real deletion", () => {
+      expect(run("examples/test_example.py")).toEqual({ status: "skipped", findings: [] });
+      expect(run("tests/test_a.py")).toEqual({
+        status: "fail",
+        findings: ["test_file_deleted:error"],
+      });
+    });
+
+    it.runIf(!HAS_TOML)("never blocks on guessed discovery when TOML can't be read", () => {
+      const warning = ["test_parse_failed:warning"];
+      expect(run("examples/test_example.py")).toEqual({ status: "pass", findings: warning });
+      expect(run("tests/test_a.py")).toEqual({ status: "pass", findings: warning });
+    });
+  });
+
+  it.runIf(!HAS_TOML)("downgrades in-file findings to warnings when TOML can't be read", () => {
+    const repo = createRepo();
+    try {
+      repo.write("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n');
+      repo.write(PATH, BASE);
+      const base = repo.commit("base");
+      repo.write(PATH, BASE.replace("    assert total([]) == 0\n", ""));
+      repo.commit("weaken");
+      const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toEqual([
+        "test_parse_failed:warning",
+        "assertions_removed:warning",
+      ]);
+      expect(verdict.status).toBe("pass");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   it("honours python_files from the config at each side", () => {
     const repo = createRepo();
     try {
