@@ -115,7 +115,9 @@ export function decideStatus({
 }: StatusInput): Status {
   if (error) return "error";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
-  if (score.killRate === null) return weakening.length > 0 ? "pass" : "skipped";
+  if (score.killRate === null) {
+    return weakening.some((finding) => finding.severity !== "info") ? "pass" : "skipped";
+  }
   return score.killRate < threshold ? "fail" : "pass";
 }
 
