@@ -69,12 +69,12 @@ export function runCheck(options: CheckOptions): Verdict {
 }
 
 function readTestGlobs(root: string): string[] | undefined {
-  let raw: string;
+  let raw: unknown;
   try {
-    raw = readFileSync(join(root, "package.json"), "utf8");
+    raw = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   } catch {
     return undefined;
   }
-  const parsed = PackageConfig.safeParse(JSON.parse(raw));
+  const parsed = PackageConfig.safeParse(raw);
   return parsed.success ? parsed.data.sniff?.testGlobs : undefined;
 }
