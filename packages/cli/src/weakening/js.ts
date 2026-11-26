@@ -254,18 +254,22 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
       continue;
     }
     const unmatched = head.tests.filter((test) => !before.has(test)).length;
-    for (const test of gone) {
+    const lostCount = gone.length - unmatched;
+    gone.forEach((test, index) => {
+      const ambiguous = index >= lostCount;
       report(
         path,
         "test_deleted",
-        unmatched > 0 ? "warning" : "error",
+        ambiguous ? "warning" : "error",
         test.line,
         test.id,
-        unmatched > 0
+        ambiguous
           ? `test removed; ${plural(unmatched, "new test")} in this file may replace it, so check it was not dropped`
-          : "test removed and not found renamed or moved in a changed test file",
+          : unmatched > 0
+            ? `${gone.length} tests removed and only ${unmatched} added in this file, so at least ${lostCount} were lost`
+            : "test removed and not found renamed or moved in a changed test file",
       );
-    }
+    });
 
     const baseBlocks = new Map(base?.blocks.map((block) => [block.key, block]));
     const baseOnlys = new Set(base?.blocks.filter((block) => block.only).map((block) => block.key));
