@@ -14,12 +14,14 @@ check   Compare the working tree (or --head) against its merge-base with --base
 
 const EXIT_CODES = { pass: 0, skipped: 0, fail: 1, error: 2 } as const;
 
+class UsageError extends Error {}
+
 export function run(argv: string[]): number {
   try {
     return argv[0] === "check" ? check(argv.slice(1)) : top(argv);
   } catch (error) {
-    if (!(error instanceof TypeError) && (error as { code?: unknown }).code === undefined)
-      throw error;
+    const code = String((error as { code?: unknown }).code ?? "");
+    if (!(error instanceof UsageError) && !code.startsWith("ERR_PARSE_ARGS_")) throw error;
     process.stderr.write(`${(error as Error).message}\n${USAGE}`);
     return 2;
   }
@@ -47,9 +49,10 @@ function check(argv: string[]): number {
     allowNegative: true,
     strict: true,
   });
-  const threshold = values.threshold === undefined ? undefined : Number(values.threshold);
-  if (threshold !== undefined && !(threshold >= 0 && threshold <= 1)) {
-    throw new TypeError(`--threshold must be a number between 0 and 1, got "${values.threshold}"`);
+  const raw = values.threshold;
+  const threshold = raw === undefined || raw.trim() === "" ? undefined : Number(raw);
+  if (raw !== undefined && !(threshold !== undefined && threshold >= 0 && threshold <= 1)) {
+    throw new UsageError(`--threshold must be a number between 0 and 1, got "${raw}"`);
   }
   const verdict = runCheck({
     cwd: process.cwd(),
