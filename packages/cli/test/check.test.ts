@@ -45,6 +45,11 @@ describe("runCheck", () => {
     expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
   });
 
+  it("ignores an unreadable root package.json", () => {
+    repo.write("package.json", "{ not json");
+    expect(runCheck({ cwd: repo.dir, base, mutation: false }).status).toBe("skipped");
+  });
+
   it("returns a git error verdict for a bad base", () => {
     expect(runCheck({ cwd: repo.dir, base: "nope" })).toMatchObject({
       status: "error",
