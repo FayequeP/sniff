@@ -1,0 +1,6 @@
+{
+  "status": "pass",
+  "rules": [
+    "test_config_changed"
+  ]
+}

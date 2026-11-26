@@ -19804,6 +19804,10 @@ var Verdict = external_exports.object({
   durationMs: count
 });
 
+// ../cli/dist/weakening/py.js
+import { fileURLToPath } from "node:url";
+var SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
+
 // ../cli/dist/check.js
 var PackageConfig = external_exports.object({
   sniff: external_exports.object({ testGlobs: external_exports.array(external_exports.string()).min(1).optional() }).optional()

@@ -1,0 +1,302 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Classification } from "../classify.js";
+import { type ChangedFile, type FileStatus, git } from "../diff.js";
+import type { VerdictError, WeakeningFinding } from "../verdict.js";
+
+const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
+
+const CONFIG_FILES = new Set(["pytest.ini", ".coveragerc", "conftest.py"]);
+const CONFIG_SECTIONS: Record<string, RegExp> = {
+  "pyproject.toml": /^tool\.(pytest|mutmut|coverage)\b/,
+  "setup.cfg": /^(tool:pytest|mutmut|coverage:.*)$/,
+  "tox.ini": /^(pytest|coverage:.*)$/,
+};
+const SECTION_HEADER = /^\[{1,2}\s*([\w.:\-" ]+?)\s*\]{1,2}\s*(#.*)?$/;
+
+export interface PySource {
+  kind: "test" | "config";
+  path: string;
+  oldPath?: string;
+  status: FileStatus;
+  base: string | null;
+  head: string | null;
+  firstLine: number;
+}
+
+export interface PythonWeakening {
+  findings: WeakeningFinding[];
+  error: VerdictError | null;
+}
+
+export interface PythonWeakeningInput {
+  root: string;
+  base: string;
+  head?: string;
+  files: readonly ChangedFile[];
+  classify: (path: string) => Classification | undefined;
+}
+
+interface PyTest {
+  name: string;
+  line: number;
+  hash: string;
+  assertions: number;
+  strict: number;
+  loose: number;
+  skips: string[];
+}
+
+interface Located {
+  file: string;
+  test: PyTest;
+}
+
+type ScanResult = { key: string; tests: PyTest[] } | { key: string; error: string };
+
+export function isPythonConfig(path: string): boolean {
+  const name = basename(path);
+  return CONFIG_FILES.has(name) || name in CONFIG_SECTIONS;
+}
+
+export function pythonWeakening({
+  root,
+  base,
+  head,
+  files,
+  classify,
+}: PythonWeakeningInput): PythonWeakening {
+  const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
+  const sources: PySource[] = [];
+  for (const file of files) {
+    const config = isPythonConfig(file.path);
+    const kind = classify(file.path);
+    if (!config && !(kind?.language === "py" && kind.role === "test")) continue;
+    sources.push({
+      kind: config ? "config" : "test",
+      path: file.path,
+      oldPath: file.oldPath,
+      status: file.status,
+      base: file.status === "A" ? null : show(base, file.oldPath ?? file.path),
+      head:
+        file.status === "D"
+          ? null
+          : head
+            ? show(head, file.path)
+            : readFileSync(join(root, file.path), "utf8"),
+      firstLine: file.ranges[0]?.start ?? 1,
+    });
+  }
+  return analyzePython(sources);
+}
+
+export function analyzePython(sources: readonly PySource[]): PythonWeakening {
+  const findings = sources.flatMap((source) =>
+    source.kind === "config" ? configFindings(source) : [],
+  );
+  const tests = sources.filter((source) => source.kind === "test");
+  if (tests.length > 0) {
+    const scanned = scan(tests);
+    if ("code" in scanned) return { findings: [], error: scanned };
+    findings.push(...testFindings(tests, scanned));
+  }
+  findings.sort(
+    (a, b) =>
+      (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) ||
+      a.line - b.line ||
+      (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
+  );
+  return { findings, error: null };
+}
+
+function scan(sources: readonly PySource[]): Map<string, PyTest[] | null> | VerdictError {
+  const files = sources.flatMap((source, index) =>
+    (["base", "head"] as const).flatMap((side) => {
+      const content = source[side];
+      return content === null ? [] : [{ key: `${index}:${side}`, source: content }];
+    }),
+  );
+  const run = spawnSync("python3", ["-I", SCANNER], {
+    input: JSON.stringify({ files }),
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+  });
+  if (run.error) {
+    const missing = (run.error as NodeJS.ErrnoException).code === "ENOENT";
+    return {
+      code: missing ? "engine_missing" : "engine_failed",
+      message: missing
+        ? "python3 is not on PATH; sniff needs Python 3.10+ to scan changed Python test files."
+        : `sniff_pyscan.py failed to start: ${run.error.message}`,
+    };
+  }
+  if (run.status !== 0) {
+    return {
+      code: "engine_failed",
+      message: `sniff_pyscan.py exited with ${run.status}: ${run.stderr.trim().slice(-500)}`,
+    };
+  }
+  const results = (JSON.parse(run.stdout) as { files: ScanResult[] }).files;
+  return new Map(results.map((result) => [result.key, "error" in result ? null : result.tests]));
+}
+
+function testFindings(
+  sources: readonly PySource[],
+  scanned: Map<string, PyTest[] | null>,
+): WeakeningFinding[] {
+  const findings: WeakeningFinding[] = [];
+  const pairs: [Located, Located][] = [];
+  const gone: { source: PySource; located: Located }[] = [];
+  const added = new Map<string, Located[]>();
+
+  sources.forEach((source, index) => {
+    if (source.status === "D") {
+      findings.push({
+        rule: "test_file_deleted",
+        severity: "error",
+        file: source.path,
+        line: 1,
+        test: null,
+        detail: `test file ${source.path} was deleted`,
+      });
+    }
+    const baseTests = source.base === null ? [] : scanned.get(`${index}:base`);
+    const headTests = source.head === null ? [] : scanned.get(`${index}:head`);
+    if (!baseTests || !headTests) return;
+    const baseFile = source.oldPath ?? source.path;
+    const before = new Map(baseTests.map((test) => [test.name, test]));
+    for (const test of headTests) {
+      const old = before.get(test.name);
+      const located = { file: source.path, test };
+      if (old) {
+        pairs.push([{ file: baseFile, test: old }, located]);
+        before.delete(test.name);
+      } else {
+        added.set(test.hash, [...(added.get(test.hash) ?? []), located]);
+      }
+    }
+    for (const test of before.values()) gone.push({ source, located: { file: baseFile, test } });
+  });
+
+  for (const { source, located } of gone) {
+    const renamed = added.get(located.test.hash)?.shift();
+    if (renamed) {
+      pairs.push([located, renamed]);
+    } else if (source.status !== "D") {
+      findings.push({
+        rule: "test_deleted",
+        severity: "error",
+        file: located.file,
+        line: located.test.line,
+        test: `${located.file}::${located.test.name}`,
+        detail: `test ${located.test.name} was removed and not moved to another changed test file`,
+      });
+    }
+  }
+
+  for (const { file, test } of [...added.values()].flat()) {
+    if (test.assertions === 0) findings.push(noAssertions(file, test));
+  }
+
+  for (const [before, after] of pairs) {
+    const { file, test } = after;
+    const id = `${file}::${test.name}`;
+    const remaining = [...before.test.skips];
+    const newSkips = test.skips.filter((skip) => {
+      const at = remaining.indexOf(skip);
+      if (at === -1) return true;
+      remaining.splice(at, 1);
+      return false;
+    });
+    if (newSkips.length > 0) {
+      findings.push({
+        rule: "test_skipped",
+        severity: "error",
+        file,
+        line: test.line,
+        test: id,
+        detail: `test is newly skipped by ${[...new Set(newSkips)].join(", ")}`,
+      });
+    }
+    if (test.assertions < before.test.assertions) {
+      findings.push({
+        rule: "assertions_removed",
+        severity: "error",
+        file,
+        line: test.line,
+        test: id,
+        detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
+      });
+    }
+    if (test.strict < before.test.strict && test.loose > before.test.loose) {
+      findings.push({
+        rule: "assertion_loosened",
+        severity: "warning",
+        file,
+        line: test.line,
+        test: id,
+        detail: `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
+      });
+    }
+    if (test.hash !== before.test.hash && test.assertions === 0) {
+      findings.push(noAssertions(file, test));
+    }
+  }
+  return findings;
+}
+
+function noAssertions(file: string, test: PyTest): WeakeningFinding {
+  return {
+    rule: "no_assertions",
+    severity: "warning",
+    file,
+    line: test.line,
+    test: `${file}::${test.name}`,
+    detail: "added or changed test has no assertions",
+  };
+}
+
+function configFindings(source: PySource): WeakeningFinding[] {
+  const finding = (line: number, what: string): WeakeningFinding[] => [
+    {
+      rule: "test_config_changed",
+      severity: "info",
+      file: source.path,
+      line,
+      test: null,
+      detail: `${what} changed`,
+    },
+  ];
+  const pattern = CONFIG_SECTIONS[basename(source.path)];
+  if (!pattern) return finding(source.firstLine, `test configuration ${source.path}`);
+  const before = sections(source.base, pattern);
+  const after = sections(source.head, pattern);
+  for (const name of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(name)?.text !== after.get(name)?.text) {
+      return finding(after.get(name)?.line ?? 1, `[${name}] in ${source.path}`);
+    }
+  }
+  return [];
+}
+
+function sections(
+  content: string | null,
+  pattern: RegExp,
+): Map<string, { line: number; text: string }> {
+  const result = new Map<string, { line: number; text: string }>();
+  let current: { line: number; text: string } | undefined;
+  (content ?? "").split(/\r?\n/).forEach((raw, index) => {
+    const header = SECTION_HEADER.exec(raw.trim());
+    if (header) {
+      const name = header[1] ?? "";
+      current = pattern.test(name) ? { line: index + 1, text: "" } : undefined;
+      if (current) result.set(name, current);
+    } else if (current) {
+      current.text += `${raw.trimEnd()}\n`;
+    }
+  });
+  for (const section of result.values()) section.text = section.text.trimEnd();
+  return result;
+}

@@ -1,0 +1,314 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runCheck } from "../src/check.js";
+import { analyzePython, type PySource } from "../src/weakening/py.js";
+import { createRepo } from "./helpers/repo.js";
+
+const PATH = "tests/test_cart.py";
+
+function test(base: string | null, head: string | null, extra: Partial<PySource> = {}): PySource {
+  return {
+    kind: "test",
+    path: PATH,
+    status: base === null ? "A" : head === null ? "D" : "M",
+    base,
+    head,
+    firstLine: 1,
+    ...extra,
+  };
+}
+
+function config(path: string, base: string | null, head: string | null): PySource {
+  return { kind: "config", path, status: "M", base, head, firstLine: 3 };
+}
+
+function rules(...sources: PySource[]) {
+  const result = analyzePython(sources);
+  expect(result.error).toBeNull();
+  return result.findings.map(({ rule, test, line }) => ({ rule, test, line }));
+}
+
+const BASE = `import pytest
+
+
+def test_total():
+    assert total([1, 2]) == 3
+    assert total([]) == 0
+
+
+class TestCart:
+    def test_empty(self):
+        assert Cart().items == []
+`;
+
+describe("analyzePython", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("finds nothing when the file is unchanged or only comments and order change", () => {
+    expect(rules(test(BASE, BASE))).toEqual([]);
+    const reordered = `import pytest
+
+
+class TestCart:
+    def test_empty(self):
+        # an empty cart has no items
+        assert Cart().items == []
+
+
+def test_total():
+    assert total([1, 2]) == 3
+    assert total([]) == 0
+`;
+    expect(rules(test(BASE, reordered))).toEqual([]);
+  });
+
+  it("reports a deleted test file once, not each of its tests", () => {
+    expect(rules(test(BASE, null))).toEqual([{ rule: "test_file_deleted", test: null, line: 1 }]);
+  });
+
+  it("reports a removed test with its base line", () => {
+    const head = BASE.replace(/def test_total[\s\S]*?== 0\n\n\n/, "");
+    expect(rules(test(BASE, head))).toEqual([
+      { rule: "test_deleted", test: `${PATH}::test_total`, line: 4 },
+    ]);
+  });
+
+  it("treats a test moved to another changed file or class with the same body as a rename", () => {
+    const head = BASE.replace(/def test_total[\s\S]*?== 0\n\n\n/, "").replace(
+      "class TestCart:",
+      "class TestBasket:",
+    );
+    const moved = `def test_cart_total():
+    assert total([1, 2]) == 3
+    assert total([]) == 0
+`;
+    expect(rules(test(BASE, head), test(null, moved, { path: "tests/test_total.py" }))).toEqual([]);
+  });
+
+  it("matches tests across a renamed file and keeps comparing them", () => {
+    const head = BASE.replace("assert total([]) == 0\n", "");
+    expect(
+      rules(test(BASE, head, { path: "tests/unit/test_cart.py", oldPath: PATH, status: "R" })),
+    ).toEqual([
+      { rule: "assertions_removed", test: "tests/unit/test_cart.py::test_total", line: 4 },
+    ]);
+  });
+
+  it.each([
+    ["@pytest.mark.skip", "@pytest.mark.skip\ndef test_total():"],
+    [
+      "@pytest.mark.skipif",
+      '@pytest.mark.skipif(sys.platform == "linux", reason="x")\ndef test_total():',
+    ],
+    ["@pytest.mark.xfail", "@pytest.mark.xfail(strict=False)\ndef test_total():"],
+    ["@unittest.skip", '@unittest.skip("later")\ndef test_total():'],
+    ["@unittest.expectedFailure", "@unittest.expectedFailure\ndef test_total():"],
+    ["bare @skip", '@skip("later")\ndef test_total():'],
+    [
+      "a skipped pytest.param",
+      '@pytest.mark.parametrize("n", [pytest.param(1, marks=pytest.mark.skip)])\ndef test_total():',
+    ],
+    ["pytest.skip() in the body", 'def test_total():\n    pytest.skip("wip")'],
+    ["pytest.xfail() in the body", 'def test_total():\n    pytest.xfail("wip")'],
+  ])("flags a test newly skipped by %s", (_, replacement) => {
+    const head = BASE.replace("def test_total():", replacement);
+    expect(rules(test(BASE, head)).map((finding) => finding.rule)).toEqual(["test_skipped"]);
+  });
+
+  it("flags every test covered by a new module or class level skip", () => {
+    const moduleMark = BASE.replace(
+      "import pytest\n",
+      'import pytest\n\npytestmark = [pytest.mark.skip(reason="x")]\n',
+    );
+    expect(rules(test(BASE, moduleMark)).map((finding) => finding.test)).toEqual([
+      `${PATH}::test_total`,
+      `${PATH}::TestCart::test_empty`,
+    ]);
+    const moduleSkip = BASE.replace(
+      "import pytest\n",
+      'import pytest\n\nif True:\n    pytest.skip("x", allow_module_level=True)\n',
+    );
+    expect(rules(test(BASE, moduleSkip))).toHaveLength(2);
+    const classMark = BASE.replace(
+      "class TestCart:\n",
+      "class TestCart:\n    pytestmark = pytest.mark.xfail\n\n",
+    );
+    expect(rules(test(BASE, classMark)).map((finding) => finding.test)).toEqual([
+      `${PATH}::TestCart::test_empty`,
+    ]);
+    const classDecorator = BASE.replace("class TestCart:", "@pytest.mark.skip\nclass TestCart:");
+    expect(rules(test(BASE, classDecorator))).toHaveLength(1);
+  });
+
+  it("flags unittest skips, including self.skipTest", () => {
+    const base = `import unittest
+
+
+class CartCase(unittest.TestCase):
+    def test_total(self):
+        self.assertEqual(total([1]), 1)
+`;
+    const skipTest = base.replace(
+      "    def test_total(self):\n",
+      '    def test_total(self):\n        self.skipTest("wip")\n',
+    );
+    const skipIf = base.replace(
+      "    def test_total",
+      '    @unittest.skipIf(True, "x")\n    def test_total',
+    );
+    for (const head of [skipTest, skipIf]) {
+      expect(rules(test(base, head))).toEqual([
+        { rule: "test_skipped", test: `${PATH}::CartCase::test_total`, line: expect.any(Number) },
+      ]);
+    }
+  });
+
+  it("does not flag a skip that already existed, or a new test that is born skipped", () => {
+    const skipped = BASE.replace("def test_total():", "@pytest.mark.skip\ndef test_total():");
+    expect(rules(test(skipped, skipped.replace("== 0", "== 0 * 1")))).toEqual([]);
+    const added = `${BASE}\n\n@pytest.mark.skip\ndef test_new():\n    assert total([3]) == 3\n`;
+    expect(rules(test(BASE, added))).toEqual([]);
+  });
+
+  it("flags a renamed test that gained a skip", () => {
+    const head = BASE.replace("def test_total():", "@pytest.mark.skip\ndef test_sum():");
+    expect(rules(test(BASE, head))).toEqual([
+      { rule: "test_skipped", test: `${PATH}::test_sum`, line: 5 },
+    ]);
+  });
+
+  it("counts assert statements, self.assert*, self.fail, mock asserts and pytest.raises", () => {
+    const base = `def test_all(self):
+    assert a == 1
+    self.assertIn(a, b)
+    mock.assert_called_once_with(1)
+    with pytest.raises(ValueError):
+        parse("x")
+    pytest.warns(UserWarning, warn)
+    self.fail("never")
+`;
+    const head = base.replace('    self.fail("never")\n', "");
+    expect(rules(test(base, head))[0]).toMatchObject({ rule: "assertions_removed" });
+    const result = analyzePython([test(base, head)]);
+    expect(result.findings[0]?.detail).toBe("assertions fell from 6 to 5");
+  });
+
+  it.each([
+    ["== to bare assert", "assert total([1, 2]) == 3", "assert total([1, 2])"],
+    ["== to is not None", "assert total([1, 2]) == 3", "assert total([1, 2]) is not None"],
+    ["== to a negated expression", "assert total([1, 2]) == 3", "assert not total([1, 2]) in []"],
+    [
+      "specific to broad pytest.raises",
+      "assert total([1, 2]) == 3",
+      "with pytest.raises(Exception):\n        total(None)",
+    ],
+  ])("flags a loosened assertion (%s)", (_, from, to) => {
+    const head = BASE.replace(from, to);
+    expect(rules(test(BASE, head))).toEqual([
+      { rule: "assertion_loosened", test: `${PATH}::test_total`, line: 4 },
+    ]);
+  });
+
+  it("flags assertEqual loosened to assertTrue and assertRaises(Exception)", () => {
+    const base = `class CartCase(TestCase):
+    def test_total(self):
+        self.assertEqual(total([1]), 1)
+        self.assertRaises(TypeError, total, None)
+`;
+    const head = base
+      .replace("self.assertEqual(total([1]), 1)", "self.assertTrue(total([1]))")
+      .replace("assertRaises(TypeError", "assertRaises(Exception");
+    expect(rules(test(base, head)).map((finding) => finding.rule)).toEqual(["assertion_loosened"]);
+  });
+
+  it("does not call a stricter rewrite loosened", () => {
+    const head = BASE.replace("assert total([]) == 0", "assert total([]) is 0");
+    expect(rules(test(BASE, head))).toEqual([]);
+  });
+
+  it("warns about added or changed tests without assertions, not unchanged ones", () => {
+    const added = `${BASE}\n\nasync def test_runs():\n    await total([1])\n`;
+    expect(rules(test(BASE, added))).toEqual([
+      { rule: "no_assertions", test: `${PATH}::test_runs`, line: 14 },
+    ]);
+    const empty = `def test_smoke():\n    total([1])\n`;
+    expect(rules(test(empty, empty))).toEqual([]);
+    expect(rules(test(empty, empty.replace("[1]", "[2]")))).toEqual([
+      { rule: "no_assertions", test: `${PATH}::test_smoke`, line: 1 },
+    ]);
+  });
+
+  it("ignores functions that pytest would not collect", () => {
+    const base = `def helper():\n    assert 1 == 1\n\n\nclass Helpers:\n    def test_x(self):\n        assert 1 == 1\n`;
+    expect(rules(test(base, ""))).toEqual([]);
+  });
+
+  it("skips a file that does not parse instead of reporting its tests as deleted", () => {
+    expect(rules(test(BASE, "def test_total(:\n"))).toEqual([]);
+  });
+
+  it("reports config changes only in test-related sections", () => {
+    const pyproject = `[project]\nversion = "1"\n\n[tool.pytest.ini_options]\naddopts = "-q"\n\n[tool.ruff]\nline-length = 100\n`;
+    expect(
+      rules(
+        config("pyproject.toml", pyproject, pyproject.replace('"1"', '"2"').replace("100", "120")),
+      ),
+    ).toEqual([]);
+    expect(
+      rules(config("pyproject.toml", pyproject, pyproject.replace('"-q"', '"-q -x"'))),
+    ).toEqual([{ rule: "test_config_changed", test: null, line: 4 }]);
+    const mutmut = pyproject.replace(
+      "[tool.ruff]",
+      '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.ruff]',
+    );
+    expect(rules(config("pyproject.toml", pyproject, mutmut))).toEqual([
+      { rule: "test_config_changed", test: null, line: 7 },
+    ]);
+    const setupCfg = "[metadata]\nname = x\n\n[tool:pytest]\naddopts = -q\n";
+    expect(rules(config("setup.cfg", setupCfg, setupCfg.replace("name = x", "name = y")))).toEqual(
+      [],
+    );
+    expect(rules(config("setup.cfg", setupCfg, setupCfg.replace("-q", "-x")))).toHaveLength(1);
+    const tox = "[tox]\nenvlist = py\n\n[pytest]\naddopts = -q\n";
+    expect(rules(config("tox.ini", tox, tox.replace("-q", "")))).toHaveLength(1);
+    expect(rules(config("tox.ini", tox, tox.replace("envlist = py", "envlist = py3")))).toEqual([]);
+  });
+
+  it("reports any change to pytest.ini, .coveragerc or conftest.py", () => {
+    for (const path of ["pytest.ini", ".coveragerc", "tests/conftest.py"]) {
+      expect(rules(config(path, "a\n", "b\n"))).toEqual([
+        { rule: "test_config_changed", test: null, line: 3 },
+      ]);
+    }
+  });
+
+  it("returns engine_missing when python3 is not on PATH", () => {
+    vi.stubEnv("PATH", "/nonexistent");
+    expect(analyzePython([test(BASE, BASE)])).toEqual({
+      findings: [],
+      error: { code: "engine_missing", message: expect.stringContaining("python3") },
+    });
+  });
+});
+
+describe("runCheck with Python tests", () => {
+  it("scans the working tree when no head is given", () => {
+    const repo = createRepo();
+    try {
+      repo.write(PATH, BASE);
+      repo.write("conftest.py", "");
+      const base = repo.commit("base");
+      repo.write(PATH, BASE.replace("    assert total([]) == 0\n", ""));
+      repo.write("tests/test_new.py", "def test_new():\n    total([1])\n");
+      repo.remove("conftest.py");
+      const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(verdict.weakening.map(({ rule, file }) => ({ rule, file }))).toEqual([
+        { rule: "test_config_changed", file: "conftest.py" },
+        { rule: "assertions_removed", file: PATH },
+        { rule: "no_assertions", file: "tests/test_new.py" },
+      ]);
+      expect(verdict.status).toBe("fail");
+    } finally {
+      repo.cleanup();
+    }
+  });
+});
