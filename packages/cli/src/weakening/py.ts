@@ -53,6 +53,8 @@ export interface Discovery {
   classes: string[];
   functions: string[];
   testpaths: string[];
+  warning?: string;
+  config?: string;
 }
 
 export const DEFAULT_DISCOVERY: Discovery = {
@@ -168,7 +170,19 @@ export function pythonWeakening({
       firstLine,
     });
   }
-  return analyzePython(sources);
+  const warnings = new Map<string, WeakeningFinding>();
+  for (const { warning, config } of [baseDiscovery, headDiscovery]) {
+    if (!warning || !config) continue;
+    warnings.set(warning, {
+      rule: "test_parse_failed",
+      severity: "warning",
+      file: config,
+      line: 1,
+      test: null,
+      detail: warning,
+    });
+  }
+  return analyzePython(sources, [...warnings.values()]);
 }
 
 export function isCollected(path: string, discovery: Discovery): boolean {
@@ -193,10 +207,14 @@ export function discover(
   return runScanner<Record<string, Discovery>>({ configs: sides });
 }
 
-export function analyzePython(sources: readonly PySource[]): PythonWeakening {
-  const findings = sources.flatMap((source) =>
-    source.kind === "config" ? configFindings(source) : [],
-  );
+export function analyzePython(
+  sources: readonly PySource[],
+  extra: readonly WeakeningFinding[] = [],
+): PythonWeakening {
+  const findings = [
+    ...extra,
+    ...sources.flatMap((source) => (source.kind === "config" ? configFindings(source) : [])),
+  ];
   const tests = sources.filter((source) => source.kind === "test");
   if (tests.length > 0) {
     const scanned = scan(tests);
