@@ -1,0 +1,240 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ChangedFile, LineRange } from "../diff.js";
+import type { Mutant, MutantCounts, Skipped, VerdictError } from "../verdict.js";
+
+export const MUTMUT_INSTALL = 'pip install "mutmut==3.8.*"';
+const HELPER = fileURLToPath(new URL("../../py/sniff_mutmut.py", import.meta.url));
+const BACKUP = "mutants.sniff-bak";
+const MAX_BUFFER = 1 << 28;
+
+export interface MutmutOptions {
+  root: string;
+  projectDir: string;
+  files: readonly ChangedFile[];
+  python?: string;
+}
+
+export interface EngineResult {
+  version: string | null;
+  counts: MutantCounts;
+  mutants: Mutant[];
+  skipped: Skipped[];
+  error: VerdictError | null;
+}
+
+interface TouchedFunction {
+  file: string;
+  class: string | null;
+  name: string;
+  lines: number[];
+}
+
+interface Scan {
+  functions: TouchedFunction[];
+  skipped: Skipped[];
+}
+
+interface MutantMap {
+  meta_files: number;
+  matched: number;
+  mutants: MutantRecord[];
+}
+
+interface MutantRecord {
+  key: string;
+  file: string;
+  function: string;
+  status: string;
+  tests: string[];
+  line?: number;
+  end_line?: number;
+  original?: string;
+  replacement?: string;
+  error?: string;
+}
+
+const KILLED = new Set(["killed", "timeout", "caught_by_type_check"]);
+
+export function mutmutModule(path: string): string {
+  let module = path.replace(/\.py$/, "").split("/").join(".");
+  if (module.startsWith("src.")) module = module.slice(4);
+  return module === "__init__" ? "" : module.replace(/\.__init__$/, "");
+}
+
+export function mutmutGlob(path: string, name: string, cls: string | null): string {
+  const mangled = cls ? `xǁ${cls}ǁ${name}` : `x_${name}`;
+  const module = mutmutModule(path);
+  return `${module ? `${module}.` : ""}${mangled}__mutmut_*`;
+}
+
+export function runMutmut(options: MutmutOptions): EngineResult {
+  const python = options.python ?? "python3";
+  const result: EngineResult = {
+    version: null,
+    counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
+    mutants: [],
+    skipped: [],
+    error: null,
+  };
+  const fail = (code: VerdictError["code"], message: string): EngineResult => ({
+    ...result,
+    error: { code, message },
+  });
+
+  const version = spawnSync(
+    python,
+    ["-I", "-c", "import importlib.metadata as m; print(m.version('mutmut'))"],
+    { encoding: "utf8" },
+  );
+  if (version.status !== 0) {
+    return fail(
+      "engine_missing",
+      `mutmut is not installed for ${python}. Install it in the project's Python environment: ${MUTMUT_INSTALL}`,
+    );
+  }
+  result.version = version.stdout.trim();
+  if (!/^3\.8\./.test(result.version)) {
+    return fail(
+      "engine_missing",
+      `mutmut ${result.version} is not supported; sniff needs mutmut 3.8.x: ${MUTMUT_INSTALL}`,
+    );
+  }
+
+  const projectDir = realpathSync(options.projectDir);
+  const toProject = (path: string) =>
+    relative(projectDir, join(options.root, path)).split("\\").join("/");
+  const toRoot = (path: string) =>
+    relative(options.root, join(projectDir, path)).split("\\").join("/");
+  const rangesByFile = new Map<string, readonly LineRange[]>();
+  for (const file of options.files) {
+    const path = toProject(file.path);
+    if (path.startsWith("../") || isAbsolute(path)) {
+      result.skipped.push({
+        file: file.path,
+        lines: lineList(file.ranges),
+        reason: "outside_project",
+      });
+    } else {
+      rangesByFile.set(path, file.ranges);
+    }
+  }
+  if (rangesByFile.size === 0) return result;
+
+  const scanRun = helper(python, ["scan", projectDir], {
+    files: [...rangesByFile].map(([path, ranges]) => ({ path, ranges })),
+  });
+  if (scanRun.status !== 0)
+    return fail(
+      "engine_failed",
+      `sniff could not parse the changed Python files:\n${tail(scanRun)}`,
+    );
+  const scan = JSON.parse(scanRun.stdout) as Scan;
+  result.skipped.push(...scan.skipped.map((entry) => ({ ...entry, file: toRoot(entry.file) })));
+  if (scan.functions.length === 0) return result;
+
+  const globs = [...new Set(scan.functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
+  const mutants = join(projectDir, "mutants");
+  const backup = join(projectDir, BACKUP);
+  if (existsSync(backup)) {
+    return fail(
+      "engine_failed",
+      `${BACKUP} exists from an interrupted sniff run; restore it to mutants/ or delete it.`,
+    );
+  }
+  const hadMutants = existsSync(mutants);
+  if (hadMutants) renameSync(mutants, backup);
+  let records: MutantRecord[];
+  try {
+    const run = spawnSync(
+      "mutmut",
+      ["run", "--max-children", String(availableParallelism()), ...globs],
+      { cwd: projectDir, encoding: "utf8", maxBuffer: MAX_BUFFER },
+    );
+    if (run.error) {
+      return fail(
+        "engine_missing",
+        `could not start mutmut (${run.error.message}): ${MUTMUT_INSTALL}`,
+      );
+    }
+    const mapRun = helper(python, ["map", projectDir, ...globs]);
+    if (mapRun.status !== 0)
+      return fail("engine_failed", `sniff could not read mutmut's results:\n${tail(mapRun)}`);
+    const mapped = JSON.parse(mapRun.stdout) as MutantMap;
+    if (run.status !== 0 && !(mapped.matched === 0 && mapped.meta_files > 0)) {
+      return fail(
+        "engine_failed",
+        `mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`,
+      );
+    }
+    records = mapped.mutants;
+  } finally {
+    rmSync(mutants, { recursive: true, force: true });
+    if (hadMutants) renameSync(backup, mutants);
+  }
+
+  for (const fn of scan.functions) {
+    const ranges = rangesByFile.get(fn.file) ?? [];
+    const own = records.filter(
+      (record) =>
+        record.file === fn.file &&
+        record.function === (fn.class ? `${fn.class}.${fn.name}` : fn.name),
+    );
+    const failed = own.find((record) => record.error);
+    const inRange = own.filter(
+      (record) =>
+        !record.error &&
+        ranges.some(
+          (range) => (record.line ?? 0) <= range.end && (record.end_line ?? 0) >= range.start,
+        ),
+    );
+    if (failed || inRange.length === 0) {
+      result.skipped.push({
+        file: toRoot(fn.file),
+        lines: fn.lines,
+        reason: failed?.error ?? "no_mutants",
+      });
+      continue;
+    }
+    for (const record of inRange) {
+      if (KILLED.has(record.status)) result.counts.killed++;
+      else if (record.status === "survived" || record.status === "no_tests") {
+        const survived = record.status === "survived";
+        if (survived) result.counts.survived++;
+        else result.counts.noCoverage++;
+        result.mutants.push({
+          file: toRoot(record.file),
+          line: record.line as number,
+          endLine: record.end_line as number,
+          status: survived ? "survived" : "no_coverage",
+          mutator: "mutmut",
+          original: record.original ?? "",
+          replacement: record.replacement ?? "",
+          tests: record.tests,
+        });
+      } else result.counts.excluded++;
+    }
+  }
+  return result;
+}
+
+function helper(python: string, args: string[], input?: unknown) {
+  return spawnSync(python, ["-I", HELPER, ...args], {
+    encoding: "utf8",
+    maxBuffer: MAX_BUFFER,
+    input: input === undefined ? "" : JSON.stringify(input),
+  });
+}
+
+function lineList(ranges: readonly LineRange[]): number[] {
+  return ranges.flatMap((range) =>
+    Array.from({ length: range.end - range.start + 1 }, (_, index) => range.start + index),
+  );
+}
+
+function tail(run: { stdout?: string | null; stderr?: string | null }): string {
+  return `${run.stdout ?? ""}${run.stderr ?? ""}`.trim().split("\n").slice(-20).join("\n");
+}

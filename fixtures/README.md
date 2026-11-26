@@ -13,8 +13,8 @@ Each fixture is a small real project described as two overlays:
 | `ts-vitest-weak` | `classify(score)` with `toBeDefined()` tests on Vitest 5. The survivor set was recorded from StrykerJS 10.1.1 (`--mutate src/classify.ts:1-10`): 4 killed, 16 survived, 3 no coverage. |
 | `ts-jest-strong` | The same code with boundary-asserting tests on Jest 30 (Babel 8). Stryker 10.1.1 kills all 23 mutants. |
 | `ts-out-of-range` | An untouched, weakly tested `src/legacy.ts` next to a strongly tested change; nothing from `legacy.ts` may appear. Stryker kills all 23 in-range mutants. |
-| `py-pytest-weak` | Boundary and return-value survivors in `discount`/`shipping` plus a module-level constant change that belongs in `skipped`. Survivors are pinned in M4 by the mutmut engine. |
-| `py-pytest-strong` | The same code with strong tests. |
+| `py-pytest-weak` | Boundary and return-value survivors in `discount`/`shipping` plus a module-level constant change that belongs in `skipped`. The survivor set was recorded from mutmut 3.8.1 on Python 3.11 and 3.13: 8 of 8 in-range mutants survive (mutmut names no mutators, so `mutator` is `mutmut`). |
+| `py-pytest-strong` | The same code with strong tests. mutmut 3.8.1 kills all 8 in-range mutants. |
 | `weakening-clean-refactor` | A moved test file, a renamed test and a renamed `describe` block with identical bodies; must fire no weakening rule. |
 
 Dependencies are pinned to exact versions in each fixture's `package.json` or `requirements-dev.txt`; install them inside the temp repo when an engine needs them.

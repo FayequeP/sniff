@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createClassifier } from "./classify.js";
 import { computeDiff, GitError } from "./diff.js";
+import { runMutmut } from "./engines/mutmut.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
 
 export interface CheckOptions {
@@ -51,18 +52,30 @@ export function runCheck(options: CheckOptions): Verdict {
   const sources = diff.files.filter(
     (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
   );
+  const mutation = options.mutation !== false;
+  const python = sources.filter((file) => classify(file.path)?.language === "py");
+  const others = sources.length - python.length;
+  const mutmut =
+    mutation && python.length > 0
+      ? runMutmut({ root: diff.root, projectDir: options.cwd, files: python })
+      : undefined;
   const error =
-    options.mutation !== false && sources.length > 0
+    mutmut?.error ??
+    (mutation && others > 0
       ? {
           code: "engine_missing" as const,
-          message: `No mutation engine is available in this build of sniff for ${sources.length} changed source file(s); run with --no-mutation.`,
+          message: `No mutation engine is available in this build of sniff for ${others} changed source file(s); run with --no-mutation.`,
         }
-      : null;
+      : null);
 
   return buildVerdict({
     ...common,
     base: diff.base,
     head: diff.head,
+    engines: mutmut?.version ? { mutmut: mutmut.version } : undefined,
+    counts: mutmut?.counts,
+    mutants: mutmut?.mutants,
+    skipped: mutmut?.skipped,
     error,
     durationMs: elapsed(),
   });

@@ -19732,6 +19732,11 @@ var DEFAULT_TEST_GLOBS = [
   "**/conftest.py"
 ];
 
+// ../cli/dist/engines/mutmut.js
+import { fileURLToPath } from "node:url";
+var HELPER = fileURLToPath(new URL("../../py/sniff_mutmut.py", import.meta.url));
+var MAX_BUFFER = 1 << 28;
+
 // ../cli/dist/version.js
 var VERSION = "0.1.0";
 

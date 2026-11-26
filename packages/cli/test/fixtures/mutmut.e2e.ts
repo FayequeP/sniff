@@ -1,0 +1,112 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Verdict } from "../../src/verdict.js";
+import { buildFixtureRepo, type FixtureRepo, runSniff } from "./harness.js";
+
+const hasMutmut =
+  spawnSync("python3", ["-I", "-c", "import mutmut"], { encoding: "utf8" }).status === 0;
+if (!hasMutmut && process.env.SNIFF_REQUIRE_MUTMUT) {
+  throw new Error("SNIFF_REQUIRE_MUTMUT is set but python3 cannot import mutmut");
+}
+
+const schema = JSON.parse(
+  readFileSync(new URL("../../../../schema/verdict.v1.json", import.meta.url), "utf8"),
+);
+const validate = new Ajv2020({ allErrors: true }).compile(schema);
+
+const survivorKey = (s: { file: string; line: number; mutator: string }) =>
+  `${s.file}:${s.line}:${s.mutator}`;
+
+describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
+  let fixture: FixtureRepo | undefined;
+  afterEach(() => {
+    fixture?.repo.cleanup();
+    fixture = undefined;
+  });
+
+  function sniff(name: string, extra?: Record<string, string>): Verdict {
+    fixture = buildFixtureRepo(name);
+    if (extra) {
+      for (const [path, content] of Object.entries(extra)) fixture.repo.write(path, content);
+      fixture.repo.commit("extra");
+    }
+    const run = runSniff(fixture.repo.dir, ["--base", fixture.base, "--head", "HEAD"]);
+    expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
+    const verdict = run.verdict as Verdict;
+    expect(existsSync(join(fixture.repo.dir, "mutants"))).toBe(false);
+    return verdict;
+  }
+
+  function check(name: string, setup?: (dir: string) => void): Verdict {
+    fixture = buildFixtureRepo(name);
+    setup?.(fixture.repo.dir);
+    const run = runSniff(fixture.repo.dir, ["--base", fixture.base, "--head", "HEAD"]);
+    expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
+    const verdict = run.verdict as Verdict;
+    expect(verdict.error).toBeNull();
+    expect(verdict.tool.engines.mutmut).toMatch(/^3\.8\./);
+    expect(existsSync(join(fixture.repo.dir, "mutants"))).toBe(setup !== undefined);
+    expect(existsSync(join(fixture.repo.dir, "mutants.sniff-bak"))).toBe(false);
+    expect(fixture.repo.git("status", "--porcelain", "--untracked-files=all")).toBe(
+      setup ? "?? mutants/keep.txt\n" : "",
+    );
+    console.info(`${name}: ${verdict.durationMs} ms`);
+    return verdict;
+  }
+
+  it("py-pytest-weak: survivors match expected.json and module-level lines are skipped", () => {
+    const verdict = check("py-pytest-weak");
+    const expected = fixture?.expected;
+    expect(verdict.status).toBe(expected?.status);
+    expect(verdict.mutants.map(survivorKey).sort()).toEqual(
+      (expected?.survivors ?? []).map(survivorKey).sort(),
+    );
+    expect(verdict.mutants.every((mutant) => mutant.tests.length > 0)).toBe(true);
+    expect(verdict.score).toMatchObject({ killed: 0, survived: 8, noCoverage: 0, killRate: 0 });
+    expect(verdict.skipped).toContainEqual({
+      file: "app/pricing.py",
+      lines: [1],
+      reason: "outside_function",
+    });
+  });
+
+  it("py-pytest-strong: every mutant is killed", () => {
+    const verdict = check("py-pytest-strong");
+    expect(verdict.status).toBe(fixture?.expected.status);
+    expect(verdict.mutants).toEqual(fixture?.expected.survivors);
+    expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
+  });
+
+  it("moves an existing mutants/ aside and restores it", () => {
+    const verdict = check("py-pytest-strong", (dir) => {
+      mkdirSync(join(dir, "mutants"));
+      writeFileSync(join(dir, "mutants", "keep.txt"), "mine\n");
+    });
+    expect(verdict.score.killRate).toBe(1);
+    expect(readFileSync(join(fixture?.repo.dir ?? "", "mutants", "keep.txt"), "utf8")).toBe(
+      "mine\n",
+    );
+  });
+
+  it("skips a touched function mutmut makes no mutants for", () => {
+    const verdict = sniff("py-pytest-strong", { "app/noop.py": "def noop():\n    pass\n" });
+    expect(verdict.error).toBeNull();
+    expect(verdict.skipped).toContainEqual({
+      file: "app/noop.py",
+      lines: [1, 2],
+      reason: "no_mutants",
+    });
+    expect(verdict.score.killRate).toBe(1);
+  });
+
+  it("fails closed with engine_failed when the test suite is red", () => {
+    const verdict = sniff("py-pytest-strong", {
+      "tests/test_broken.py": "def test_broken():\n    assert False\n",
+    });
+    expect(verdict.status).toBe("error");
+    expect(verdict.error?.code).toBe("engine_failed");
+  });
+});
