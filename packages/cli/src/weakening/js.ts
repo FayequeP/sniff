@@ -58,6 +58,8 @@ interface TestCase {
 interface Suite {
   blocks: Block[];
   tests: TestCase[];
+  wrapperLine: number | null;
+  unknownRegistrations: boolean;
 }
 
 type Scan = { suite: Suite } | { error: string };
@@ -289,6 +291,10 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
   const lost = new Map<string, TestCase[]>();
   const pool = new Map<string, TestCase[]>();
   for (const { path, base, head, blocks } of pairs) {
+    const wrapperLine = head?.wrapperLine ?? base?.wrapperLine;
+    if (wrapperLine !== null && wrapperLine !== undefined) {
+      warn(path, wrapperLine, null, "test registration wrapper");
+    }
     const baseTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
     const headByBase = new Map([...blocks].map(([next, old]) => [old, next]));
     for (const test of head?.tests ?? []) {
@@ -303,6 +309,7 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
     }
     const removed = (base?.tests ?? []).filter((test) => {
       if ([...before.values()].includes(test)) return false;
+      if (head?.unknownRegistrations) return false;
       const unknownSuite = test.chain
         .map((block) => headByBase.get(block))
         .find((block) => block?.callbackUnknown);
@@ -656,6 +663,7 @@ function scan(source: string, path: string): Scan {
   const namespaces = new Set<string>();
   const constants = new Map<string, Node | null>();
   const mutations = new Map<string, TableMutation[]>();
+  const optionEscapes = new Set<string>();
   const scopeAt = new WeakMap<Node, ReadonlySet<string>>();
   const valueScopes = new WeakMap<Node, Node>();
   const mutable = new Set<string>();
@@ -685,6 +693,25 @@ function scan(source: string, path: string): Scan {
     const changes = mutations.get(root.name) ?? [];
     changes.push({ at: expression.start ?? 0, topLevel: topLevel.has(expression), append });
     mutations.set(root.name, changes);
+  };
+  const recordWrite = (target: Node, expression: Node, shadowed: ReadonlySet<string>) => {
+    if (target.type === "Identifier") mutable.add(target.name);
+    else if (target.type === "MemberExpression" || target.type === "OptionalMemberExpression") {
+      recordMutation(target, expression, null, shadowed);
+    } else if (target.type === "RestElement") recordWrite(target.argument, expression, shadowed);
+    else if (target.type === "AssignmentPattern") recordWrite(target.left, expression, shadowed);
+    else if (target.type === "ArrayPattern") {
+      for (const element of target.elements)
+        if (element) recordWrite(element, expression, shadowed);
+    } else if (target.type === "ObjectPattern") {
+      for (const property of target.properties) {
+        recordWrite(
+          property.type === "RestElement" ? property.argument : property.value,
+          expression,
+          shadowed,
+        );
+      }
+    }
   };
   const bindings: AssertionBindings = {
     expect: new Set(["expect"]),
@@ -751,7 +778,11 @@ function scan(source: string, path: string): Scan {
     if (node.type === "FunctionDeclaration" && node.id?.name === "Object")
       constants.set("Object", null);
     scopeAt.set(node, shadowed);
-    if (node.type === "CallExpression") {
+    if (
+      node.type === "CallExpression" ||
+      node.type === "OptionalCallExpression" ||
+      node.type === "NewExpression"
+    ) {
       const callee = node.callee;
       const registersTable =
         callee.type === "MemberExpression" &&
@@ -762,15 +793,26 @@ function scan(source: string, path: string): Scan {
         memberPath(callee)?.join(".") === "Object.freeze" &&
         !shadowed.has("Object") &&
         !constants.has("Object");
-      if (!registersTable && !freezesTable && topLevel.has(node)) {
+      const registersTest = resolveApi(
+        node.callee,
+        aliases,
+        namespaces,
+        constants,
+        mutations,
+        shadowed,
+        valueScopes,
+      );
+      if (!registersTable && !freezesTable && !registersTest) {
         for (const argument of node.arguments) {
-          if (argument.type === "Identifier") recordMutation(argument, node, null, shadowed);
+          if (argument.type !== "Identifier" || shadowed.has(argument.name)) continue;
+          if (topLevel.has(node)) recordMutation(argument, node, null, shadowed);
+          else optionEscapes.add(argument.name);
         }
       }
-    } else if (node.type === "AssignmentExpression" && node.left.type === "MemberExpression") {
-      recordMutation(node.left, node, null, shadowed);
-    } else if (node.type === "AssignmentExpression" && node.left.type === "Identifier") {
-      mutable.add(node.left.name);
+    } else if (node.type === "AssignmentExpression") {
+      recordWrite(node.left, node, shadowed);
+    } else if (node.type === "ForOfStatement" || node.type === "ForInStatement") {
+      recordWrite(node.left, node, shadowed);
     } else if (node.type === "UpdateExpression" && node.argument.type === "MemberExpression") {
       recordMutation(node.argument, node, null, shadowed);
     } else if (node.type === "UpdateExpression" && node.argument.type === "Identifier") {
@@ -786,11 +828,11 @@ function scan(source: string, path: string): Scan {
       for (const declaration of node.declarations) {
         if (declaration.id.type !== "Identifier") continue;
         const name = declaration.id.name;
-        if (node.kind !== "const") mutable.add(name);
+        if (node.kind === "var") mutable.add(name);
         if (declaration.init) valueScopes.set(declaration.init, lexicalScope);
         constants.set(
           name,
-          constants.has(name) || node.kind !== "const" ? null : (declaration.init ?? null),
+          constants.has(name) || node.kind === "var" ? null : (declaration.init ?? null),
         );
       }
     }
@@ -866,6 +908,165 @@ function scan(source: string, path: string): Scan {
     if (constants.has(name)) constants.set(name, null);
   }
 
+  const wrapperApis = new WeakMap<Node, string>();
+  const wrappers: {
+    call: Extract<Node, { type: "CallExpression" | "OptionalCallExpression" | "NewExpression" }>;
+    fn: Fn | null;
+    parameters: Map<string, string>;
+    uncertain: boolean;
+  }[] = [];
+  const references = new Map<string, number>();
+  const runnerReference = (
+    node: Node,
+    seen: Set<Node> = new Set(),
+  ): { api: Api; uncertain: boolean } | undefined => {
+    if (seen.has(node)) return undefined;
+    seen.add(node);
+    if (
+      node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "TSTypeAssertion" ||
+      node.type === "TSNonNullExpression" ||
+      node.type === "ParenthesizedExpression"
+    ) {
+      return runnerReference(node.expression, seen);
+    }
+    if (node.type !== "Identifier" && node.type !== "MemberExpression") return undefined;
+    const api = resolveApi(
+      node,
+      aliases,
+      namespaces,
+      constants,
+      mutations,
+      scopeAt.get(node),
+      valueScopes,
+    );
+    if (api) {
+      const root = memberPath(node)?.[0];
+      const uncertain =
+        root !== undefined &&
+        (mutable.has(root) ||
+          (!aliases.has(root) &&
+            !namespaces.has(root) &&
+            (constants.has(root) || functions.has(root))));
+      return { api, uncertain };
+    }
+    if (node.type !== "Identifier" || scopeAt.get(node)?.has(node.name)) return undefined;
+    const value = constants.get(node.name);
+    return value && inScope(value, node, valueScopes) ? runnerReference(value, seen) : undefined;
+  };
+  const collectWrappers = (node: Node) => {
+    if (node.type === "Identifier") {
+      references.set(node.name, (references.get(node.name) ?? 0) + 1);
+    }
+    if (
+      (node.type === "CallExpression" ||
+        node.type === "OptionalCallExpression" ||
+        node.type === "NewExpression") &&
+      !resolveApi(
+        node.callee,
+        aliases,
+        namespaces,
+        constants,
+        mutations,
+        scopeAt.get(node.callee),
+        valueScopes,
+      )
+    ) {
+      const runnerArgs = node.arguments.map((arg) => {
+        if (arg.type === "SpreadElement" && arg.argument.type === "ArrayExpression") {
+          const runner = arg.argument.elements
+            .map((element) => element && runnerReference(element))
+            .find(Boolean);
+          return runner ? { ...runner, arg, spread: true } : undefined;
+        }
+        const runner = runnerReference(arg);
+        return runner ? { ...runner, arg, spread: false } : undefined;
+      });
+      if (runnerArgs.some(Boolean)) {
+        const value = resolveValue(
+          node.callee,
+          functions,
+          constants,
+          new Set(),
+          scopeAt.get(node.callee),
+          valueScopes,
+        );
+        const fn = value.kind === "function" ? value.fn : null;
+        const parameters = new Map<string, string>();
+        let uncertain = false;
+        runnerArgs.forEach((runner, index) => {
+          if (!runner) return;
+          const param = fn?.params[index];
+          if (
+            runner.spread ||
+            runner.uncertain ||
+            param?.type !== "Identifier" ||
+            runner.api.skip ||
+            runner.api.only ||
+            runner.api.each ||
+            (runner.arg.type === "Identifier" && mutable.has(runner.arg.name))
+          ) {
+            uncertain = true;
+          } else {
+            parameters.set(param.name, runner.api.suite ? "describe" : "test");
+          }
+        });
+        wrappers.push({ call: node, fn, parameters, uncertain });
+      }
+    }
+    for (const child of children(node)) collectWrappers(child);
+  };
+  collectWrappers(program);
+  let unknownRegistrations = false;
+  for (const wrapper of wrappers) {
+    const { call, fn, parameters, uncertain } = wrapper;
+    const name = call.callee.type === "Identifier" ? call.callee.name : null;
+    const direct =
+      !uncertain &&
+      call.type === "CallExpression" &&
+      name !== null &&
+      references.get(name) === 2 &&
+      topLevel.has(call) &&
+      fn?.type === "FunctionDeclaration" &&
+      !fn.async &&
+      !fn.generator &&
+      program.type === "Program" &&
+      program.body.includes(fn) &&
+      fn.body.body.every((statement) => {
+        if (
+          statement.type !== "ExpressionStatement" ||
+          statement.expression.type !== "CallExpression"
+        )
+          return false;
+        const registration = statement.expression;
+        const callback = registration.arguments[1];
+        return (
+          registration.callee.type === "Identifier" &&
+          parameters.has(registration.callee.name) &&
+          registration.arguments.length === 2 &&
+          registration.arguments[0]?.type === "StringLiteral" &&
+          (callback?.type === "ArrowFunctionExpression" || callback?.type === "FunctionExpression")
+        );
+      });
+    if (!direct || !fn) {
+      unknownRegistrations = true;
+      continue;
+    }
+    for (const statement of fn.body.body) {
+      if (
+        statement.type !== "ExpressionStatement" ||
+        statement.expression.type !== "CallExpression"
+      )
+        continue;
+      const registration = statement.expression;
+      if (registration.callee.type === "Identifier") {
+        const name = parameters.get(registration.callee.name);
+        if (name) wrapperApis.set(registration, name);
+      }
+    }
+  }
+
   const registered = new Set<Node>();
   const register = (node: Node) => {
     if (
@@ -878,6 +1079,7 @@ function scan(source: string, path: string): Scan {
         mutations,
         scopeAt.get(node.callee),
         valueScopes,
+        wrapperApis.get(node),
       )
     ) {
       for (const arg of node.arguments) {
@@ -896,7 +1098,12 @@ function scan(source: string, path: string): Scan {
   };
   register(program);
 
-  const suite: Suite = { blocks: [], tests: [] };
+  const suite: Suite = {
+    blocks: [],
+    tests: [],
+    wrapperLine: wrappers[0]?.call.loc?.start.line ?? (wrappers.length ? 1 : null),
+    unknownRegistrations,
+  };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
 
   const visit = (node: Node, chain: Block[]) => {
@@ -910,6 +1117,7 @@ function scan(source: string, path: string): Scan {
             mutations,
             scopeAt.get(node.callee),
             valueScopes,
+            wrapperApis.get(node),
           )
         : undefined;
     const title = node.type === "CallExpression" ? node.arguments[0] : undefined;
@@ -927,9 +1135,28 @@ function scan(source: string, path: string): Scan {
     };
     suite.blocks.push(block);
     const rest = node.arguments.slice(1);
-    const values = rest.map((arg) =>
-      resolveValue(arg, functions, constants, new Set(), scopeAt.get(arg), valueScopes),
-    );
+    const values = rest.map((arg): ResolvedValue => {
+      const value = resolveValue(
+        arg,
+        functions,
+        constants,
+        new Set(),
+        scopeAt.get(arg),
+        valueScopes,
+      );
+      if (
+        value.kind === "options" &&
+        value.references.some(
+          (name) =>
+            optionEscapes.has(name) ||
+            (mutations.get(name) ?? []).some(
+              (change) => !change.topLevel || change.at < (node.start ?? 0),
+            ),
+        )
+      )
+        return { kind: "unknown" };
+      return value;
+    });
     const callable = values.findLast((value) => value.kind === "function");
     const callback =
       callable?.kind === "function"
@@ -1062,7 +1289,7 @@ function numericSort(args: CallExpression["arguments"], table: Node | null | und
 
 type ResolvedValue =
   | { kind: "function"; fn: Fn }
-  | { kind: "options"; object: Extract<Node, { type: "ObjectExpression" }> }
+  | { kind: "options"; object: Extract<Node, { type: "ObjectExpression" }>; references: string[] }
   | { kind: "other" | "unknown" };
 
 function inScope(value: Node, use: Node, scopes: WeakMap<Node, Node>): boolean {
@@ -1094,7 +1321,7 @@ function resolveValue(
   ) {
     return { kind: "function", fn: node };
   }
-  if (node.type === "ObjectExpression") return { kind: "options", object: node };
+  if (node.type === "ObjectExpression") return { kind: "options", object: node, references: [] };
   if (node.type === "NumericLiteral" || node.type === "StringLiteral") return { kind: "other" };
   if (
     node.type === "TSAsExpression" ||
@@ -1108,9 +1335,11 @@ function resolveValue(
     const fn = functions.get(node.name);
     if (fn && inScope(fn, node, scopes)) return { kind: "function", fn };
     const value = constants.get(node.name);
-    return value && inScope(value, node, scopes)
-      ? resolveValue(value, functions, constants, seen, shadowed, scopes)
-      : { kind: "unknown" };
+    if (!value || !inScope(value, node, scopes)) return { kind: "unknown" };
+    const resolved = resolveValue(value, functions, constants, seen, shadowed, scopes);
+    return resolved.kind === "options"
+      ? { ...resolved, references: [node.name, ...resolved.references] }
+      : resolved;
   }
   if (
     node.type === "CallExpression" &&
@@ -1200,6 +1429,7 @@ function resolveApi(
   mutations: Map<string, TableMutation[]>,
   shadowed: ReadonlySet<string> = new Set(),
   scopes: WeakMap<Node, Node> = new WeakMap(),
+  wrapperApi?: string,
 ): Api | undefined {
   const modifiers: {
     name: string;
@@ -1229,12 +1459,13 @@ function resolveApi(
     } else break;
   }
   if (node.type !== "Identifier") return undefined;
-  if (shadowed.has(node.name)) return undefined;
+  if (shadowed.has(node.name) && !wrapperApi) return undefined;
   const namespaceName = namespaces.has(node.name) ? modifiers.shift()?.name : undefined;
   const name =
-    namespaceName && isApiName(namespaceName)
+    wrapperApi ??
+    (namespaceName && isApiName(namespaceName)
       ? namespaceName
-      : (aliases.get(node.name) ?? (isApiName(node.name) ? node.name : undefined));
+      : (aliases.get(node.name) ?? (isApiName(node.name) ? node.name : undefined)));
   if (name === undefined) return undefined;
   if (!modifiers.every((modifier) => MODIFIERS.has(modifier.name))) return undefined;
 
@@ -1467,11 +1698,21 @@ function measure(
   const visit = (node: Node) => {
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, bindings, counts);
-      const helper =
-        node.callee.type === "Identifier" && !shadowed.has(node.callee.name)
-          ? functions.get(node.callee.name)
-          : undefined;
-      if (helper && inScope(helper, node, scopes)) visitFunction(helper);
+      if (node.callee.type === "Identifier") {
+        const name = node.callee.name;
+        if (functions.has(name) || constants.has(name)) {
+          const helper = resolveValue(
+            node.callee,
+            functions,
+            constants,
+            new Set(),
+            shadowed,
+            scopes,
+          );
+          if (helper.kind === "function") visitFunction(helper.fn);
+          else if (helper.kind === "unknown") counts.unverified.add("assertion helper");
+        }
+      }
       if (
         node.callee.type === "MemberExpression" &&
         !node.callee.computed &&
