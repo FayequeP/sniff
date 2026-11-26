@@ -246,6 +246,111 @@ describe("certainty-based weakening comparisons", () => {
     );
   });
 
+  it("compares a directly invoked wrapper and warns when test registration escapes", () => {
+    const definition = (extra: string) =>
+      `import {test} from 'vitest';function register(test){test('kept',()=>expect(2).toBe(2));${extra}}register(test);`;
+    const before = definition("test('removed',()=>expect(2).toBe(2));");
+    const after = definition("");
+    expect(check(before, after).findings).toMatchObject([
+      { rule: "test_deleted", severity: "error" },
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    expect(check(after, after).findings).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    expect(check(after, before).findings).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    const unknown = "import {test} from 'vitest';externalRegister(test);";
+    expect(check(unknown, unknown).findings).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    expect(check(before, unknown).findings).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    const conditional =
+      "function register(test){if (flag) test('target',()=>expect(2).toBe(2));}register(test);";
+    expect(check(conditional, conditional).findings).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    for (const wrapped of [
+      "const alias=test;externalRegister(alias);",
+      "externalRegister?.(test);",
+      "new ExternalRegister(test);",
+      "externalRegister(...[test]);",
+    ]) {
+      expect(check(wrapped, wrapped).findings).toMatchObject([
+        { rule: "weakening_unverified", severity: "warning" },
+      ]);
+    }
+    const localRunner = (extra: string) =>
+      `function test(name,fn){}function register(test){test('kept',()=>expect(2).toBe(2));${extra}}register(test);`;
+    expect(
+      check(localRunner("test('removed',()=>expect(2).toBe(2));"), localRunner("")).findings,
+    ).toMatchObject([{ rule: "weakening_unverified", severity: "warning" }]);
+    const typed = "import {test} from 'vitest';externalRegister(test as unknown);";
+    expect(analyzeJsTests([{ path: "example.test.ts", base: typed, head: typed }])).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
+    expect(
+      check("function register(test){test('target',()=>expect(2).toBe(2));}", "").findings,
+    ).toEqual([]);
+  });
+
+  it("does not trust options objects after a property write or escape", () => {
+    const test = (options: string) => `test('target',${options},()=>expect(2).toBe(2));`;
+    const run = (setup: string, options = "opts") => `${setup}${test(options)}`;
+    const before = run("const opts={skip:true};opts.skip=false;", "{skip:false}");
+    const after = run("const opts={skip:true};opts.skip=false;");
+    const unchanged = run("const opts={skip:false};");
+    for (const [base, head] of [
+      [before, after],
+      [unchanged, run("const opts={skip:false};opts.skip=true;")],
+      [unchanged, run("const opts={skip:false};mutate(opts);")],
+      [unchanged, run("const opts={skip:false};mutate?.(opts);")],
+      [unchanged, run("const opts={skip:false};new Mutator(opts);")],
+      [unchanged, run("const opts={skip:false};if (flag) mutate(opts);")],
+      [unchanged, run("const opts={skip:false};({value:opts.skip}=source);")],
+      [unchanged, run("const opts={skip:false};const alias=opts;alias.skip=true;")],
+      [
+        run("const opts={skip:false};const options=()=>opts;", "options()"),
+        run("const opts={skip:false};const options=()=>opts;opts.skip=true;", "options()"),
+      ],
+    ] as const) {
+      expect(check(base, head).findings).toMatchObject([
+        { rule: "weakening_unverified", severity: "warning" },
+      ]);
+    }
+    expect(check(unchanged, `${unchanged}opts.skip=true;`).findings).toEqual([]);
+  });
+
+  it("counts an unreassigned local let helper and warns when it is reassigned", () => {
+    const before = target("expect.assertions(1);expect(1).toBe(1)");
+    const helper = target("expect.assertions(1);let verify=()=>expect(1).toBe(1);verify()");
+    expect(check(before, helper).findings).toEqual([]);
+    expect(
+      check(
+        before,
+        target("expect.assertions(1);const check=()=>expect(1).toBe(1);let verify=check;verify()"),
+      ).findings,
+    ).toEqual([]);
+    expect(
+      check(before, target("expect.assertions(1);let verify=importedCheck;verify()")).findings,
+    ).toMatchObject([{ rule: "weakening_unverified", severity: "warning" }]);
+    for (const replacement of [
+      "verify=other;verify()",
+      "({verify}=source);verify()",
+      "for(verify of checks){}verify()",
+    ]) {
+      expect(check(before, helper.replace("verify()", replacement)).findings).toMatchObject([
+        { rule: "weakening_unverified", severity: "warning" },
+      ]);
+    }
+    expect(
+      check(helper, target("expect.assertions(0);let verify=()=>{};verify()")).findings,
+    ).toMatchObject([{ rule: "assertions_removed", severity: "error" }]);
+  });
+
   it.each([
     [
       target(`expect.assertions(1);[2].forEach(${verify});`),
@@ -268,6 +373,21 @@ describe("certainty-based weakening comparisons", () => {
       ["test_skipped"],
     ],
     [target(one), target("unknownRows.forEach(importedCheck);"), ["weakening_unverified"]],
+    [
+      "function register(test){test('kept',()=>expect(2).toBe(2));test('removed',()=>expect(2).toBe(2));}register(test);",
+      "function register(test){test('kept',()=>expect(2).toBe(2));}register(test);",
+      ["test_deleted", "weakening_unverified"],
+    ],
+    [
+      "const opts={skip:true};opts.skip=false;test('target',{skip:false},()=>expect(2).toBe(2));",
+      "const opts={skip:true};opts.skip=false;test('target',opts,()=>expect(2).toBe(2));",
+      ["weakening_unverified"],
+    ],
+    [
+      target("expect.assertions(1);expect(1).toBe(1)"),
+      target("expect.assertions(1);let verify=()=>expect(1).toBe(1);verify()"),
+      [],
+    ],
   ])("checks the review case %# in live and fixed-head modes", (baseText, headText, rules) => {
     const repo = createRepo();
     try {
