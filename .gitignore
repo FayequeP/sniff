@@ -1,0 +1,10 @@
+node_modules/
+packages/*/dist/
+coverage/
+reports/
+.stryker-tmp/
+mutants/
+__pycache__/
+*.tsbuildinfo
+.DS_Store
+*.log
