@@ -8,7 +8,14 @@ import type { VerdictError, WeakeningFinding } from "../verdict.js";
 
 const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
 
-const CONFIG_FILES = new Set(["pytest.ini", ".coveragerc", "conftest.py"]);
+const CONFIG_FILES = new Set([
+  "pytest.ini",
+  ".pytest.ini",
+  "pytest.toml",
+  ".pytest.toml",
+  ".coveragerc",
+  "conftest.py",
+]);
 const CONFIG_SECTIONS: Record<string, RegExp> = {
   "pyproject.toml": /^tool\.(pytest|mutmut|coverage)\b/,
   "setup.cfg": /^(tool:pytest|mutmut|coverage:.*)$/,

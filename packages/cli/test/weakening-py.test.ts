@@ -273,8 +273,15 @@ class CartCase(unittest.TestCase):
     expect(rules(config("tox.ini", tox, tox.replace("envlist = py", "envlist = py3")))).toEqual([]);
   });
 
-  it("reports any change to pytest.ini, .coveragerc or conftest.py", () => {
-    for (const path of ["pytest.ini", ".coveragerc", "tests/conftest.py"]) {
+  it("reports any change to pytest.ini, pytest.toml, .coveragerc or conftest.py", () => {
+    for (const path of [
+      "pytest.ini",
+      ".pytest.ini",
+      "pytest.toml",
+      ".pytest.toml",
+      ".coveragerc",
+      "tests/conftest.py",
+    ]) {
       expect(rules(config(path, "a\n", "b\n"))).toEqual([
         { rule: "test_config_changed", test: null, line: 3 },
       ]);
