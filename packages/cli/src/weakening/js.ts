@@ -2241,6 +2241,12 @@ function scan(
         addRows(rows, true);
         return;
       }
+      if (
+        node.callee.type === "CallExpression" &&
+        node.callee.arguments[0]?.type === "ArrayExpression"
+      ) {
+        block.unverified = [...(block.unverified ?? []), "parameterized table"];
+      }
     }
     suite.blocks.push(block);
     if (api.suite) {
