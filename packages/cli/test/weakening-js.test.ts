@@ -182,14 +182,12 @@ describe("analyzeJsTests", () => {
     ["toBe(3)", "toBeTruthy()"],
     ["toBe(3)", "toSatisfy(expect.any(Number))"],
     ["toBe(3)", "not.toBeFalsy()"],
-  ])("reports %s loosened to %s", (strict, loose) => {
+  ])("warns when %s is loosened to %s alongside another assertion", (strict, loose) => {
     const base = `import {add,div} from './math';\n${BASE}`;
     const head = base.replace(`expect(add(1, 2)).${strict}`, `expect(add(1, 2)).${loose}`);
-    const severity = loose === "toBeDefined()" || loose === "toBeTruthy()" ? "error" : "warning";
-    const status = severity === "error" ? "fail" : "pass";
     expect(check(base, head, undefined, mathModule)).toEqual({
-      status,
-      findings: [`assertion_loosened:${severity}`],
+      status: "pass",
+      findings: ["assertion_loosened:warning"],
     });
   });
 

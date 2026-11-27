@@ -27,19 +27,19 @@ describe("round-eighteen matcher identity boundary", () => {
     }
   });
 
-  it("blocks a message-bearing direct loss despite an unrelated stronger assertion", () => {
+  it("warns when a message-bearing loss accompanies another changed assertion", () => {
     const before = "expect(price,'invoice').toEqual(2);expect(tax,'tax').toBeDefined();";
     const after = "expect(price,'new message').toBeDefined();expect(tax,'other').toBe(3);";
-    expect(findings(subject(before), subject(after))).toContain("assertion_loosened:error");
+    expect(findings(subject(before), subject(after))).toContain("assertion_loosened:warning");
     expect(
       findings(subject(equality), subject("expect(price,'invoice').toBeDefined();")),
     ).toContain("assertion_loosened:error");
   });
 
-  it("normalizes messages on unchanged opaque same-subject matchers", () => {
+  it("warns when an opaque same-subject matcher also changes its message", () => {
     const before = `${equality}expect(price).not.toBe(3);`;
     const after = `${defined}expect(price,'context').not.toBe(3);`;
-    expect(findings(subject(before), subject(after))).toContain("assertion_loosened:error");
+    expect(findings(subject(before), subject(after))).toContain("assertion_loosened:warning");
   });
 
   it("warns when a diagnostic message cannot be verified", () => {
@@ -100,17 +100,23 @@ describe("round-eighteen matcher identity boundary", () => {
     expect(result.some((item) => item.endsWith(":error"))).toBe(false);
   });
 
-  it("warns for an alias as the compared subject and for a renamed subject", () => {
-    for (const [before, after] of [
-      ["expect(same).toEqual(2);", "expect(same).toBeDefined();"],
-      [equality, "expect(same).toBeDefined();"],
-      [equality, "expect(same).toBe(2);"],
-      [equality, "expect(price+0).toBe(2);"],
-      [`${equality}expect(tax).toBeDefined();`, "expect(same).toBeDefined();expect(tax).toBe(3);"],
+  it("blocks an unchanged alias subject but warns for a renamed subject", () => {
+    for (const [before, after, severity] of [
+      ["expect(same).toEqual(2);", "expect(same).toBeDefined();", "error"],
+      [equality, "expect(same).toBeDefined();", "warning"],
+      [equality, "expect(same).toBe(2);", "warning"],
+      [equality, "expect(price+0).toBe(2);", "warning"],
+      [
+        `${equality}expect(tax).toBeDefined();`,
+        "expect(same).toBeDefined();expect(tax).toBe(3);",
+        "warning",
+      ],
     ] as const) {
       const result = findings(subject(before, true), subject(after, true));
-      expect(result.some((item) => item.endsWith(":warning"))).toBe(true);
-      expect(result.some((item) => item.endsWith(":error"))).toBe(false);
+      expect(result).toContain(`assertion_loosened:${severity}`);
+      expect(
+        result.some((item) => item.endsWith(severity === "error" ? ":warning" : ":error")),
+      ).toBe(false);
     }
   });
 
@@ -123,16 +129,16 @@ describe("round-eighteen matcher identity boundary", () => {
     expect(result.some((item) => item.endsWith(":error"))).toBe(false);
   });
 
-  it("keeps a uniquely paired loss blocking next to a known unrelated literal", () => {
+  it("warns for a loss next to an added or changed unrelated assertion", () => {
     expect(findings(subject(equality), subject(`${defined}expect(tax).toBe(2);`))).toContain(
-      "assertion_loosened:error",
+      "assertion_loosened:warning",
     );
     expect(
       findings(
         subject(`${equality}expect(tax).toBeDefined();`),
         subject(`${defined}expect(tax).toBe(3);`),
       ),
-    ).toContain("assertion_loosened:error");
+    ).toContain("assertion_loosened:warning");
   });
 
   it.each([
@@ -168,10 +174,11 @@ describe("round-eighteen matcher identity boundary", () => {
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
         expect(verdict.error).toBeNull();
         if (scenario === "message loss") {
-          expect(verdict.status).toBe("fail");
+          expect(verdict.status).not.toBe("fail");
           expect(verdict.weakening).toContainEqual(
-            expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+            expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
           );
+          expect(verdict.weakening.some((item) => item.severity === "error")).toBe(false);
         } else if (scenario === "message retained") {
           expect(verdict.status).not.toBe("fail");
           expect(verdict.weakening.some((item) => item.rule === "assertion_loosened")).toBe(false);

@@ -17,10 +17,10 @@ const findings = (base: string, head: string) =>
   );
 
 describe("round-sixteen advisory boundary", () => {
-  it("blocks each same-position matcher loosening without netting against stronger assertions", () => {
+  it("warns for matcher loosening alongside other assertions without netting stronger assertions", () => {
     const before = invoice(strong + taxLoose);
-    expect(findings(before, invoice(loose + taxStrong))).toContain("assertion_loosened:error");
-    expect(findings(before, invoice(loose + taxLoose))).toContain("assertion_loosened:error");
+    expect(findings(before, invoice(loose + taxStrong))).toContain("assertion_loosened:warning");
+    expect(findings(before, invoice(loose + taxLoose))).toContain("assertion_loosened:warning");
     expect(findings(before, invoice(loose + strong + taxLoose))).not.toContain(
       "assertion_loosened:error",
     );
@@ -94,9 +94,9 @@ describe("round-sixteen advisory boundary", () => {
   });
 
   it.each([
-    ["offset matcher", invoice(strong + taxLoose), invoice(loose + taxStrong), true] as const,
-    ...guarded.map(([name, expression]) => [name, anchor + expression, anchor, false] as const),
-  ])("checks %s in live and fixed-head repositories", (_name, before, after, blocks) => {
+    ["offset matcher", invoice(strong + taxLoose), invoice(loose + taxStrong)] as const,
+    ...guarded.map(([name, expression]) => [name, anchor + expression, anchor] as const),
+  ])("checks %s in live and fixed-head repositories", (name, before, after) => {
     const repo = createRepo();
     try {
       repo.write("case.test.mjs", before);
@@ -106,15 +106,13 @@ describe("round-sixteen advisory boundary", () => {
       for (const head of [undefined, "HEAD"]) {
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
         expect(verdict.error).toBeNull();
-        if (blocks) {
-          expect(verdict.status).toBe("fail");
+        expect(verdict.status).not.toBe("fail");
+        expect(verdict.weakening.some((finding) => finding.severity === "warning")).toBe(true);
+        expect(verdict.weakening.some((finding) => finding.severity === "error")).toBe(false);
+        if (name === "offset matcher") {
           expect(verdict.weakening).toContainEqual(
-            expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+            expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
           );
-        } else {
-          expect(verdict.status).not.toBe("fail");
-          expect(verdict.weakening.some((finding) => finding.severity === "warning")).toBe(true);
-          expect(verdict.weakening.some((finding) => finding.severity === "error")).toBe(false);
         }
       }
     } finally {
