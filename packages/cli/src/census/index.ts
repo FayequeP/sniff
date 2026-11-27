@@ -680,7 +680,7 @@ function discoverJsFiles(
     if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
-    const absolute = new Map(files.map((file) => [join(at.root, file), file]));
+    const absolute = new Map(files.map((file) => [join(physicalRoot, file), file]));
     let selected: unknown;
     if (runner === "vitest") {
       const directory = mkdtempSync(join(tmpdir(), "sniff-discovery-"));
