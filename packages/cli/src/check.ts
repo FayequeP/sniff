@@ -6,6 +6,7 @@ import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
+import { jsWeakening } from "./weakening/js.js";
 import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
 
@@ -119,8 +120,11 @@ export function runCheck(options: CheckOptions): Verdict {
       excluded: total("excluded"),
     },
     mutants: results.flatMap((result) => result.mutants),
+    weakening: [
+      ...(weakening?.findings ?? []),
+      ...jsWeakening(diff, classify, options.head === undefined),
+    ],
     skipped: results.flatMap((result) => result.skipped),
-    weakening: weakening?.findings,
     error: weakening?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
   });

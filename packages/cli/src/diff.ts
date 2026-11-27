@@ -21,6 +21,7 @@ export interface Diff {
   base: string;
   head: string;
   files: ChangedFile[];
+  changedPaths: string[];
 }
 
 export interface DiffOptions {
@@ -71,9 +72,11 @@ export function computeDiff({ cwd, base, head }: DiffOptions): Diff {
   const binary = parseNumstatBinaries(
     git(root, ["diff", ...DIFF_FLAGS, "--numstat", "-z", ...range, "--"]),
   );
-  const files = parseNameStatus(
-    git(root, ["diff", ...DIFF_FLAGS, "--name-status", "-z", ...range, "--"]),
-  )
+  const nameStatus = git(root, ["diff", ...DIFF_FLAGS, "--name-status", "-z", ...range, "--"]);
+  const changedPaths = parseNameStatus(nameStatus).flatMap((file) =>
+    file.oldPath === undefined ? [file.path] : [file.oldPath, file.path],
+  );
+  const files = parseNameStatus(nameStatus)
     .filter((file) => !binary.has(file.path))
     .map((file) => ({ ...file, ranges: ranges.get(file.path) ?? [] }));
 
@@ -81,13 +84,15 @@ export function computeDiff({ cwd, base, head }: DiffOptions): Diff {
     for (const path of git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split(
       "\0",
     )) {
-      const file = path && untrackedFile(root, path);
+      if (!path) continue;
+      changedPaths.push(path);
+      const file = untrackedFile(root, path);
       if (file) files.push(file);
     }
   }
 
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { root, base: mergeBase, head: headSha, files };
+  return { root, base: mergeBase, head: headSha, files, changedPaths };
 }
 
 export function parseNameStatus(output: string): Omit<ChangedFile, "ranges">[] {
