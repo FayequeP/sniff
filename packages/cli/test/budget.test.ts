@@ -242,6 +242,29 @@ describe.skipIf(!posix)("run budgets", () => {
     expectDead(processes());
   }, 15_000);
 
+  it("rejects an unrelated shared process group", () => {
+    const early = spawnWithBudget(
+      process.execPath,
+      ["-e", ""],
+      { encoding: "utf8" },
+      new RunBudget(0.05),
+      process.pid + 1,
+    );
+    expect(early.error).toMatchObject({
+      code: "ESUPERVISOR",
+      message: "The analyzer process group is unavailable.",
+    });
+    expect(() =>
+      spawnWithBudget(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        { encoding: "utf8" },
+        new RunBudget(0.005),
+        process.pid + 1,
+      ),
+    ).toThrow("The analyzer process group is unavailable");
+  }, 15_000);
+
   it("enforces the deadline during git preflight", () => {
     repo.write("base.ts", "const x = 1;\n");
     const base = repo.commit("base");
@@ -458,4 +481,163 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
     expectDead(processes());
     assertCleanup(before);
   }, 25_000);
+
+  it.each([
+    ["local", "running"],
+    ["local", "exited"],
+    ["global", "running"],
+  ])(
+    "enforces the %s resolver deadline when the resolver is %s through the compiled CLI",
+    (deadline, resolver) => {
+      repo.write(".gitignore", "node_modules/\n");
+      repo.write("package.json", "{}\n");
+      repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
+      repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
+      const test = (matcher: string) =>
+        `const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
+      repo.write("case.test.mjs", test("toEqual(2)"));
+      const base = repo.commit("base");
+      repo.write("case.test.mjs", test("toBeTruthy()"));
+      const head = repo.commit("head");
+      const preload = join(scratch, "resolver-preload.cjs");
+      writeFileSync(
+        preload,
+        `if (process.execArgv.includes('--experimental-import-meta-resolve')) {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
+  require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, child.pid]));
+  ${resolver === "exited" ? "process.exit(0);" : "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);"}
+}\n`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          bin,
+          "check",
+          "--base",
+          base,
+          "--head",
+          head,
+          "--no-mutation",
+          "--max-minutes",
+          deadline === "local" ? "0.16" : "0.04",
+        ],
+        {
+          cwd: repo.dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
+          },
+          timeout: 20_000,
+        },
+      );
+      const verdict = JSON.parse(result.stdout);
+      if (deadline === "local") {
+        expect(result.status, result.stderr).toBe(0);
+        expect(verdict).toMatchObject({ status: "pass", error: null });
+        expect(verdict.weakening).toEqual(
+          expect.arrayContaining([expect.objectContaining({ severity: "warning" })]),
+        );
+      } else {
+        expect(result.status, result.stderr).toBe(2);
+        expect(verdict).toMatchObject({
+          status: "budget_exceeded",
+          error: { code: "budget_exceeded" },
+        });
+      }
+      expectDead(processes());
+    },
+    25_000,
+  );
+
+  it("reports a shared-group supervisor failure as an engine error, not a deadline", () => {
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write("package.json", "{}\n");
+    repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
+    repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
+    const test = (matcher: string) =>
+      `const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
+    repo.write("case.test.mjs", test("toEqual(2)"));
+    const base = repo.commit("base");
+    repo.write("case.test.mjs", test("toBeTruthy()"));
+    const head = repo.commit("head");
+    const preload = join(scratch, "invalid-group-preload.cjs");
+    writeFileSync(
+      preload,
+      `if (process.execArgv.some((arg) => arg.includes("const { jsWeakening } = await import"))) {
+  Object.defineProperty(process, 'pid', { value: process.pid + 1 });
+}\n`,
+    );
+    const result = spawnSync(
+      process.execPath,
+      [bin, "check", "--base", base, "--head", head, "--no-mutation", "--max-minutes", "0.16"],
+      {
+        cwd: repo.dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
+        },
+        timeout: 15_000,
+      },
+    );
+    expect(result.status, result.stderr).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "error",
+      error: { code: "engine_failed" },
+    });
+  }, 20_000);
+
+  it.each(["json", "text"])(
+    "returns an error verdict with completed results when the JS worker fails (%s)",
+    (format) => {
+      const source = "export const a = 2;\n";
+      repo.write(".gitignore", "node_modules/\n");
+      repo.write("src/a.ts", "export const a = 1;\n");
+      repo.write("case.test.mjs", "test('case',()=>expect(1).toBe(1));\n");
+      repo.write(
+        "canned.json",
+        cannedReport("src/a.ts", source, [
+          {
+            mutatorName: "NumberLiteral",
+            replacement: "0",
+            status: "Survived",
+            location: { start: { line: 1, column: 18 }, end: { line: 1, column: 19 } },
+          },
+        ]),
+      );
+      const base = repo.commit("base");
+      repo.write("src/a.ts", source);
+      repo.remove("case.test.mjs");
+      symlinkSync("missing-test-source.mjs", join(repo.dir, "case.test.mjs"));
+      installFakeStryker(repo.dir);
+      const result = spawnSync(
+        process.execPath,
+        [bin, "check", "--base", base, "--format", format],
+        {
+          cwd: repo.dir,
+          encoding: "utf8",
+        },
+      );
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stderr).toBe("");
+      if (format === "json") {
+        const verdict = JSON.parse(result.stdout);
+        expect(verdict).toMatchObject({
+          status: "error",
+          error: { code: "engine_failed" },
+          score: { survived: 1 },
+          tool: { engines: { stryker: "10.1.1" } },
+        });
+        expect(verdict.mutants).toHaveLength(1);
+        expect(Verdict.safeParse(verdict).success).toBe(true);
+      } else {
+        expect(result.stdout).toContain("Sniff: error");
+        expect(result.stdout).toContain("Survived: 1");
+        expect(result.stdout).toContain("Inspect the local engine logs, then rerun Sniff.");
+        expect(result.stdout).not.toContain("missing-test-source.mjs");
+      }
+    },
+    25_000,
+  );
 });

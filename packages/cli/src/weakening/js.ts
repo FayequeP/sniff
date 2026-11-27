@@ -318,8 +318,10 @@ export function jsWeakening(
   classify: (path: string) => Classification | undefined,
   workingTree: boolean,
   budget?: RunBudget,
+  supervisedGroup?: number,
 ): WeakeningFinding[] {
   budget?.check();
+  const gitBudget = supervisedGroup ? undefined : budget;
   const isJsTest = (path: string | undefined): path is string => {
     const kind = path === undefined ? undefined : classify(path);
     return kind?.role === "test" && kind.language !== "py";
@@ -329,13 +331,13 @@ export function jsWeakening(
     const basePath = file.status === "A" ? undefined : (file.oldPath ?? file.path);
     const headPath = file.status === "D" ? undefined : file.path;
     const base = isJsTest(basePath)
-      ? git(diff.root, ["show", `${diff.base}:${basePath}`], budget)
+      ? git(diff.root, ["show", `${diff.base}:${basePath}`], gitBudget)
       : null;
     let head: string | null = null;
     if (isJsTest(headPath)) {
       head = workingTree
         ? readFileSync(join(diff.root, headPath), "utf8")
-        : git(diff.root, ["show", `${diff.head}:${headPath}`], budget);
+        : git(diff.root, ["show", `${diff.head}:${headPath}`], gitBudget);
     }
     const path = head !== null ? headPath : basePath;
     if (path !== undefined && (base !== null || head !== null)) {
@@ -350,11 +352,11 @@ export function jsWeakening(
       if (!links) {
         const entries =
           side === "head" && workingTree
-            ? git(diff.root, ["ls-files", "--stage", "-z"], budget)
+            ? git(diff.root, ["ls-files", "--stage", "-z"], gitBudget)
             : git(
                 diff.root,
                 ["ls-tree", "-r", "-z", side === "base" ? diff.base : diff.head],
-                budget,
+                gitBudget,
               );
         links = new Set(
           entries
@@ -395,7 +397,7 @@ export function jsWeakening(
           source = git(
             diff.root,
             ["show", `${side === "base" ? diff.base : diff.head}:${candidate}`],
-            budget,
+            gitBudget,
           );
         }
       } catch (error) {
@@ -516,11 +518,15 @@ export function jsWeakening(
     if (cached) return cached;
     const paths =
       side === "head" && workingTree
-        ? git(diff.root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], budget)
+        ? git(
+            diff.root,
+            ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            gitBudget,
+          )
         : git(
             diff.root,
             ["ls-tree", "-r", "--name-only", "-z", side === "base" ? diff.base : diff.head],
-            budget,
+            gitBudget,
           );
     const result = new Set(paths.split("\0").filter(Boolean));
     snapshotCache.set(side, result);
@@ -757,6 +763,7 @@ export function jsWeakening(
                 args,
                 { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
                 limit,
+                supervisedGroup,
               );
               if (run.error || run.status !== 0) throw run.error ?? new Error("Resolver failed");
               output = run.stdout;
@@ -806,7 +813,14 @@ export function jsWeakening(
         }
         return realpathSync(target);
       } catch (error) {
-        if (error instanceof BudgetExceeded) throw error;
+        if (
+          error instanceof BudgetExceeded ||
+          (supervisedGroup &&
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ESUPERVISOR")
+        )
+          throw error;
         resolvedCache.set(key, null);
         return null;
       }
