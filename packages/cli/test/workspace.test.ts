@@ -191,6 +191,37 @@ describe("a fixed-ref verdict", () => {
     });
   });
 
+  it("combines Python weakening and Stryker results from the same fixed snapshot", () => {
+    const file = "tests/test_cart.py";
+    const strong = "def test_cart():\n    assert 1 == 1\n    assert 2 == 2\n";
+    repo.write(file, strong);
+    base = repo.commit("python base");
+    repo.write(file, "def test_cart():\n    assert 1 == 1\n");
+    repo.write("src/f.ts", SOURCE.replace("> 1", "> 2"));
+    const head = repo.commit("weakened head");
+    repo.write(file, strong);
+    repo.write("src/f.test.ts", "strong\n");
+
+    const fixed = runCheck({ cwd: repo.dir, base, head });
+    expect(fixed).toMatchObject({
+      status: "fail",
+      error: null,
+      score: { killed: 0, survived: 1 },
+      tool: { engines: { stryker: "10.1.1" } },
+    });
+    expect(fixed.weakening).toEqual([
+      expect.objectContaining({ rule: "assertions_removed", test: `${file}::test_cart` }),
+    ]);
+    const live = runCheck({ cwd: repo.dir, base });
+    expect(live).toMatchObject({
+      status: "pass",
+      error: null,
+      score: { killed: 1, survived: 0 },
+      weakening: [],
+    });
+    expect(worktrees()).toBe(1);
+  });
+
   it("cannot be flipped by an uncommitted change in a workspace package", () => {
     repo.write("packages/flags/flag", "weak\n");
     repo.write("src/f.test.ts", "tests\n");
@@ -226,6 +257,45 @@ describe("a fixed-ref verdict", () => {
       else process.env.TMPDIR = previous;
     }
   });
+
+  it.skipIf(!hasMutmut)(
+    "keeps Python weakening alongside both mutation engines on a fixed head",
+    { timeout: 120_000 },
+    () => {
+      repo.write(
+        "pyproject.toml",
+        '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\npythonpath = ["."]\n',
+      );
+      repo.write("app/__init__.py", "");
+      repo.write("app/pricing.py", "def price(value):\n    return value\n");
+      const strong =
+        "from app.pricing import price\n\n\ndef test_price():\n    assert price(0) == 0\n    assert price(2) == 2\n";
+      repo.write("tests/test_pricing.py", strong);
+      base = repo.commit("python base");
+      repo.write("app/pricing.py", "def price(value):\n    return value + 0\n");
+      repo.write("tests/test_pricing.py", strong.replace("    assert price(2) == 2\n", ""));
+      repo.write("src/f.ts", SOURCE.replace("> 1", "> 2"));
+      const head = repo.commit("weakened head");
+      repo.write("tests/test_pricing.py", strong);
+      repo.write("src/f.test.ts", "strong\n");
+
+      const fixed = runCheck({ cwd: repo.dir, base, head });
+      expect(fixed).toMatchObject({
+        status: "fail",
+        error: null,
+        tool: { engines: { stryker: "10.1.1", mutmut: "3.8.1" } },
+      });
+      expect(fixed.weakening).toEqual([
+        expect.objectContaining({
+          rule: "assertions_removed",
+          test: "tests/test_pricing.py::test_price",
+        }),
+      ]);
+      expect(fixed.mutants.some((mutant) => mutant.file === "src/f.ts")).toBe(true);
+      expect(fixed.mutants.some((mutant) => mutant.file === "app/pricing.py")).toBe(true);
+      expect(worktrees()).toBe(1);
+    },
+  );
 
   it.skipIf(!hasMutmut)(
     "cannot be flipped by uncommitted Python tests",
