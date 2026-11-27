@@ -62,6 +62,23 @@ function unrelated() {
   return marker;
 }
 
+function withSymlinkedTemp(run: () => void) {
+  const directory = mkdtempSync(join(tmpdir(), "sniff-temp-alias-"));
+  const target = join(directory, "target");
+  const alias = join(directory, "alias");
+  mkdirSync(target);
+  symlinkSync(target, alias, "dir");
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = alias;
+  try {
+    run();
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 beforeEach(() => {
   repo = createRepo();
 });
@@ -101,6 +118,41 @@ describe("configured Vitest discovery", { timeout: 90_000 }, () => {
     expect(result.weakening).toContainEqual(
       expect.objectContaining({ rule: "test_skipped", file: "cases.integration.js" }),
     );
+  });
+
+  it("discovers Vitest tests with a symlinked TMPDIR", () => {
+    setup();
+    repo.write("cases.integration.js", normal);
+    const marker = unrelated();
+    const base = repo.commit("base");
+    repo.write("cases.integration.js", skipped);
+    withSymlinkedTemp(() => {
+      const result = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(result).toMatchObject({ status: "fail", error: null });
+      expect(result.weakening).toContainEqual(
+        expect.objectContaining({ rule: "test_skipped", file: "cases.integration.js" }),
+      );
+      expect(result.census?.base.tests).toMatchObject([{ status: "passed" }]);
+      expect(result.census?.head.tests).toMatchObject([{ status: "skipped" }]);
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("rejects a symlinked test file with a symlinked TMPDIR", () => {
+    setup();
+    repo.write("first.js", normal);
+    repo.write("second.js", skipped);
+    symlinkSync("first.js", join(repo.dir, "cases.integration.js"));
+    const base = repo.commit("base");
+    rmSync(join(repo.dir, "cases.integration.js"));
+    symlinkSync("second.js", join(repo.dir, "cases.integration.js"));
+    withSymlinkedTemp(() => {
+      const result = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(result).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+      expect(result.weakening).toContainEqual(
+        expect.objectContaining({ rule: "census_unverified", file: "cases.integration.js" }),
+      );
+    });
   });
 
   it("isolates discovery caches from mirrored live node_modules", () => {
@@ -507,6 +559,29 @@ describe.skipIf(!jestPackage)("configured Jest discovery", { timeout: 90_000 }, 
     expect(result.weakening).toContainEqual(
       expect.objectContaining({ rule: "test_skipped", file: "cases.integration.js", test: "case" }),
     );
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("discovers Jest tests with a symlinked TMPDIR", () => {
+    setupJest("{ testMatch: ['**/*.integration.js'] }");
+    const test = "test('case', () => expect(1).toBe(1));\n";
+    repo.write("cases.integration.js", test);
+    const marker = join(repo.dir, "unrelated-ran");
+    repo.write(
+      "unrelated.integration.js",
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\n`,
+    );
+    const base = repo.commit("base");
+    repo.write("cases.integration.js", test.replace("test('case'", "test.skip('case'"));
+    withSymlinkedTemp(() => {
+      const result = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(result).toMatchObject({ status: "fail", error: null });
+      expect(result.weakening).toContainEqual(
+        expect.objectContaining({ rule: "test_skipped", file: "cases.integration.js" }),
+      );
+      expect(result.census?.base.tests).toMatchObject([{ status: "passed" }]);
+      expect(result.census?.head.tests).toMatchObject([{ status: "skipped" }]);
+    });
     expect(existsSync(marker)).toBe(false);
   });
 
