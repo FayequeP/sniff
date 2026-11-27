@@ -1,0 +1,21 @@
+{
+  "status": "fail",
+  "survivors": [
+    {
+      "file": "src/a,b.ts",
+      "line": 1,
+      "mutator": "ArrayDeclaration"
+    },
+    {
+      "file": "src/routes/[id]/price.ts",
+      "line": 2,
+      "mutator": "ConditionalExpression"
+    },
+    {
+      "file": "src/routes/[id]/price.ts",
+      "line": 2,
+      "mutator": "EqualityOperator"
+    }
+  ],
+  "rules": []
+}
