@@ -242,7 +242,7 @@ const CONTEXT_ASSERTIONS = new Set([
 ]);
 const CONFIG_FILE =
   /^\.?(?:jest\.config|vitest\.config|vitest\.workspace|stryker\.config|stryker\.conf)\.(?:[cm]?[jt]s|json)$/;
-const MODULE_FILE = /\.[cm]?[jt]sx?$/;
+const MODULE_FILE = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
 const TS_CONFIG = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/;
 const LOADER_CONFIG =
   /^(?:(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\.|vitest\.workspace\.)/;
@@ -608,11 +608,8 @@ export function jsWeakening(
     metadataCache.set(side, result);
     return result;
   };
-  const inertChanges = diff.files.every((file) =>
-    [file.path, file.oldPath].every(
-      (path) =>
-        path === undefined || (MODULE_FILE.test(path) && !path.split("/").includes("__mocks__")),
-    ),
+  const inertChanges = diff.changedPaths.every(
+    (path) => MODULE_FILE.test(path) && !path.split("/").includes("__mocks__"),
   );
   const configCache = new Map<string, string | null>();
   const readProofConfig: ProofConfigLookup = (path, side) => {
