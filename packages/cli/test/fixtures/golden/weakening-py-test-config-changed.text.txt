@@ -1,0 +1,12 @@
+Sniff: skipped
+Kill rate: n/a (threshold 80.0%)
+Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- None reported.
+
+Verify
+- pyproject.toml:6 — test_config_changed (info): [tool.pytest.ini_options] in pyproject.toml changed

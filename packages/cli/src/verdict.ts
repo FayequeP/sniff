@@ -5,7 +5,7 @@ const count = z.int().nonnegative();
 const lineNumber = z.int().positive();
 const rate = z.number().min(0).max(1);
 
-export const STATUSES = ["pass", "fail", "skipped", "error"] as const;
+export const STATUSES = ["pass", "fail", "skipped", "error", "budget_exceeded"] as const;
 export const ERROR_CODES = ["engine_missing", "engine_failed", "budget_exceeded", "git"] as const;
 export const RULES = [
   "test_file_deleted",
@@ -114,7 +114,7 @@ export function decideStatus({
   threshold,
   failOnWeakening,
 }: StatusInput): Status {
-  if (error) return "error";
+  if (error) return error.code === "budget_exceeded" ? "budget_exceeded" : "error";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
   if (score.killRate === null) {
     return weakening.some((finding) => finding.severity !== "info") ? "pass" : "skipped";

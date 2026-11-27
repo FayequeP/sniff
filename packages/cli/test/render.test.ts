@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+import { MAX_PROMPT_BYTES, renderFixPrompt } from "../src/prompt.js";
+import { MAX_MARKDOWN_BYTES, renderMarkdown, renderText } from "../src/render.js";
+import { buildVerdict, type Mutant, type Verdict, type WeakeningFinding } from "../src/verdict.js";
+
+const mutant: Mutant = {
+  file: "src/pricing.ts",
+  line: 42,
+  endLine: 42,
+  mutator: "EqualityOperator",
+  original: "<",
+  replacement: "<=",
+  status: "survived",
+  tests: ["pricing.test.ts > boundary"],
+};
+
+const error: WeakeningFinding = {
+  rule: "assertions_removed",
+  severity: "error",
+  file: "tests/pricing.test.ts",
+  line: 7,
+  test: "price boundary",
+  detail: "assertions fell from 3 to 1",
+};
+
+const warning = {
+  ...error,
+  rule: "census_unverified",
+  severity: "warning",
+  detail: "base suite could not be verified",
+} as unknown as WeakeningFinding;
+
+function example(): Verdict {
+  return {
+    ...buildVerdict({
+      base: "a",
+      head: "b",
+      durationMs: 25,
+      counts: { killed: 3, survived: 1, noCoverage: 1, excluded: 0 },
+      mutants: [mutant, { ...mutant, file: "src/cart.py", status: "no_coverage", tests: [] }],
+      weakening: [warning, error],
+      skipped: [{ file: "src/config.py", lines: [1], reason: "outside_function" }],
+    }),
+    census: { base: { tests: 7 }, head: { tests: 6 }, note: "verify registration" },
+  } as Verdict;
+}
+
+describe("verdict presentation", () => {
+  it("matches golden output for a mixed verdict", async () => {
+    const verdict = example();
+    await expect(renderFixPrompt(verdict)).toMatchFileSnapshot("./golden/mixed.prompt.txt");
+    await expect(renderText(verdict)).toMatchFileSnapshot("./golden/mixed.text.txt");
+    await expect(renderMarkdown(verdict)).toMatchFileSnapshot("./golden/mixed.markdown.txt");
+  });
+
+  it("orders findings deterministically and keeps warnings separate from errors", () => {
+    const verdict = example();
+    verdict.skipped.push({ file: "src/another.py", lines: [3], reason: "no_mutants" });
+    const reversed = {
+      ...verdict,
+      mutants: [...verdict.mutants].reverse(),
+      weakening: [...verdict.weakening].reverse(),
+      skipped: [...verdict.skipped].reverse(),
+    };
+    const prompt = renderFixPrompt(verdict);
+    expect(renderFixPrompt(reversed)).toBe(prompt);
+    expect(renderText(reversed)).toBe(renderText(verdict));
+    expect(renderMarkdown(reversed)).toBe(renderMarkdown(verdict));
+    expect(prompt).toContain("src/pricing.ts:42 (EqualityOperator; survived)");
+    expect(prompt).toContain('Original: "<"');
+    expect(prompt).toContain('Mutated: "<="');
+    expect(prompt).toContain("restore the test or justify");
+    expect(prompt.indexOf("assertions_removed")).toBeLessThan(prompt.indexOf("Verify warnings"));
+    expect(prompt.indexOf("census_unverified")).toBeGreaterThan(prompt.indexOf("Verify warnings"));
+    expect(prompt).toContain("census: {base: {tests: 7}, head: {tests: 6}");
+    expect(renderText(verdict)).toContain("No coverage: 1");
+    expect(renderMarkdown(verdict)).toContain("| Kill rate | 60.0% |");
+    expect(renderMarkdown(verdict)).toContain("<summary>Fix prompt</summary>");
+    expect(renderMarkdown(verdict)).toContain("### src/pricing.ts");
+  });
+
+  it("lists new warning rules by severity, not by a hard-coded rule list", () => {
+    const verdict = example();
+    verdict.weakening = ["weakening_unverified", "test_parse_failed", "census_unverified"].map(
+      (rule) => ({ ...warning, rule }) as WeakeningFinding,
+    );
+    for (const output of [renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)]) {
+      for (const finding of verdict.weakening)
+        expect(output).toContain(
+          finding.rule.replaceAll("_", output.startsWith("#") ? "\\_" : "_"),
+        );
+    }
+  });
+
+  it("renders additive fields at verdict, score, and finding levels", () => {
+    const verdict = example() as Verdict & { census: unknown };
+    verdict.census = {
+      base: { state: "unverified", reason: "suite could not run", tests: [] },
+      head: { state: "ok", reason: null, tests: [] },
+    };
+    verdict.score = { ...verdict.score, censusCount: 7 } as Verdict["score"];
+    verdict.weakening[0] = { ...warning, observed: { base: 3, head: 1 } } as WeakeningFinding;
+    for (const output of [renderFixPrompt(verdict), renderText(verdict)]) {
+      expect(output).toContain('state: "unverified"');
+      expect(output).toContain("score.censusCount: 7");
+      expect(output).toContain("observed: {base: 3, head: 1}");
+    }
+  });
+
+  it("does not inject environment values and masks credential-shaped verdict data", () => {
+    const previous = process.env.SNIFF_TEST_SECRET;
+    process.env.SNIFF_TEST_SECRET = "private-fixture-value-4821";
+    try {
+      const verdict = example() as Verdict & { census: unknown };
+      verdict.mutants[0] = {
+        ...mutant,
+        original: 'const password = "hunter2-example"',
+        replacement: "0",
+      };
+      verdict.weakening[0] = { ...warning, detail: "Bearer abcdefghijklmnopqrstuvwxyz" };
+      verdict.census = { apiKey: "short-secret", detail: "ordinary detail" };
+      for (const output of [
+        renderFixPrompt(verdict),
+        renderText(verdict),
+        renderMarkdown(verdict),
+      ]) {
+        expect(output).not.toContain("private-fixture-value-4821");
+        expect(output).not.toContain("hunter2-example");
+        expect(output).not.toContain("abcdefghijklmnopqrstuvwxyz");
+        expect(output).not.toContain("short-secret");
+        expect(output).toContain("redacted");
+      }
+    } finally {
+      if (previous === undefined) delete process.env.SNIFF_TEST_SECRET;
+      else process.env.SNIFF_TEST_SECRET = previous;
+    }
+  });
+
+  it("depends on the verdict rather than the process environment", () => {
+    const previous = process.env.SNIFF_TEST_SECRET;
+    try {
+      const verdict = example();
+      const before = [renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)];
+      process.env.SNIFF_TEST_SECRET = "src/pricing.ts";
+      expect([renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)]).toEqual(
+        before,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.SNIFF_TEST_SECRET;
+      else process.env.SNIFF_TEST_SECRET = previous;
+    }
+  });
+
+  it("caps counts and UTF-8 output without splitting Unicode, retaining all prompt sections", () => {
+    const verdict = example();
+    verdict.mutants = Array.from({ length: 200 }, (_, line) => ({
+      ...mutant,
+      line: line + 1,
+      original: "🐕".repeat(500),
+      replacement: "🐕".repeat(500),
+    }));
+    const prompt = renderFixPrompt(verdict);
+    const markdown = renderMarkdown(verdict);
+    expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(MAX_PROMPT_BYTES);
+    expect(prompt).toContain("180 more mutants omitted");
+    expect(prompt).toContain("Weakening errors");
+    expect(prompt).toContain("Verify warnings");
+    expect(prompt).toContain("truncated");
+    expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(MAX_MARKDOWN_BYTES);
+    expect(markdown).toContain("Summary truncated");
+    expect(markdown).not.toContain("\uFFFD");
+  });
+
+  it("escapes dynamic Markdown and terminal control characters", () => {
+    const verdict = example();
+    verdict.weakening = [{ ...error, detail: "<script>bad</script>\u001b[2J" }];
+    const markdown = renderMarkdown(verdict);
+    expect(markdown).not.toContain("<script>");
+    expect(markdown).toContain("&lt;script&gt;");
+    expect(markdown).not.toContain("\u001b");
+    expect(renderText(verdict)).not.toContain("\u001b");
+  });
+});

@@ -1,0 +1,15 @@
+Sniff: pass
+Kill rate: 100.0% (threshold 80.0%)
+Killed: 8 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- None reported.
+
+Verify
+- None reported.
+
+Not checked
+- app/pricing.py — outside_function

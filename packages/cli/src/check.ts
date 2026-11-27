@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget } from "./budget.js";
 import { createClassifier } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
@@ -17,6 +18,7 @@ export interface CheckOptions {
   failOnWeakening?: boolean;
   mutation?: boolean;
   testGlobs?: string[];
+  maxMinutes?: number;
 }
 
 export const DEFAULT_BASE = "origin/HEAD";
@@ -32,6 +34,21 @@ export function runCheck(options: CheckOptions): Verdict {
     failOnWeakening: options.failOnWeakening,
   };
   const elapsed = () => performance.now() - started;
+  const requestedBudget = new RunBudget(options.maxMinutes ?? DEFAULT_MAX_MINUTES);
+  const budget = process.platform === "win32" ? undefined : requestedBudget;
+
+  if (!budget && options.maxMinutes !== undefined) {
+    return buildVerdict({
+      ...common,
+      base: null,
+      head: null,
+      error: {
+        code: "engine_failed",
+        message: "--max-minutes requires POSIX process groups and is not supported on Windows.",
+      },
+      durationMs: elapsed(),
+    });
+  }
 
   let diff: ReturnType<typeof computeDiff>;
   try {
@@ -39,63 +56,80 @@ export function runCheck(options: CheckOptions): Verdict {
       cwd: options.cwd,
       base: options.base ?? DEFAULT_BASE,
       head: options.head,
+      budget,
     });
   } catch (error) {
     return buildVerdict({
       ...common,
       base: null,
       head: null,
-      error: { code: "git", message: (error as Error).message },
+      error: {
+        code: error instanceof BudgetExceeded ? "budget_exceeded" : "git",
+        message: (error as Error).message,
+      },
       durationMs: elapsed(),
     });
   }
 
-  const classify = createClassifier(
-    options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined),
-  );
-  const sources = diff.files.filter(
-    (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
-  );
-  const mutate = options.mutation !== false;
-  const python = sources.filter((file) => classify(file.path)?.language === "py");
-  const scripts = sources.filter((file) => !python.includes(file));
-  const needsPythonWeakening = diff.files.some(
-    (file) =>
-      file.path.endsWith(".py") ||
-      isPythonConfig(file.path) ||
-      (file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))),
-  );
   let stryker: ReturnType<typeof runStryker> | undefined;
   let mutmut: ReturnType<typeof runMutmut> | undefined;
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
+  let budgetError: Verdict["error"] | undefined;
   try {
+    budget?.check();
+    const classify = createClassifier(
+      options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined, budget),
+    );
+    const sources = diff.files.filter(
+      (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
+    );
+    const mutate = options.mutation !== false;
+    const python = sources.filter((file) => classify(file.path)?.language === "py");
+    const scripts = sources.filter((file) => !python.includes(file));
+    const needsPythonWeakening = diff.files.some(
+      (file) =>
+        file.path.endsWith(".py") ||
+        isPythonConfig(file.path) ||
+        (file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))),
+    );
     if ((mutate && sources.length > 0) || needsPythonWeakening) {
-      withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) => {
-        if (needsPythonWeakening) {
-          weakening = pythonWeakening({
-            root: at.root,
-            base: diff.base,
-            head: options.head ? diff.head : undefined,
-            files: diff.files,
-          });
-        }
-        if (mutate) {
-          if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts });
-          if (python.length > 0) {
-            mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python });
+      withWorkspace(
+        diff.root,
+        options.cwd,
+        options.head ? diff.head : undefined,
+        (at) => {
+          if (needsPythonWeakening) {
+            weakening = pythonWeakening({
+              root: at.root,
+              base: diff.base,
+              head: options.head ? diff.head : undefined,
+              files: diff.files,
+              budget,
+            });
           }
-        }
-      });
+          if (mutate) {
+            if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts, budget });
+            if (python.length > 0) {
+              mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python, budget });
+            }
+          }
+        },
+        budget,
+      );
     }
+    budget?.check();
   } catch (error) {
-    if (!(error instanceof GitError)) throw error;
-    return buildVerdict({
-      ...common,
-      base: diff.base,
-      head: diff.head,
-      error: { code: "git", message: (error as Error).message },
-      durationMs: elapsed(),
-    });
+    if (error instanceof BudgetExceeded)
+      budgetError = { code: "budget_exceeded", message: error.message };
+    else if (error instanceof GitError) {
+      return buildVerdict({
+        ...common,
+        base: diff.base,
+        head: diff.head,
+        error: { code: "git", message: error.message },
+        durationMs: elapsed(),
+      });
+    } else throw error;
   }
   const results = [stryker, mutmut].filter((result) => result !== undefined);
   const engines = Object.fromEntries(
@@ -121,19 +155,24 @@ export function runCheck(options: CheckOptions): Verdict {
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
     weakening: weakening?.findings,
-    error: weakening?.error ?? results.find((result) => result.error)?.error ?? null,
+    error: budgetError ?? weakening?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
   });
 }
 
-function readTestGlobs(root: string, head: string | undefined): string[] | undefined {
+function readTestGlobs(
+  root: string,
+  head: string | undefined,
+  budget?: RunBudget,
+): string[] | undefined {
   let raw: unknown;
   try {
     const text = head
-      ? git(root, ["show", `${head}:package.json`])
+      ? git(root, ["show", `${head}:package.json`], budget)
       : readFileSync(join(root, "package.json"), "utf8");
     raw = JSON.parse(text);
-  } catch {
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
     return undefined;
   }
   const parsed = PackageConfig.safeParse(raw);
