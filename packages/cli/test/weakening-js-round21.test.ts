@@ -113,12 +113,46 @@ describe("round-twenty-one import and matcher proof", () => {
     expect(result.some((item) => item.severity === "error")).toBe(false);
   });
 
+  it("distinguishes external require targets from a package's local import target", () => {
+    const repo = createRepo();
+    try {
+      repo.write(".gitignore", "node_modules/\n");
+      repo.write("package.json", JSON.stringify({ name: "root" }));
+      repo.write("reading.mjs", "export const reading=2;");
+      repo.write(
+        "node_modules/external-package/package.json",
+        JSON.stringify({ exports: { import: "./import.mjs", require: "./require.cjs" } }),
+      );
+      repo.write("node_modules/external-package/require.cjs", "exports.reading=2;");
+      symlinkSync(
+        "../../reading.mjs",
+        join(repo.dir, "node_modules", "external-package", "import.mjs"),
+      );
+      const prefix = "const {reading}=require('external-package');";
+      repo.write("invoice.test.cjs", `${prefix}${test("expect(reading).toEqual(2)")}`);
+      const base = repo.commit("base");
+      repo.write("reading.mjs", "export const reading=true;");
+      repo.write("invoice.test.cjs", `${prefix}${test("expect(reading).toBeTruthy()")}`);
+      repo.commit("head");
+      for (const head of [undefined, "HEAD"]) {
+        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        expect(verdict.error).toBeNull();
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+        );
+      }
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   it.each([
     "self",
     "self subpath",
     "self re-export",
     "workspace",
     "linked alias",
+    "conditional symlink",
     "package imports",
     "tsconfig paths",
     "tsconfig wildcard",
@@ -160,6 +194,19 @@ describe("round-twenty-one import and matcher proof", () => {
         );
         mkdirSync(join(repo.dir, "node_modules"), { recursive: true });
         symlinkSync("../packages/shared", join(repo.dir, "node_modules", "external-package"));
+      } else if (kind === "conditional symlink") {
+        specifier = "external-package";
+        manifest = { name: "root", type: "module" };
+        repo.write(".gitignore", "node_modules/\n");
+        repo.write(
+          "node_modules/external-package/package.json",
+          JSON.stringify({ exports: { import: "./import.mjs", require: "./require.cjs" } }),
+        );
+        repo.write("node_modules/external-package/require.cjs", "exports.reading=2;");
+        symlinkSync(
+          "../../reading.mjs",
+          join(repo.dir, "node_modules", "external-package", "import.mjs"),
+        );
       } else if (kind === "package imports") {
         specifier = "#reading";
         manifest = { name: "root", type: "module", imports: { "#reading": "./reading.mjs" } };
