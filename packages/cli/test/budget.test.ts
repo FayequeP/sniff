@@ -242,6 +242,21 @@ describe.skipIf(!posix)("run budgets", () => {
     expectDead(processes());
   }, 15_000);
 
+  it("classifies a shared supervisor that cannot start", () => {
+    const executable = Object.getOwnPropertyDescriptor(process, "execPath");
+    Object.defineProperty(process, "execPath", { value: join(scratch, "missing-node") });
+    try {
+      const options = { encoding: "utf8" as const };
+      const budget = new RunBudget(1);
+      const shared = spawnWithBudget("ignored", [], options, budget, process.pid);
+      expect(shared.error).toMatchObject({ code: "ESUPERVISOR" });
+      const ordinary = spawnWithBudget("ignored", [], options, budget);
+      expect(ordinary.error).toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (executable) Object.defineProperty(process, "execPath", executable);
+    }
+  });
+
   it("rejects an unrelated shared process group", () => {
     const early = spawnWithBudget(
       process.execPath,
@@ -587,6 +602,84 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
       error: { code: "engine_failed" },
     });
   }, 20_000);
+
+  it("fails when the resolver supervisor crashes before startup but keeps real timeouts advisory", () => {
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write("package.json", "{}\n");
+    repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
+    repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
+    const test = (matcher: string) =>
+      `const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
+    repo.write("case.test.mjs", test("toEqual(2)"));
+    const base = repo.commit("base");
+    repo.write("case.test.mjs", test("toBeTruthy()"));
+    const head = repo.commit("head");
+    const preload = join(scratch, "supervisor-crash-preload.cjs");
+    const crashed = join(scratch, "supervisor-crashed");
+    const resolverStarted = join(scratch, "resolver-started");
+    writeFileSync(
+      preload,
+      `const fs = require('node:fs');
+if (process.env.SNIFF_TEST_RESOLVER === 'crash' && process.execArgv.some((arg) => arg.includes('config.groupLeader !== process.ppid'))) {
+  fs.writeFileSync(${JSON.stringify(crashed)}, 'crashed');
+  process.exit(31);
+}
+if (process.execArgv.includes('--experimental-import-meta-resolve')) {
+  fs.writeFileSync(${JSON.stringify(resolverStarted)}, 'started');
+  if (process.env.SNIFF_TEST_RESOLVER === 'timeout') {
+    fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid]));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  }
+}\n`,
+    );
+    const run = (mode: string) =>
+      spawnSync(
+        process.execPath,
+        [bin, "check", "--base", base, "--head", head, "--no-mutation", "--max-minutes", "0.16"],
+        {
+          cwd: repo.dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
+            SNIFF_TEST_RESOLVER: mode,
+          },
+          timeout: 20_000,
+        },
+      );
+
+    const healthy = run("healthy");
+    expect(healthy.status, healthy.stderr).toBe(1);
+    expect(JSON.parse(healthy.stdout)).toMatchObject({
+      status: "fail",
+      weakening: expect.arrayContaining([
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      ]),
+    });
+    expect(existsSync(resolverStarted)).toBe(true);
+    rmSync(resolverStarted);
+
+    const failed = run("crash");
+    expect(existsSync(crashed)).toBe(true);
+    expect(existsSync(resolverStarted)).toBe(false);
+    expect(failed.status, failed.stderr).toBe(2);
+    expect(JSON.parse(failed.stdout)).toMatchObject({
+      status: "error",
+      error: { code: "engine_failed" },
+    });
+
+    const timeout = run("timeout");
+    expect(existsSync(resolverStarted)).toBe(true);
+    expect(timeout.status, timeout.stderr).toBe(0);
+    expect(JSON.parse(timeout.stdout)).toMatchObject({
+      status: "pass",
+      error: null,
+      weakening: expect.arrayContaining([
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+      ]),
+    });
+    expectDead(processes(), 1);
+  }, 30_000);
 
   it.each(["json", "text"])(
     "returns an error verdict with completed results when the JS worker fails (%s)",
