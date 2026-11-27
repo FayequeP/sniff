@@ -86,6 +86,7 @@ if (args.includes('show') && args.some((arg) => arg.endsWith(':case.test.mjs')))
         const base = repo.commit("base");
         repo.write("case.test.mjs", "test('case',()=>expect(2).toBeTruthy());\n");
         const head = repo.commit("head");
+        const diff = diffModule.computeDiff({ cwd: repo.dir, base, head });
         const original = diffModule.git;
         let interrupted = false;
         const spy = vi.spyOn(diffModule, "git").mockImplementation((cwd, args, budget) => {
@@ -101,14 +102,10 @@ if (args.includes('show') && args.some((arg) => arg.endsWith(':case.test.mjs')))
           return original(cwd, args, budget);
         });
         try {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          expect(() => jsWeakening(diff, createClassifier(), false, new RunBudget(1))).toThrow(
+            BudgetExceeded,
+          );
           expect(interrupted).toBe(true);
-          expect(verdict).toMatchObject({
-            status: "budget_exceeded",
-            error: { code: "budget_exceeded" },
-            base,
-            head,
-          });
         } finally {
           spy.mockRestore();
         }
@@ -119,7 +116,7 @@ if (args.includes('show') && args.some((arg) => arg.endsWith(':case.test.mjs')))
     15_000,
   );
 
-  it.each(["run", "resolver"])(
+  it.each(["run", "resolver", "check"])(
     "cleans the resolver process tree on the %s deadline",
     (deadline) => {
       const repo = createRepo();
@@ -155,7 +152,14 @@ if (args.includes('show') && args.some((arg) => arg.endsWith(':case.test.mjs')))
             false,
             new RunBudget(deadline === "run" ? 0.08 : 0.25),
           );
-        if (deadline === "run") expect(analyze).toThrow(BudgetExceeded);
+        if (deadline === "check") {
+          expect(
+            runCheck({ cwd: repo.dir, base, head, mutation: false, maxMinutes: 0.08 }),
+          ).toMatchObject({
+            status: "budget_exceeded",
+            error: { code: "budget_exceeded" },
+          });
+        } else if (deadline === "run") expect(analyze).toThrow(BudgetExceeded);
         else
           expect(analyze()).toEqual(
             expect.arrayContaining([expect.objectContaining({ severity: "warning" })]),

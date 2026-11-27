@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget } from "./budget.js";
+import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget, spawnWithBudget } from "./budget.js";
 import { createClassifier } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
@@ -29,6 +29,80 @@ export const DEFAULT_BASE = "origin/HEAD";
 const PackageConfig = z.object({
   sniff: z.object({ testGlobs: z.array(z.string()).min(1).optional() }).optional(),
 });
+
+const JS_ANALYZER = `
+import { readFileSync } from 'node:fs';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const { jsWeakening } = await import(input.analyzer);
+const { GitError } = await import(input.git);
+const classifications = new Map(input.classifications);
+try {
+  process.stdout.write(JSON.stringify({ findings: jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree) }));
+} catch (error) {
+  if (!(error instanceof GitError)) throw error;
+  process.stdout.write(JSON.stringify({ gitError: error.message }));
+}
+`;
+
+function javascriptWeakening(
+  diff: ReturnType<typeof computeDiff>,
+  classify: ReturnType<typeof createClassifier>,
+  workingTree: boolean,
+  budget?: RunBudget,
+): ReturnType<typeof jsWeakening> {
+  const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
+  const git = new URL("../dist/diff.js", import.meta.url);
+  if (!budget) return jsWeakening(diff, classify, workingTree);
+  let compiled = true;
+  try {
+    const dependencies = [
+      ["./weakening/js.ts", "../dist/weakening/js.js"],
+      ["./diff.ts", "../dist/diff.js"],
+      ["./budget.ts", "../dist/budget.js"],
+    ];
+    statSync(analyzer);
+    compiled = !(
+      import.meta.url.endsWith(".ts") &&
+      dependencies.some(
+        ([source, output]) =>
+          statSync(new URL(source ?? "", import.meta.url)).mtimeMs >
+          statSync(new URL(output ?? "", import.meta.url)).mtimeMs,
+      )
+    );
+  } catch {
+    compiled = false;
+  }
+  if (!compiled) return jsWeakening(diff, classify, workingTree, budget);
+  const paths = diff.files.flatMap((file) =>
+    file.oldPath === undefined ? [file.path] : [file.oldPath, file.path],
+  );
+  const run = spawnWithBudget(
+    process.execPath,
+    ["--input-type=module", "--eval", JS_ANALYZER],
+    {
+      encoding: "utf8",
+      input: JSON.stringify({
+        diff,
+        workingTree,
+        analyzer: analyzer.href,
+        git: git.href,
+        classifications: paths.map((path) => [path, classify(path)]),
+      }),
+      maxBuffer: 1 << 28,
+    },
+    budget,
+  );
+  if (run.error || run.status !== 0) {
+    throw run.error ?? new Error(`JavaScript analyzer failed: ${run.stderr.trim()}`);
+  }
+  const result = JSON.parse(run.stdout) as {
+    findings?: ReturnType<typeof jsWeakening>;
+    gitError?: string;
+  };
+  if (result.gitError) throw new GitError(result.gitError);
+  if (!result.findings) throw new Error("JavaScript analyzer returned invalid output");
+  return result.findings;
+}
 
 export function runCheck(options: CheckOptions): Verdict {
   const started = performance.now();
@@ -121,7 +195,7 @@ export function runCheck(options: CheckOptions): Verdict {
         budget,
       );
     }
-    jsFindings = jsWeakening(diff, classify, options.head === undefined, budget);
+    jsFindings = javascriptWeakening(diff, classify, options.head === undefined, budget);
     budget?.check();
   } catch (error) {
     if (error instanceof BudgetExceeded)
