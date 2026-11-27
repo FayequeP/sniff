@@ -146,6 +146,7 @@ describe("round-fifteen advisory boundary", () => {
     const dynamic = (body: string) =>
       `const {test}=require(moduleName);function register(test){${body}}register(test);`;
     advisory(files(dynamic(test("case")), dynamic("")));
+    expect(errors(files(dynamic(test("case")), null))).toContain("test_file_deleted:error");
     advisory(
       files(
         `function verify(){expect(2).toBe(2)}${test("case", "verify();")}`,

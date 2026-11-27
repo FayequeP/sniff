@@ -365,7 +365,7 @@ export function jsWeakening(
       ? [
           target,
           ...(extension === ".js"
-            ? [target.slice(0, -3) + ".ts", target.slice(0, -3) + ".tsx"]
+            ? [`${target.slice(0, -3)}.ts`, `${target.slice(0, -3)}.tsx`]
             : []),
         ]
       : [
@@ -799,7 +799,11 @@ export function analyzeJsTests(
       const conditionalLost = unknownReplacement
         ? 0
         : Math.max(0, guaranteed - otherAdditions.length);
-      if (gone.length > 0 || conditionalLost > 0) {
+      if (
+        gone.length > 0 ||
+        conditionalLost > 0 ||
+        (base && base.tests.length === 0 && otherAdditions.length === 0 && !unknownReplacement)
+      ) {
         report(
           path,
           "test_file_deleted",
@@ -808,7 +812,9 @@ export function analyzeJsTests(
             : "error",
           1,
           null,
-          `test file deleted with ${plural(gone.length + conditionalLost, "test")} not found in another changed test file`,
+          gone.length + conditionalLost > 0
+            ? `test file deleted with ${plural(gone.length + conditionalLost, "test")} not found in another changed test file`
+            : "test file deleted; its tests could not be identified statically",
         );
       }
       continue;
@@ -2596,8 +2602,7 @@ function scan(
       unresolvedRunnerBindings.some(
         ({ name, owner }) =>
           runnerUses.has(name) &&
-          (!owner ||
-            owner.type !== "FunctionDeclaration" ||
+          (owner?.type !== "FunctionDeclaration" ||
             !owner.id ||
             program.type !== "Program" ||
             !program.body.includes(owner) ||
