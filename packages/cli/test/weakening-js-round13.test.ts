@@ -55,8 +55,7 @@ describe("round-thirteen weakening regressions", () => {
       for (const sibling of ["", high]) {
         const before = `${anchor}${old}${sibling}`;
         const after = `${anchor}${table("low", "o", "[1,2]")}${sibling}`;
-        expect(errors(scan(before, after))).toEqual([]);
-        expect(scan(before, after)).toContain("weakening_unverified:warning");
+        expect(scan(before, after)).toEqual([]);
         const returned = `${anchor}test.${api}([1,2])('low %o',n=>{expect(n).toBeGreaterThan(0);return expect(n).toBeLessThan(5)});${sibling}`;
         expect(errors(scan(before, returned))).toEqual([]);
       }
