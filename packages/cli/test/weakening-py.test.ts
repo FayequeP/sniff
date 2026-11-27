@@ -37,6 +37,7 @@ const PATH = "tests/test_cart.py";
 const HAS_TOML =
   spawnSync("python3", ["-I", "-c", "try:\n import tomllib\nexcept ImportError:\n import tomli"])
     .status === 0;
+const HAS_PYTEST = spawnSync("python3", ["-c", "import pytest"]).status === 0;
 
 function test(base: string | null, head: string | null, extra: Partial<PySource> = {}): PySource {
   return {
@@ -729,6 +730,17 @@ describe("runCheck with Python tests", { timeout: 30_000 }, () => {
 
     it.runIf(!HAS_TOML)("never blocks on guessed discovery when TOML can't be read", () => {
       const warning = ["test_parse_failed:warning"];
+      if (!HAS_PYTEST) {
+        expect(run("examples/test_example.py")).toEqual({
+          status: "error",
+          findings: [...warning, "census_unverified:warning"],
+        });
+        expect(run("tests/test_a.py")).toEqual({
+          status: "error",
+          findings: [...warning, "census_unverified:warning"],
+        });
+        return;
+      }
       expect(run("examples/test_example.py")).toEqual({ status: "pass", findings: warning });
       expect(run("tests/test_a.py")).toEqual({
         status: "fail",
@@ -750,9 +762,12 @@ describe("runCheck with Python tests", { timeout: 30_000 }, () => {
         "test_parse_failed:warning",
         "assertions_removed:warning",
         "census_unverified:warning",
+        ...(!HAS_PYTEST ? ["census_unverified:warning"] : []),
       ]);
       expect(verdict.status).toBe("error");
-      expect(verdict.error).toMatchObject({ code: "test_failed" });
+      expect(verdict.error).toMatchObject({
+        code: HAS_PYTEST ? "test_failed" : "census_unverified",
+      });
     } finally {
       repo.cleanup();
     }
