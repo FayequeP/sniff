@@ -65,14 +65,18 @@ interface TestCase {
 
 interface GeneratedRegistration {
   signature: string;
-  titles: string[] | null;
+  rows: { title: string | null; value: string | null }[] | null;
   title: string | null;
+  scope: string;
+  line: number;
+  skip: string | null;
+  skipMayRun: boolean;
 }
 
 interface LocalBinding {
   scope: Node;
   initializer: Node | null;
-  source: string | null;
+  source: string[] | null;
 }
 
 interface Suite {
@@ -481,22 +485,74 @@ export function analyzeJsTests(
       const index = oldGenerated.findIndex(
         (old) =>
           old.signature === next.signature &&
-          JSON.stringify(old.titles) === JSON.stringify(next.titles),
+          JSON.stringify(old.rows) === JSON.stringify(next.rows) &&
+          old.scope === next.scope &&
+          old.skip === next.skip &&
+          old.skipMayRun === next.skipMayRun,
       );
       if (index < 0) changedGenerated.push(next);
       else oldGenerated.splice(index, 1);
     }
-    const oldTitles = oldGenerated.flatMap((item) => item.titles ?? []);
+    const oldTitles = oldGenerated.flatMap((item) =>
+      item.skip && !item.skipMayRun ? [] : (item.rows?.map((row) => row.title) ?? []),
+    );
     for (const next of changedGenerated) {
-      if (next.titles === null) {
+      if (next.skip && !next.skipMayRun) continue;
+      if (next.rows === null) {
         generatedCandidates.push({ path, title: next.title, uncertain: true });
         continue;
       }
-      for (const title of next.titles) {
+      for (const { title } of next.rows) {
         const index = oldTitles.indexOf(title);
         if (index >= 0) oldTitles.splice(index, 1);
         else generatedCandidates.push({ path, title, uncertain: false });
       }
+    }
+    const rowKey = (scope: string, row: { title: string | null; value: string | null }) =>
+      row.value === null || row.title === null
+        ? null
+        : JSON.stringify([scope, row.title, row.value]);
+    const runningRows = (base?.generated ?? []).flatMap((item) =>
+      !item.skip && !item.skipMayRun
+        ? (item.rows ?? []).map((row) => rowKey(item.scope, row)).filter((key) => key !== null)
+        : [],
+    );
+    const skippedRows = (head?.generated ?? []).flatMap((item) =>
+      item.skip && !item.skipMayRun
+        ? (item.rows ?? []).flatMap((row) => {
+            const key = rowKey(item.scope, row);
+            return key === null ? [] : [{ key, item, row }];
+          })
+        : [],
+    );
+    for (const item of head?.generated ?? []) {
+      if (item.skip && !item.skipMayRun) continue;
+      for (const row of item.rows ?? []) {
+        const key = rowKey(item.scope, row);
+        const index = key === null ? -1 : runningRows.indexOf(key);
+        if (index >= 0) runningRows.splice(index, 1);
+      }
+    }
+    for (const item of base?.generated ?? []) {
+      if (!item.skip && !item.skipMayRun) continue;
+      for (const row of item.rows ?? []) {
+        const key = rowKey(item.scope, row);
+        const index = skippedRows.findIndex((entry) => entry.key === key);
+        if (index >= 0) skippedRows.splice(index, 1);
+      }
+    }
+    for (const { key, item, row } of skippedRows) {
+      const index = runningRows.indexOf(key);
+      if (index < 0) continue;
+      runningRows.splice(index, 1);
+      report(
+        path,
+        "test_skipped",
+        "error",
+        item.line,
+        [item.scope, row.title].filter(Boolean).join(" › "),
+        `${item.skip} added; existing generated test no longer runs`,
+      );
     }
     const baseTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
     const headByBase = new Map([...blocks].map(([next, old]) => [old, next]));
@@ -1516,8 +1572,8 @@ function scan(
             scope: lexicalScope,
             initializer: declaration.init ?? null,
             source:
-              node.kind === "const" && declaration.init?.type === "Identifier"
-                ? declaration.init.name
+              node.kind === "const" && declaration.init
+                ? (memberPath(declaration.init) ?? null)
                 : null,
           },
         ]);
@@ -1963,18 +2019,19 @@ function scan(
     }
     if (generated) {
       suite.generatedLine ??= node.loc?.start.line ?? 1;
-      const skipped = [...chain, block].some((item) => item.skip && !item.skipMayRun);
-      const input =
-        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
-          ? constants.get(generated.right.name)
-          : null;
-      const inputImport =
-        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
-          ? importedHelpers.get(generated.right.name)
-          : null;
+      const skipped = [...chain, block].find((item) => item.skip && !item.skipMayRun)?.skip ?? null;
+      const skipMayRun = skipped === null && [...chain, block].some((item) => item.skipMayRun);
+      const table =
+        generated.type === "ForOfStatement"
+          ? generated.right
+          : generated.type === "CallExpression" && generated.callee.type === "MemberExpression"
+            ? generated.callee.object
+            : null;
+      const input = table?.type === "Identifier" ? constants.get(table.name) : null;
+      const inputImport = table?.type === "Identifier" ? importedHelpers.get(table.name) : null;
       const changes =
-        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
-          ? (mutations.get(generated.right.name) ?? []).map((change) => ({
+        table?.type === "Identifier"
+          ? (mutations.get(table.name) ?? []).map((change) => ({
               before: change.at < (generated.start ?? 0),
               topLevel: change.topLevel,
               append: change.append,
@@ -1984,12 +2041,12 @@ function scan(
         signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) =>
           key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
         ),
-        titles: skipped
-          ? []
-          : api.suite
-            ? null
-            : generatedTitles(generated, node, constants, mutations, valueScopes),
-        title: !skipped && !api.suite && title.type === "StringLiteral" ? title.value : null,
+        rows: api.suite ? null : generatedRows(generated, node, constants, mutations, valueScopes),
+        title: !api.suite && title.type === "StringLiteral" ? title.value : null,
+        scope: chain.map((item) => item.id).join(" › "),
+        line: block.line,
+        skip: skipped,
+        skipMayRun,
       });
       return;
     }
@@ -2463,30 +2520,62 @@ function staticValue(node: Node): string | null {
   return null;
 }
 
-function generatedTitles(
+function generatedRows(
   loop: Node,
   registration: CallExpression,
   constants: Map<string, Node | null>,
   mutations: Map<string, TableMutation[]>,
   scopes: WeakMap<Node, Node>,
-): string[] | null {
+): { title: string | null; value: string | null }[] | null {
+  let variable: string | null = null;
+  let rows: Node;
+  let skipsHoles = false;
   if (
-    loop.type !== "ForOfStatement" ||
-    loop.await ||
-    loop.left.type !== "VariableDeclaration" ||
-    loop.left.kind !== "const" ||
-    loop.left.declarations.length !== 1
-  )
-    return null;
-  const variable = loop.left.declarations[0]?.id;
-  if (variable?.type !== "Identifier") return null;
-  const statement =
-    loop.body.type === "BlockStatement" && loop.body.body.length === 1
-      ? loop.body.body[0]
-      : loop.body;
-  if (statement?.type !== "ExpressionStatement" || statement.expression !== registration)
-    return null;
-  let rows: Node | null | undefined = loop.right;
+    loop.type === "ForOfStatement" &&
+    !loop.await &&
+    loop.left.type === "VariableDeclaration" &&
+    loop.left.kind === "const" &&
+    loop.left.declarations.length === 1 &&
+    loop.left.declarations[0]?.id.type === "Identifier"
+  ) {
+    variable = loop.left.declarations[0].id.name;
+    const statement =
+      loop.body.type === "BlockStatement" && loop.body.body.length === 1
+        ? loop.body.body[0]
+        : loop.body;
+    if (statement?.type !== "ExpressionStatement" || statement.expression !== registration)
+      return null;
+    rows = loop.right;
+  } else if (
+    loop.type === "CallExpression" &&
+    loop.callee.type === "MemberExpression" &&
+    !loop.callee.computed &&
+    loop.callee.property.type === "Identifier" &&
+    loop.callee.property.name === "forEach"
+  ) {
+    const callback = loop.arguments[0];
+    if (
+      !callback ||
+      (callback.type !== "ArrowFunctionExpression" && callback.type !== "FunctionExpression") ||
+      callback.async ||
+      callback.generator ||
+      callback.params.length > 2 ||
+      (callback.params[0] && callback.params[0].type !== "Identifier")
+    )
+      return null;
+    variable = callback.params[0]?.type === "Identifier" ? callback.params[0].name : null;
+    const statement =
+      callback.body.type === "BlockStatement" && callback.body.body.length === 1
+        ? callback.body.body[0]
+        : callback.body;
+    if (
+      statement !== registration &&
+      (statement?.type !== "ExpressionStatement" || statement.expression !== registration)
+    )
+      return null;
+    rows = loop.callee.object;
+    skipsHoles = true;
+  } else return null;
   if (rows.type === "Identifier") {
     if (mutations.get(rows.name)?.length) return null;
     const value = constants.get(rows.name);
@@ -2506,7 +2595,7 @@ function generatedTitles(
     )
       return node.value;
     if (node.type === "NullLiteral") return null;
-    if (node.type === "Identifier" && node.name === variable.name) return value;
+    if (node.type === "Identifier" && node.name === variable) return value;
     if (node.type === "ObjectExpression") {
       const result: Record<string, Primitive> = Object.create(null);
       for (const property of node.properties) {
@@ -2528,7 +2617,7 @@ function generatedTitles(
       node.type === "MemberExpression" &&
       !node.computed &&
       node.object.type === "Identifier" &&
-      node.object.name === variable.name &&
+      node.object.name === variable &&
       node.property.type === "Identifier" &&
       value !== null &&
       typeof value === "object" &&
@@ -2565,16 +2654,19 @@ function generatedTitles(
     }
     return undefined;
   };
-  const titles: string[] = [];
+  const result: { title: string | null; value: string | null }[] = [];
   for (const row of rows.elements) {
+    if (!row && skipsHoles) continue;
     if (!row || row.type === "SpreadElement") return null;
     const value = evaluate(row, undefined);
-    if (value === undefined) return null;
-    const result = evaluate(title, value);
-    if (result === undefined || (result !== null && typeof result === "object")) return null;
-    titles.push(String(result));
+    const name = evaluate(title, value);
+    result.push({
+      title:
+        name === undefined || (name !== null && typeof name === "object") ? null : String(name),
+      value: value === undefined ? null : JSON.stringify(value),
+    });
   }
-  return titles;
+  return result;
 }
 
 function titleText(node: Node, text: (node: Node) => string): string {
@@ -2647,17 +2739,21 @@ function measure(
     const local = nearestBinding(name, use);
     if (!local) return importedHelpers.get(name);
     const { source, initializer } = local;
+    const root = source?.[0];
     if (
       !source ||
-      shadowed.has(source) ||
+      source.length > 2 ||
+      !root ||
+      shadowed.has(root) ||
       !initializer ||
       (initializer.end ?? Infinity) > (use.start ?? -Infinity)
     )
       return undefined;
-    if (nearestBinding(source, initializer)) return undefined;
-    const fn = functions.get(source);
-    if (functions.has(source) && (!fn || inScope(fn, initializer, scopes))) return undefined;
-    return importedHelpers.get(source);
+    if (nearestBinding(root, initializer)) return undefined;
+    const fn = functions.get(root);
+    if (functions.has(root) && (!fn || inScope(fn, initializer, scopes))) return undefined;
+    const binding = importedHelpers.get(root);
+    return binding && source.length > 1 ? JSON.stringify([binding, source[1]]) : binding;
   };
   const primitive = (argument: Node): boolean =>
     argument.type === "StringLiteral" ||
