@@ -160,6 +160,8 @@ describe("round-eleven weakening regressions", () => {
         ),
       ).toContain("assertions_removed:error");
     }
+    const unresolved = "test.each([{a:1}])('case %j',({a})=>expect(a).toBe(1));";
+    expect(scan(unresolved, `${unresolved}// comment`)).toEqual(["weakening_unverified:warning"]);
   });
 
   it("resolves quoted helper keys but not dynamic or shadowed names", () => {
