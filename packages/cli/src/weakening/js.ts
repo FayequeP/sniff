@@ -63,11 +63,24 @@ interface TestCase {
   chain: Block[];
 }
 
+interface GeneratedRegistration {
+  signature: string;
+  titles: string[] | null;
+  title: string | null;
+}
+
+interface LocalBinding {
+  scope: Node;
+  initializer: Node | null;
+  source: string | null;
+}
+
 interface Suite {
   blocks: Block[];
   tests: TestCase[];
   wrapperLine: number | null;
   generatedLine: number | null;
+  generated: GeneratedRegistration[];
   unresolvedRunnerLine: number | null;
   unknownRegistrations: boolean;
 }
@@ -402,7 +415,9 @@ export function analyzeJsTests(
       head === null &&
       (base === null ||
         "error" in base ||
-        (base.suite.tests.length === 0 && !base.suite.unknownRegistrations))
+        (base.suite.tests.length === 0 &&
+          !base.suite.unknownRegistrations &&
+          base.suite.generatedLine === null))
     ) {
       const why =
         base !== null && "error" in base ? "could not be parsed" : "has no recognizable tests";
@@ -446,6 +461,7 @@ export function analyzeJsTests(
   const uncertainBefore = new Set<TestCase>();
   const lost = new Map<string, TestCase[]>();
   const pool = new Map<string, TestCase[]>();
+  const generatedCandidates: { path: string; title: string | null; uncertain: boolean }[] = [];
   for (const { path, base, head, blocks } of pairs) {
     const wrapperLine = head?.wrapperLine ?? base?.wrapperLine;
     if (wrapperLine !== null && wrapperLine !== undefined) {
@@ -458,6 +474,29 @@ export function analyzeJsTests(
     const unresolvedRunnerLine = head?.unresolvedRunnerLine ?? base?.unresolvedRunnerLine;
     if (unresolvedRunnerLine !== null && unresolvedRunnerLine !== undefined) {
       warn(path, unresolvedRunnerLine, null, "local test runner binding");
+    }
+    const oldGenerated = [...(base?.generated ?? [])];
+    const changedGenerated: GeneratedRegistration[] = [];
+    for (const next of head?.generated ?? []) {
+      const index = oldGenerated.findIndex(
+        (old) =>
+          old.signature === next.signature &&
+          JSON.stringify(old.titles) === JSON.stringify(next.titles),
+      );
+      if (index < 0) changedGenerated.push(next);
+      else oldGenerated.splice(index, 1);
+    }
+    const oldTitles = oldGenerated.flatMap((item) => item.titles ?? []);
+    for (const next of changedGenerated) {
+      if (next.titles === null) {
+        generatedCandidates.push({ path, title: next.title, uncertain: true });
+        continue;
+      }
+      for (const title of next.titles) {
+        const index = oldTitles.indexOf(title);
+        if (index >= 0) oldTitles.splice(index, 1);
+        else generatedCandidates.push({ path, title, uncertain: false });
+      }
     }
     const baseTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
     const headByBase = new Map([...blocks].map(([next, old]) => [old, next]));
@@ -506,6 +545,19 @@ export function analyzeJsTests(
       if (!moved) continue;
       before.set(moved, test);
       tests.splice(tests.indexOf(test), 1);
+    }
+  }
+  for (const [path, tests] of lost) {
+    for (const test of [...tests]) {
+      const index = generatedCandidates.findIndex(
+        (candidate) =>
+          candidate.title === test.title || (candidate.title === null && candidate.path === path),
+      );
+      if (index < 0) continue;
+      const candidate = generatedCandidates[index];
+      if (!candidate?.uncertain) generatedCandidates.splice(index, 1);
+      tests.splice(tests.indexOf(test), 1);
+      warn(path, 1, null, "test replacement identity");
     }
   }
 
@@ -1062,7 +1114,19 @@ function scan(
   const localNamespaces = new Map<string, Map<string, string>>();
   const registrationNames = new Set<string>();
   const runnerUses = new Set<string>();
+  const potentialAliases = new Map<string, Set<string>>();
+  const localBindings = new Map<string, LocalBinding[]>();
   const collectRegistrationNames = (node: Node) => {
+    if (node.type === "VariableDeclaration" && node.kind === "const") {
+      for (const declaration of node.declarations) {
+        if (declaration.id.type !== "Identifier" || declaration.init?.type !== "Identifier")
+          continue;
+        const name = declaration.id.name;
+        const sources = potentialAliases.get(name) ?? new Set<string>();
+        sources.add(declaration.init.name);
+        potentialAliases.set(name, sources);
+      }
+    }
     if (
       node.type === "CallExpression" ||
       node.type === "OptionalCallExpression" ||
@@ -1102,6 +1166,9 @@ function scan(
     for (const child of children(node)) collectRegistrationNames(child);
   };
   collectRegistrationNames(program);
+  for (const [name, sources] of potentialAliases) {
+    if (runnerUses.has(name)) for (const source of sources) runnerUses.add(source);
+  }
   let unresolvedRunnerLine: number | null = null;
   const unresolvedRunnerBindings: { name: string; owner: Fn | null }[] = [];
   const markUnresolvedRunner = (node: Node, name: string, owner: Fn | null) => {
@@ -1443,6 +1510,17 @@ function scan(
       for (const declaration of node.declarations) {
         if (declaration.id.type !== "Identifier") continue;
         const name = declaration.id.name;
+        localBindings.set(name, [
+          ...(localBindings.get(name) ?? []),
+          {
+            scope: lexicalScope,
+            initializer: declaration.init ?? null,
+            source:
+              node.kind === "const" && declaration.init?.type === "Identifier"
+                ? declaration.init.name
+                : null,
+          },
+        ]);
         if (node.kind === "var") mutable.add(name);
         if (declaration.init) valueScopes.set(declaration.init, lexicalScope);
         constants.set(
@@ -1726,6 +1804,7 @@ function scan(
     tests: [],
     wrapperLine: wrappers[0]?.call.loc?.start.line ?? (wrappers.length ? 1 : null),
     generatedLine: null,
+    generated: [],
     unresolvedRunnerLine,
     unknownRegistrations:
       unknownRegistrations ||
@@ -1742,7 +1821,7 @@ function scan(
   };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
 
-  const visit = (node: Node, chain: Block[], generated = false) => {
+  const visit = (node: Node, chain: Block[], generated: Node | null = null) => {
     if (
       node.type === "ForStatement" ||
       node.type === "ForOfStatement" ||
@@ -1750,7 +1829,8 @@ function scan(
       node.type === "WhileStatement" ||
       node.type === "DoWhileStatement"
     ) {
-      for (const child of children(node)) if (!registered.has(child)) visit(child, chain, true);
+      for (const child of children(node))
+        if (!registered.has(child)) visit(child, chain, generated ?? node);
       return;
     }
     const api =
@@ -1776,13 +1856,65 @@ function scan(
         node.callee.property.type === "Identifier" &&
         CALLBACK_METHODS.has(node.callee.property.name);
       for (const child of children(node)) {
-        if (!registered.has(child)) visit(child, chain, generated || iteration);
+        if (!registered.has(child)) visit(child, chain, generated ?? (iteration ? node : null));
       }
       return;
     }
     if (generated) {
       suite.generatedLine ??= node.loc?.start.line ?? 1;
-      suite.unknownRegistrations = true;
+      const skipped =
+        (!api.suite && node.arguments.length === 1) ||
+        (Boolean(api.skip) && !api.skipMayRun && node.arguments.length === 2) ||
+        node.arguments.slice(1).some((argument) => {
+          if (
+            argument.type !== "ObjectExpression" ||
+            argument.properties.some((item) => item.type === "SpreadElement" || item.computed)
+          )
+            return false;
+          const options = new Map<string, boolean | null>();
+          for (const property of argument.properties) {
+            if (property.type !== "ObjectProperty") continue;
+            const key =
+              property.key.type === "Identifier"
+                ? property.key.name
+                : property.key.type === "StringLiteral"
+                  ? property.key.value
+                  : null;
+            if (key === "skip" || key === "todo")
+              options.set(
+                key,
+                property.value.type === "BooleanLiteral" ? property.value.value : null,
+              );
+          }
+          return options.get("skip") === true || options.get("todo") === true;
+        });
+      const input =
+        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
+          ? constants.get(generated.right.name)
+          : null;
+      const inputImport =
+        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
+          ? importedHelpers.get(generated.right.name)
+          : null;
+      const changes =
+        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
+          ? (mutations.get(generated.right.name) ?? []).map((change) => ({
+              before: change.at < (generated.start ?? 0),
+              topLevel: change.topLevel,
+              append: change.append,
+            }))
+          : [];
+      suite.generated.push({
+        signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) =>
+          key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
+        ),
+        titles: skipped
+          ? []
+          : api.suite
+            ? null
+            : generatedTitles(generated, node, constants, mutations, valueScopes),
+        title: !skipped && !api.suite && title.type === "StringLiteral" ? title.value : null,
+      });
       return;
     }
     const name = titleText(title, text);
@@ -1908,6 +2040,7 @@ function scan(
                 contextIndex,
                 bindings,
                 importedHelpers,
+                localBindings,
                 pureHelpers,
                 functions,
                 constants,
@@ -2355,6 +2488,120 @@ function staticValue(node: Node): string | null {
   return null;
 }
 
+function generatedTitles(
+  loop: Node,
+  registration: CallExpression,
+  constants: Map<string, Node | null>,
+  mutations: Map<string, TableMutation[]>,
+  scopes: WeakMap<Node, Node>,
+): string[] | null {
+  if (
+    loop.type !== "ForOfStatement" ||
+    loop.await ||
+    loop.left.type !== "VariableDeclaration" ||
+    loop.left.kind !== "const" ||
+    loop.left.declarations.length !== 1
+  )
+    return null;
+  const variable = loop.left.declarations[0]?.id;
+  if (variable?.type !== "Identifier") return null;
+  const statement =
+    loop.body.type === "BlockStatement" && loop.body.body.length === 1
+      ? loop.body.body[0]
+      : loop.body;
+  if (statement?.type !== "ExpressionStatement" || statement.expression !== registration)
+    return null;
+  let rows: Node | null | undefined = loop.right;
+  if (rows.type === "Identifier") {
+    if (mutations.get(rows.name)?.length) return null;
+    const value = constants.get(rows.name);
+    if (!value || !inScope(value, rows, scopes)) return null;
+    rows = value;
+  }
+  if (rows.type !== "ArrayExpression") return null;
+  const title = registration.arguments[0];
+  if (!title) return null;
+  type Primitive = string | number | boolean | null;
+  type Static = Primitive | Record<string, Primitive>;
+  const evaluate = (node: Node, value: Static | undefined): Static | undefined => {
+    if (
+      node.type === "StringLiteral" ||
+      node.type === "NumericLiteral" ||
+      node.type === "BooleanLiteral"
+    )
+      return node.value;
+    if (node.type === "NullLiteral") return null;
+    if (node.type === "Identifier" && node.name === variable.name) return value;
+    if (node.type === "ObjectExpression") {
+      const result: Record<string, Primitive> = Object.create(null);
+      for (const property of node.properties) {
+        if (property.type !== "ObjectProperty" || property.computed) return undefined;
+        const key =
+          property.key.type === "Identifier"
+            ? property.key.name
+            : property.key.type === "StringLiteral"
+              ? property.key.value
+              : null;
+        if (key === null || key === "__proto__") return undefined;
+        const item = evaluate(property.value, value);
+        if (item === undefined || (item !== null && typeof item === "object")) return undefined;
+        result[key] = item;
+      }
+      return result;
+    }
+    if (
+      node.type === "MemberExpression" &&
+      !node.computed &&
+      node.object.type === "Identifier" &&
+      node.object.name === variable.name &&
+      node.property.type === "Identifier" &&
+      value !== null &&
+      typeof value === "object" &&
+      Object.hasOwn(value, node.property.name)
+    )
+      return value[node.property.name];
+    if (node.type === "UnaryExpression" && (node.operator === "+" || node.operator === "-")) {
+      const operand = evaluate(node.argument, value);
+      return typeof operand === "number" ? (node.operator === "-" ? -operand : operand) : undefined;
+    }
+    if (node.type === "BinaryExpression" && node.operator === "+") {
+      const left = evaluate(node.left, value);
+      const right = evaluate(node.right, value);
+      if (
+        left === undefined ||
+        right === undefined ||
+        (left !== null && typeof left === "object") ||
+        (right !== null && typeof right === "object")
+      )
+        return undefined;
+      return typeof left === "string" || typeof right === "string"
+        ? String(left) + String(right)
+        : Number(left) + Number(right);
+    }
+    if (node.type === "TemplateLiteral") {
+      let result = node.quasis[0]?.value.cooked ?? "";
+      for (let i = 0; i < node.expressions.length; i++) {
+        const expression = node.expressions[i];
+        const part = expression && evaluate(expression, value);
+        if (part === undefined || (part !== null && typeof part === "object")) return undefined;
+        result += String(part) + (node.quasis[i + 1]?.value.cooked ?? "");
+      }
+      return result;
+    }
+    return undefined;
+  };
+  const titles: string[] = [];
+  for (const row of rows.elements) {
+    if (!row || row.type === "SpreadElement") return null;
+    const value = evaluate(row, undefined);
+    if (value === undefined) return null;
+    const result = evaluate(title, value);
+    if (result === undefined || (result !== null && typeof result === "object")) return null;
+    titles.push(String(result));
+  }
+  return titles;
+}
+
 function titleText(node: Node, text: (node: Node) => string): string {
   if (node.type === "StringLiteral") return node.value;
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
@@ -2370,6 +2617,7 @@ function measure(
   contextIndex: number,
   fileBindings: AssertionBindings,
   importedHelpers: ReadonlyMap<string, string>,
+  localBindings: ReadonlyMap<string, LocalBinding[]>,
   pureHelpers: ReadonlySet<string>,
   functions: Map<string, Fn | null>,
   constants: Map<string, Node | null>,
@@ -2404,6 +2652,38 @@ function measure(
   }
   const active = new Set<Fn>();
   const shadowed = new Set(parameters.flatMap(parameterNames));
+  const nearestBinding = (name: string, use: Node): LocalBinding | undefined =>
+    (localBindings.get(name) ?? [])
+      .filter(
+        ({ scope }) =>
+          scope.start != null &&
+          scope.end != null &&
+          use.start != null &&
+          use.end != null &&
+          scope.start <= use.start &&
+          use.end <= scope.end,
+      )
+      .sort(
+        (a, b) =>
+          (a.scope.end ?? 0) - (a.scope.start ?? 0) - ((b.scope.end ?? 0) - (b.scope.start ?? 0)),
+      )[0];
+  const importedBinding = (name: string | undefined, use: Node): string | undefined => {
+    if (!name || shadowed.has(name)) return undefined;
+    const local = nearestBinding(name, use);
+    if (!local) return importedHelpers.get(name);
+    const { source, initializer } = local;
+    if (
+      !source ||
+      shadowed.has(source) ||
+      !initializer ||
+      (initializer.end ?? Infinity) > (use.start ?? -Infinity)
+    )
+      return undefined;
+    if (nearestBinding(source, initializer)) return undefined;
+    const fn = functions.get(source);
+    if (functions.has(source) && (!fn || inScope(fn, initializer, scopes))) return undefined;
+    return importedHelpers.get(source);
+  };
   const primitive = (argument: Node): boolean =>
     argument.type === "StringLiteral" ||
     argument.type === "NumericLiteral" ||
@@ -2429,11 +2709,11 @@ function measure(
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, bindings, counts);
       const root = memberPath(node.callee)?.[0];
-      const imported = root && !shadowed.has(root) ? importedHelpers.get(root) : undefined;
+      const imported = importedBinding(root, node.callee);
       if (root && imported) counts.imports.set(root, imported);
       for (const argument of node.arguments) {
         const name = memberPath(argument)?.[0];
-        const binding = name && !shadowed.has(name) ? importedHelpers.get(name) : undefined;
+        const binding = importedBinding(name, argument);
         if (name && binding) counts.imports.set(name, binding);
       }
       if (
