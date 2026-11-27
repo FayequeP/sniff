@@ -1,5 +1,6 @@
 import {
   additionalFields,
+  errorGuidance,
   FINDING_FIELDS,
   findings,
   MUTANT_FIELDS,
@@ -42,11 +43,8 @@ function render(verdict: Verdict, markdown: boolean): string {
       ];
   if (verdict.error) {
     lines.push(
-      `Run incomplete: ${formatText(verdict.error.code)} — ${formatText(verdict.error.message)}`,
+      `Run incomplete: ${formatText(verdict.error.code)} — ${errorGuidance(verdict.error.code)}`,
     );
-    for (const extra of additionalFields(verdict.error, ["code", "message"], clean)) {
-      lines.push(`${detail}${formatText(extra)}`);
-    }
   }
 
   if (markdown) {
@@ -152,7 +150,7 @@ export function renderText(verdict: Verdict): string {
 export function renderMarkdown(verdict: Verdict): string {
   return truncateBytes(
     render(verdict, true),
-    MAX_MARKDOWN_BYTES,
+    MAX_MARKDOWN_BYTES - 1,
     "\n\n_Summary truncated to fit the GitHub check limit._",
   );
 }

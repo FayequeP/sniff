@@ -93,6 +93,51 @@ describe("buildVerdict", () => {
       error: null,
     });
   });
+
+  it("preserves ordinary multiline error messages and the v1 error shape", () => {
+    const message = "The engine could not start.\nCheck the local installation.";
+    const verdict = buildVerdict({
+      base: "a",
+      head: "b",
+      durationMs: 1,
+      error: { code: "engine_failed", message },
+    });
+    expect(verdict.error).toEqual({ code: "engine_failed", message });
+    expect(Verdict.parse(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
+  });
+
+  it("masks common credential patterns in JSON diagnostics", () => {
+    const verdict = buildVerdict({
+      base: "a",
+      head: "b",
+      durationMs: 1,
+      error: {
+        code: "engine_failed",
+        message:
+          'password="not-a-real-password"\nBearer sample-token-value\nhttps://user:password123@example.test',
+      },
+    });
+    expect(verdict.error?.message).toBe(
+      'password="[redacted]"\nBearer [redacted]\nhttps://user:[redacted]@example.test',
+    );
+    expect(Verdict.parse(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
+  });
+
+  it("bounds JSON diagnostics by Unicode code points including the truncation marker", () => {
+    const make = (message: string) =>
+      buildVerdict({
+        base: "a",
+        head: "b",
+        durationMs: 1,
+        error: { code: "engine_failed", message },
+      }).error?.message ?? "";
+    expect(make("🐕".repeat(2_000))).toBe("🐕".repeat(2_000));
+    const truncated = make(`${"🐕".repeat(2_001)} password=secret-value`);
+    expect(Array.from(truncated)).toHaveLength(2_000);
+    expect(truncated).toMatch(/…\[truncated\]$/);
+    expect(truncated).not.toContain("\uFFFD");
+    expect(truncated).not.toContain("secret-value");
+  });
 });
 
 describe("schema/verdict.v1.json", () => {

@@ -8,7 +8,7 @@ Sniff is a test-integrity gate for pull requests: it runs real mutation testing 
 
 On Linux and macOS, the run budget defaults to 10 minutes; `--max-minutes N` sets a different positive number of minutes. On expiry, Sniff terminates the engine process group, sweeps visible descendants, cleans up the snapshot, and returns `status: "budget_exceeded"` with any completed findings and exit code 2. A partial score is not a pass. Processes that deliberately leave the group by creating a new session or daemonizing can escape cleanup. On Windows, the default run remains unbounded and an explicit budget returns an unsupported-platform error.
 
-Human-readable output uses the verdict, including its code snippets and other project data, without adding environment values. It masks common credential patterns on a best-effort basis, but arbitrary secrets in source cannot be identified reliably; review output before sharing it outside the project.
+Human-readable output uses the verdict, including its code snippets and other project data, without adding environment values, and replaces runtime error details with fixed guidance. Human-readable output and JSON error messages mask common credential patterns; JSON error messages retain diagnostic text but are length-limited. This masking is best effort: arbitrary secrets in source or diagnostics cannot be identified reliably, so review output before sharing it outside the project.
 
 ## Development
 

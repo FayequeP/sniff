@@ -163,7 +163,7 @@ if (process.hrtime.bigint() >= deadline) {
   child.on('exit', (code, sig) => { status = code; signal = sig; exited = true; });
   child.on('close', () => { closed = true; checkTree(); });
   deadlineReached();
-  if (!expired) checkTree();
+  if (!expired) poll = setTimeout(checkTree, 50);
 }
 `;
 
