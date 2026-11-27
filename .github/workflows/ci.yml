@@ -10,12 +10,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && format('{0}-{1}', github.ref, github.event.pull_request.base.ref) || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   changes:
-    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
+    runs-on: &linux_runner
+      - namespace-profile-default
+      - nscloud-cache-allow-commit-from-main
+      - ${{ github.event_name == 'push' && 'nscloud-cache-allow-commit-from-default' || 'nscloud-cache-exp-do-not-commit' }}
     permissions:
       contents: read
       pull-requests: read
@@ -38,17 +41,17 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.draft' 2>/dev/null || true)
-          if [[ "$draft" == true ]]; then
-            echo 'draft=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'draft=false' >> "$GITHUB_OUTPUT"
+          if [[ "$draft" != true && "$draft" != false ]]; then
+            echo '::warning::Could not determine the PR draft status; running the full matrix.'
+            draft=false
           fi
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
 
   node_22:
     name: Node 22
     needs: changes
     if: &run_node ${{ !cancelled() }}
-    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
+    runs-on: *linux_runner
     env:
       NODE_VERSION: "22"
     steps: &node_steps
@@ -61,6 +64,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        continue-on-error: true
         with:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
@@ -83,7 +87,7 @@ jobs:
     name: Node 24
     needs: changes
     if: *run_node
-    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
+    runs-on: *linux_runner
     env:
       NODE_VERSION: "24"
     steps: *node_steps
@@ -92,7 +96,7 @@ jobs:
     name: mutmut on Python 3.11 (ubuntu-latest)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
-    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
+    runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.11"
     steps: &mutmut_steps
@@ -105,6 +109,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        continue-on-error: true
         with:
           cache: pnpm
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -122,7 +127,7 @@ jobs:
     name: mutmut on Python 3.13 (ubuntu-latest)
     needs: changes
     if: &run_full ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.draft != 'true') }}
-    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
+    runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.13"
     steps: *mutmut_steps
@@ -131,7 +136,10 @@ jobs:
     name: mutmut on Python 3.13 (macos-latest)
     needs: changes
     if: *run_full
-    runs-on: [namespace-profile-sniff-macos, nscloud-cache-allow-commit-from-main]
+    runs-on:
+      - namespace-profile-sniff-macos
+      - nscloud-cache-allow-commit-from-main
+      - ${{ github.event_name == 'push' && 'nscloud-cache-allow-commit-from-default' || 'nscloud-cache-exp-do-not-commit' }}
     env:
       PYTHON_VERSION: "3.13"
     steps: *mutmut_steps
