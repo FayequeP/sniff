@@ -7,6 +7,7 @@ import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { ASSERTION_CONTRACT, buildVerdict, type Verdict } from "./verdict.js";
+import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
@@ -99,14 +100,31 @@ export function runCheck(options: CheckOptions): Verdict {
   const mutate = options.mutation !== false;
   const python = sources.filter((file) => classify(file.path)?.language === "py");
   const scripts = sources.filter((file) => !python.includes(file));
+  const needsPythonWeakening = diff.files.some(
+    (file) =>
+      file.path.endsWith(".py") ||
+      isPythonConfig(file.path) ||
+      (file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))),
+  );
   let stryker: ReturnType<typeof runStryker> | undefined;
   let mutmut: ReturnType<typeof runMutmut> | undefined;
+  let weakening: ReturnType<typeof pythonWeakening> | undefined;
   try {
-    if (mutate && sources.length > 0) {
+    if ((mutate && sources.length > 0) || needsPythonWeakening) {
       withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) => {
-        if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts });
-        if (python.length > 0) {
-          mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python });
+        if (needsPythonWeakening) {
+          weakening = pythonWeakening({
+            root: at.root,
+            base: diff.base,
+            head: options.head ? diff.head : undefined,
+            files: diff.files,
+          });
+        }
+        if (mutate) {
+          if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts });
+          if (python.length > 0) {
+            mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python });
+          }
         }
       });
     }
@@ -116,6 +134,8 @@ export function runCheck(options: CheckOptions): Verdict {
       ...common,
       base: diff.base,
       head: diff.head,
+      weakening: census?.findings,
+      census: census?.census,
       error: { code: "git", message: (error as Error).message },
       durationMs: elapsed(),
     });
@@ -129,6 +149,16 @@ export function runCheck(options: CheckOptions): Verdict {
   );
   const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
     results.reduce((sum, result) => sum + result.counts[key], 0);
+  const staticFindings = (weakening?.findings ?? []).map((finding) => ({
+    ...finding,
+    severity:
+      finding.rule === "assertion_loosened"
+        ? ("error" as const)
+        : finding.severity === "error"
+          ? ("warning" as const)
+          : finding.severity,
+  }));
+  const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
 
   return buildVerdict({
     ...common,
@@ -143,9 +173,10 @@ export function runCheck(options: CheckOptions): Verdict {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
-    weakening: census?.findings,
+    weakening: [...staticFindings, ...(census?.findings ?? [])],
     census: census?.census,
-    error: census?.error ?? results.find((result) => result.error)?.error ?? null,
+    error:
+      census?.error?.code === "test_failed" ? census.error : (engineError ?? census?.error ?? null),
     durationMs: elapsed(),
   });
 }

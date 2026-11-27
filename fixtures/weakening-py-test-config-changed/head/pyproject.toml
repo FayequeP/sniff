@@ -1,0 +1,9 @@
+[project]
+name = "weakening-py"
+version = "0.0.0"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q -p no:randomly --deselect tests/test_calc.py::test_divide"
