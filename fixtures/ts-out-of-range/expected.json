@@ -1,5 +1,5 @@
 {
   "status": "pass",
   "survivors": [],
-  "rules": []
+  "rules": ["weakening_unverified"]
 }
