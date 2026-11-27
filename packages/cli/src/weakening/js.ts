@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { basename, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -70,10 +70,11 @@ interface Counts {
   proofBody: Node | null;
   proofContext: string | null;
   proofWrites: boolean;
-  opaqueMatchers: { target: string; signature: string }[];
+  opaqueMatchers: { target: string; signature: string; chaiBoolean?: boolean }[];
   matchers: {
     target: string;
     signature: string;
+    context: string;
     subjectText: string | null;
     node: Node;
     name: string;
@@ -90,7 +91,8 @@ interface Counts {
 interface AssertionBindings {
   expect: Set<string>;
   assert: Set<string>;
-  assertFunctions: Set<string>;
+  nodeAssert: Set<string>;
+  assertFunctions: Map<string, string>;
 }
 
 interface TableMutation {
@@ -184,6 +186,19 @@ const MODIFIERS = new Set([
 const STRICT_MATCHERS = new Set(["toBe", "toEqual", "toStrictEqual", "toHaveBeenCalledWith"]);
 const LOOSE_MATCHERS = new Set(["toBeDefined", "toBeTruthy", "toBeFalsy", "toHaveBeenCalled"]);
 const THROW_MATCHERS = new Set(["toThrow", "toThrowError"]);
+const SYNCHRONOUS_MATCHERS = new Set([
+  ...STRICT_MATCHERS,
+  ...LOOSE_MATCHERS,
+  ...THROW_MATCHERS,
+  "toMatchObject",
+  "toHaveBeenCalledTimes",
+  "toHaveReturned",
+  "toHaveReturnedTimes",
+  "toHaveReturnedWith",
+  "toBeNull",
+  "toBeUndefined",
+  "toBeNaN",
+]);
 const CONTEXT_ASSERTIONS = new Set([
   "assert",
   "is",
@@ -291,13 +306,46 @@ export function jsWeakening(
       files.push({ path, base, head, basePath });
     }
   }
+  const symlinkCache = new Map<"base" | "head", Set<string>>();
+  const traversesSymlink = (candidate: string, side: "base" | "head"): boolean => {
+    try {
+      let links = symlinkCache.get(side);
+      if (!links) {
+        const entries =
+          side === "head" && workingTree
+            ? git(diff.root, ["ls-files", "--stage", "-z"])
+            : git(diff.root, ["ls-tree", "-r", "-z", side === "base" ? diff.base : diff.head]);
+        links = new Set(
+          entries
+            .split("\0")
+            .filter((entry) => entry.startsWith("120000 "))
+            .map((entry) => entry.slice(entry.indexOf("\t") + 1)),
+        );
+        symlinkCache.set(side, links);
+      }
+      let path = "";
+      for (const part of candidate.split("/")) {
+        path = path ? `${path}/${part}` : part;
+        if (links.has(path)) return true;
+        if (side === "head" && workingTree) {
+          const entry = lstatSync(join(diff.root, path), { throwIfNoEntry: false });
+          if (entry?.isSymbolicLink()) return true;
+        }
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
   const moduleCache = new Map<string, string | null>();
   const readSource = (candidate: string, side: "base" | "head"): string | null => {
     const key = `${side}:${candidate}`;
     if (!moduleCache.has(key)) {
       let source: string | null = null;
       try {
-        if (side === "head" && workingTree) {
+        if (traversesSymlink(candidate, side)) {
+          source = null;
+        } else if (side === "head" && workingTree) {
           const root = realpathSync(diff.root);
           const actual = realpathSync(join(root, candidate));
           const within = relative(root, actual);
@@ -334,6 +382,7 @@ export function jsWeakening(
         ];
     const found: { path: string; source: string }[] = [];
     for (const candidate of candidates) {
+      if (traversesSymlink(candidate, side)) return null;
       const source = readSource(candidate, side);
       if (source !== null) found.push({ path: candidate, source });
       if (candidate === target && found.length) return found[0] ?? null;
@@ -443,7 +492,7 @@ export function jsWeakening(
       paths: new Set(),
     };
     for (const path of new Set(paths.split("\0").filter(Boolean))) {
-      if (/(?:^|\/)node_modules\//.test(path)) {
+      if (/(?:^|\/)node_modules(?:\/|$)/.test(path)) {
         result.uncertain = true;
         continue;
       }
@@ -464,7 +513,11 @@ export function jsWeakening(
       if (!isPackage && !isTsconfig) continue;
       result.paths.add(path);
       const source = readSource(path, side);
-      if (source === null) continue;
+      if (source === null) {
+        result.uncertain = true;
+        if (isTsconfig) result.relativeUncertain = true;
+        continue;
+      }
       let data: unknown;
       try {
         data = JSON.parse(source);
@@ -1421,10 +1474,19 @@ export function analyzeJsTests(
           );
         }
       }
-      const loosening =
-        then && now.unverified.size === 0 && then.unverified.size === 0
-          ? matcherLoosening(then, now, !test.virtual && !previous?.virtual)
-          : null;
+      const verifiedMatchers = now.unverified.size === 0 && then?.unverified.size === 0;
+      const loosening = then
+        ? matcherLoosening(then, now, !test.virtual && !previous?.virtual)
+        : null;
+      const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
+      if (
+        loosening === "unverified" ||
+        (!verifiedMatchers && (loosening === "proven" || loosening === "possible"))
+      ) {
+        const generated =
+          test.virtual && !test.parameterized && unverified.has(JSON.stringify([path, null]));
+        warn(path, test.line, generated ? null : test.id, "changed assertion strength");
+      }
       if (loosening === "changed_setup") {
         report(
           path,
@@ -1435,11 +1497,9 @@ export function analyzeJsTests(
           "a retained strict matcher has changed test setup; its inputs could not be verified statically",
         );
       }
-      const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
       if (
         then &&
-        now.unverified.size === 0 &&
-        then.unverified.size === 0 &&
+        verifiedMatchers &&
         (loosening === "proven" ||
           loosening === "possible" ||
           (aggregateLoosening && loosening !== "retained"))
@@ -1946,7 +2006,7 @@ function matcherLoosening(
   before: Counts,
   after: Counts,
   warnUnmatched: boolean,
-): "proven" | "possible" | "retained" | "changed_setup" | null {
+): "proven" | "possible" | "unverified" | "retained" | "changed_setup" | null {
   const remaining = [...after.matchers];
   const opaque = [...after.opaqueMatchers];
   const sameOtherBody = (old: Counts["matchers"][number], next: Counts["matchers"][number]) => {
@@ -1972,29 +2032,107 @@ function matcherLoosening(
         proofShape(after.proofBody, new Set([next.node]))
     );
   };
-  for (const previous of before.opaqueMatchers) {
-    const index = opaque.findIndex((next) => next.signature === previous.signature);
-    if (index >= 0) opaque.splice(index, 1);
-  }
   const removed = before.matchers.flatMap((matcher, position) => {
     const index = remaining.findIndex((next) => next.signature === matcher.signature);
-    if (index < 0) return [{ matcher, position }];
-    remaining.splice(index, 1);
+    if (index >= 0) {
+      remaining.splice(index, 1);
+      return [];
+    }
+    const opaqueIndex = opaque.findIndex((next) => next.signature === matcher.signature);
+    if (opaqueIndex < 0) return [{ matcher, position }];
+    if (
+      opaque[opaqueIndex]?.chaiBoolean &&
+      (before.proofContext === null || before.proofContext !== after.proofContext)
+    )
+      return [{ matcher, position }];
+    opaque.splice(opaqueIndex, 1);
     return [];
   });
+  const removedOpaque = before.opaqueMatchers.filter((previous) => {
+    const index = opaque.findIndex((next) => next.signature === previous.signature);
+    if (index >= 0) {
+      opaque.splice(index, 1);
+      return false;
+    }
+    const directIndex = remaining.findIndex((next) => next.signature === previous.signature);
+    if (directIndex < 0) return true;
+    if (
+      previous.chaiBoolean &&
+      (before.proofContext === null || before.proofContext !== after.proofContext)
+    )
+      return true;
+    remaining.splice(directIndex, 1);
+    return false;
+  });
+  const weaker = (old: Counts["matchers"][number], next: Counts["matchers"][number]) => {
+    const sameExpected =
+      old.arguments === 1 &&
+      next.arguments === 1 &&
+      old.expected !== null &&
+      old.expected === next.expected;
+    const ladder =
+      (old.name === "toStrictEqual" &&
+        (next.name === "toEqual" || next.name === "toMatchObject")) ||
+      (old.name === "toEqual" && next.name === "toMatchObject") ||
+      (old.name === "toBe" && (next.name === "toEqual" || next.name === "toStrictEqual"));
+    const countToPresence =
+      (old.name === "toHaveBeenCalledTimes" && next.name === "toHaveBeenCalled") ||
+      (old.name === "toHaveReturnedTimes" && next.name === "toHaveReturned");
+    return (
+      (ladder &&
+        sameExpected &&
+        !old.primitive &&
+        !next.primitive &&
+        (next.name !== "toMatchObject" || old.objectExpected)) ||
+      (old.name === "toHaveBeenCalledWith" &&
+        next.name === "toHaveBeenCalled" &&
+        next.arguments === 0) ||
+      (old.name === "toHaveReturnedWith" &&
+        old.arguments === 1 &&
+        next.name === "toHaveReturned" &&
+        next.arguments === 0) ||
+      (countToPresence && old.positiveInteger && old.arguments === 1 && next.arguments === 0) ||
+      (old.name === "toBeNull" &&
+        old.arguments === 0 &&
+        next.arguments === 0 &&
+        (next.name === "toBeDefined" || next.name === "toBeFalsy")) ||
+      ((old.name === "toBeUndefined" || old.name === "toBeNaN") &&
+        old.arguments === 0 &&
+        next.name === "toBeFalsy" &&
+        next.arguments === 0) ||
+      (old.name === "toBeTruthy" &&
+        old.arguments === 0 &&
+        next.name === "toBeDefined" &&
+        next.arguments === 0) ||
+      (THROW_MATCHERS.has(old.name) &&
+        old.arguments > 0 &&
+        THROW_MATCHERS.has(next.name) &&
+        next.arguments === 0) ||
+      (["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
+        old.arguments === 1 &&
+        next.arguments === 0 &&
+        ((next.name === "toBeDefined" && old.defined) ||
+          (next.name === "toBeTruthy" && old.truthy === true) ||
+          (next.name === "toBeFalsy" && old.truthy === false)))
+    );
+  };
   const retained = (old: Counts["matchers"][number]) =>
     after.matchers.find(
       (next) =>
         old.target === next.target &&
         (old.signature === next.signature ||
-          (old.arguments === 1 &&
-            next.arguments === 1 &&
-            old.expected !== null &&
-            old.expected === next.expected &&
-            ["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
-            ["toBe", "toEqual", "toStrictEqual"].includes(next.name) &&
-            ((old.primitive && next.primitive) ||
-              (old.name === "toEqual" && next.name === "toStrictEqual")))),
+          (before.proofContext !== null &&
+            before.proofContext === after.proofContext &&
+            old.context === next.context &&
+            (weaker(next, old) ||
+              (old.arguments === 1 &&
+                next.arguments === 1 &&
+                old.expected !== null &&
+                old.expected === next.expected &&
+                ["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
+                ["toBe", "toEqual", "toStrictEqual"].includes(next.name) &&
+                old.primitive &&
+                next.primitive)))),
     );
   const sameContext = (old: Counts["matchers"][number], next: Counts["matchers"][number]) => {
     if (
@@ -2054,41 +2192,7 @@ function matcherLoosening(
         (old.name === "toHaveReturnedTimes" && next.name === "toHaveReturned");
       if (countToPresence && (!old.positiveInteger || old.arguments !== 1 || next.arguments !== 0))
         possible = true;
-      const loosened =
-        (ladder &&
-          sameExpected &&
-          !old.primitive &&
-          !next.primitive &&
-          (next.name !== "toMatchObject" || old.objectExpected)) ||
-        (old.name === "toHaveBeenCalledWith" &&
-          next.name === "toHaveBeenCalled" &&
-          next.arguments === 0) ||
-        (old.name === "toHaveReturnedWith" &&
-          old.arguments === 1 &&
-          next.name === "toHaveReturned" &&
-          next.arguments === 0) ||
-        (countToPresence && old.positiveInteger && old.arguments === 1 && next.arguments === 0) ||
-        (old.name === "toBeNull" &&
-          old.arguments === 0 &&
-          next.arguments === 0 &&
-          (next.name === "toBeDefined" || next.name === "toBeFalsy")) ||
-        ((old.name === "toBeUndefined" || old.name === "toBeNaN") &&
-          old.arguments === 0 &&
-          next.name === "toBeFalsy" &&
-          next.arguments === 0) ||
-        (old.name === "toBeTruthy" &&
-          old.arguments === 0 &&
-          next.name === "toBeDefined" &&
-          next.arguments === 0) ||
-        (THROW_MATCHERS.has(old.name) &&
-          old.arguments > 0 &&
-          THROW_MATCHERS.has(next.name) &&
-          next.arguments === 0) ||
-        (["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
-          ((next.name === "toBeDefined" && old.defined) ||
-            (next.name === "toBeTruthy" && old.truthy === true) ||
-            (next.name === "toBeFalsy" && old.truthy === false)));
-      if (!loosened) continue;
+      if (!weaker(old, next)) continue;
       const ambiguous =
         removed.some(
           (other) =>
@@ -2122,6 +2226,11 @@ function matcherLoosening(
   )
     possible = true;
   if (possible) return "possible";
+  if (
+    (remaining.length > 0 || opaque.length > 0) &&
+    (removed.some(({ matcher }) => !retained(matcher)) || removedOpaque.length > 0)
+  )
+    return "unverified";
   const strict = before.matchers.filter(
     (matcher) =>
       STRICT_MATCHERS.has(matcher.name) ||
@@ -2769,7 +2878,8 @@ function scan(
   const bindings: AssertionBindings = {
     expect: new Set(["expect"]),
     assert: new Set(["assert"]),
-    assertFunctions: new Set(),
+    nodeAssert: new Set(),
+    assertFunctions: new Map(),
   };
   const functions = new Map<string, Fn | null>();
   const collect = (
@@ -2938,14 +3048,19 @@ function scan(
       for (const specifier of node.specifiers) {
         if (specifier.type !== "ImportSpecifier") {
           bindings.assert.add(specifier.local.name);
+          bindings.nodeAssert.add(specifier.local.name);
           continue;
         }
         const name =
           specifier.imported.type === "Identifier"
             ? specifier.imported.name
             : specifier.imported.value;
-        if (NODE_ASSERT_FUNCTIONS.has(name)) bindings.assertFunctions.add(specifier.local.name);
-        if (name === "strict") bindings.assert.add(specifier.local.name);
+        if (NODE_ASSERT_FUNCTIONS.has(name))
+          bindings.assertFunctions.set(specifier.local.name, name);
+        if (name === "strict") {
+          bindings.assert.add(specifier.local.name);
+          bindings.nodeAssert.add(specifier.local.name);
+        }
       }
     } else if (
       node.type === "VariableDeclarator" &&
@@ -4705,8 +4820,60 @@ function measure(
       if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return undefined;
       if (typeof value === "bigint") return ["<bigint>", value.toString()];
       if (key === "arguments" && this === expectation && value.length === 2) return [value[0]];
+      if (key === "callee" && this === expectation) {
+        const modifier = memberPath(value)?.at(-1);
+        return modifier === "soft" || modifier === "poll" ? `<expect>.${modifier}` : "<expect>";
+      }
       return value;
     });
+  const booleanAssertion = (
+    target: Node,
+    value: boolean,
+    expectation: CallExpression | OptionalCallExpression,
+  ) => {
+    const modifier = memberPath(expectation.callee)?.at(-1);
+    return JSON.stringify([
+      "boolean assertion",
+      canonical(target),
+      value,
+      modifier === "soft" || modifier === "poll" ? modifier : null,
+    ]);
+  };
+  const parents = new WeakMap<Node, Node>();
+  const recordParents = (node: Node) => {
+    for (const child of children(node)) {
+      parents.set(child, node);
+      recordParents(child);
+    }
+  };
+  recordParents(body);
+  const assertionContext = (node: Node, knownSynchronous = false) => {
+    const parts: string[] = [];
+    const synchronous =
+      knownSynchronous ||
+      (node.type === "CallExpression" &&
+        node.callee.type === "MemberExpression" &&
+        !node.callee.computed &&
+        node.callee.property.type === "Identifier" &&
+        node.callee.object.type === "CallExpression" &&
+        isExpectCall(node.callee.object, bindings) &&
+        !["soft", "poll"].includes(memberPath(node.callee.object.callee)?.at(-1) ?? "") &&
+        SYNCHRONOUS_MATCHERS.has(node.callee.property.name));
+    let child = node;
+    while (child !== body) {
+      const parent = parents.get(child);
+      if (!parent) break;
+      if (
+        parent.type !== "BlockStatement" &&
+        !(synchronous && parent.type === "ExpressionStatement" && child === node)
+      )
+        parts.push(proofShape(parent, new Set([child])));
+      child = parent;
+    }
+    return JSON.stringify(parts);
+  };
+  const assertionSignature = (node: Node, signature: string, knownSynchronous = false) =>
+    JSON.stringify([signature, assertionContext(node, knownSynchronous)]);
   const literalMessage = (node: Node | undefined) =>
     node?.type === "StringLiteral" ||
     (node?.type === "TemplateLiteral" && node.expressions.length === 0);
@@ -4733,6 +4900,7 @@ function measure(
   const bindings: AssertionBindings = {
     expect: new Set(fileBindings.expect),
     assert: fileBindings.assert,
+    nodeAssert: fileBindings.nodeAssert,
     assertFunctions: fileBindings.assertFunctions,
   };
   const parameter = parameters[contextIndex];
@@ -4887,7 +5055,15 @@ function measure(
         if (target) {
           counts.matchers.push({
             target: canonical(target),
-            signature: canonical(node, node.callee.object),
+            signature: assertionSignature(
+              node,
+              node.callee.property.name === "toBe" &&
+                node.arguments.length === 1 &&
+                node.arguments[0]?.type === "BooleanLiteral"
+                ? booleanAssertion(target, node.arguments[0].value, node.callee.object)
+                : canonical(node, node.callee.object),
+            ),
+            context: assertionContext(node),
             subjectText: subjectText(node.callee.object),
             node,
             name: node.callee.property.name,
@@ -4930,14 +5106,30 @@ function measure(
           expectArguments(root) &&
           (node.callee.object !== root ||
             root.callee.type !== "Identifier" ||
-            root.callee.name !== "expect")
+            root.callee.name !== "expect" ||
+            node.callee.computed ||
+            node.type === "OptionalCallExpression" ||
+            node.callee.type === "OptionalMemberExpression")
         ) {
           const target = root.arguments[0];
-          if (target)
+          if (target) {
+            const directBoolean =
+              node.callee.object === root &&
+              !node.callee.computed &&
+              node.callee.property.type === "Identifier" &&
+              node.callee.property.name === "toBe" &&
+              node.arguments.length === 1 &&
+              node.arguments[0]?.type === "BooleanLiteral";
             counts.opaqueMatchers.push({
               target: canonical(target),
-              signature: canonical(node, root),
+              signature: assertionSignature(
+                node,
+                directBoolean && node.arguments[0]?.type === "BooleanLiteral"
+                  ? booleanAssertion(target, node.arguments[0].value, root)
+                  : canonical(node, root),
+              ),
             });
+          }
         }
       }
       const assertionPath = memberPath(node.callee);
@@ -4954,9 +5146,19 @@ function measure(
             assertionPath?.[0] === context &&
             CONTEXT_ASSERTIONS.has(assertionPath[1] ?? "")))
       ) {
+        const method =
+          bindings.assertFunctions.get(assertionName) ??
+          (assertionPath?.length === 2 && bindings.nodeAssert.has(assertionPath[0] ?? "")
+            ? assertionPath[1]
+            : undefined);
         counts.opaqueMatchers.push({
           target: canonical(node.arguments[0]),
-          signature: canonical(node),
+          signature: assertionSignature(
+            node,
+            method && ["strictEqual", "notStrictEqual"].includes(method)
+              ? JSON.stringify(["node:assert", method, node.arguments.map((arg) => canonical(arg))])
+              : canonical(node),
+          ),
         });
       }
       const root = memberPath(node.callee)?.[0];
@@ -5048,6 +5250,41 @@ function measure(
       isExpectChain(node.object, bindings)
     ) {
       counts.assertions++;
+      let root: Node = node.object;
+      while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
+        root = root.object;
+      if (
+        (root.type === "CallExpression" || root.type === "OptionalCallExpression") &&
+        expectArguments(root) &&
+        root.arguments[0]
+      ) {
+        const be = node.object;
+        const to =
+          be.type === "MemberExpression" &&
+          !be.computed &&
+          be.property.type === "Identifier" &&
+          be.property.name === "be"
+            ? be.object
+            : null;
+        const exactBoolean =
+          (node.property.name === "true" || node.property.name === "false") &&
+          to?.type === "MemberExpression" &&
+          !to.computed &&
+          to.property.type === "Identifier" &&
+          to.property.name === "to" &&
+          to.object === root;
+        counts.opaqueMatchers.push({
+          target: canonical(root.arguments[0]),
+          chaiBoolean: exactBoolean,
+          signature: assertionSignature(
+            node,
+            exactBoolean
+              ? booleanAssertion(root.arguments[0], node.property.name === "true", root)
+              : canonical(node, root),
+            exactBoolean,
+          ),
+        });
+      }
     }
     if (
       node !== body &&
