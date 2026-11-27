@@ -65,6 +65,12 @@ describe("decideStatus", () => {
     );
   });
 
+  it("stays skipped when the only findings are info-level", () => {
+    expect(decideStatus({ ...base, score: score(0, 0), weakening: [finding("info")] })).toBe(
+      "skipped",
+    );
+  });
+
   it("reports error before anything else", () => {
     expect(
       decideStatus({

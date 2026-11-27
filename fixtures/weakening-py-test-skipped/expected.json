@@ -1,0 +1,6 @@
+{
+  "status": "fail",
+  "rules": [
+    "test_skipped"
+  ]
+}
