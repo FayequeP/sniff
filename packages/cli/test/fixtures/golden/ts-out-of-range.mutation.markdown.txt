@@ -24,7 +24,8 @@ Weakening errors — restore the test or justify the change:
 - None reported.
 
 Verify warnings and informational findings:
-- None reported.
+- src/classify.test.ts:15 weakening_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
+  Test: src/classify.test.ts (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".</pre>
 </details>
@@ -36,4 +37,5 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - None reported.
 
 ## Verify
-- None reported.
+- src/classify.test.ts:15 — weakening\_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
+  - Test: src/classify.test.ts (dynamic test name)
