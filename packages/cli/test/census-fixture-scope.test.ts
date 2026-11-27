@@ -42,4 +42,52 @@ describe.skipIf(!hasPytest)("changed pytest fixture scope", { timeout: 60_000 },
       }),
     );
   });
+
+  it("does not let unrelated nested pyproject metadata bypass root testpaths", () => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\ntestpaths = tests\n");
+    repo.write("tests/test_real.py", "def test_real():\n    assert True\n");
+    repo.write("examples/project/pyproject.toml", '[project]\nname = "example"\n');
+    repo.write("examples/project/test_demo.py", "def test_demo():\n    assert True\n");
+    const base = repo.commit("base");
+    repo.remove("examples/project/test_demo.py");
+    expect(runCheck({ cwd: repo.dir, base, mutation: false })).toMatchObject({
+      status: "skipped",
+      weakening: [],
+      error: null,
+    });
+  });
+
+  it("censuses custom pytest filenames outside conventional test directories", () => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\npython_files = check_*.py\ntestpaths = checks\n");
+    repo.write("checks/check_math.py", "def test_math():\n    assert True\n    assert 2 == 2\n");
+    const base = repo.commit("base");
+    repo.write("checks/check_math.py", "def test_math():\n    assert True\n");
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({
+      status: "fail",
+      error: null,
+      census: {
+        base: { tests: [{ file: "checks/check_math.py", assertions: 2 }] },
+        head: { tests: [{ file: "checks/check_math.py", assertions: 1 }] },
+      },
+    });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
+  });
+
+  it("uses a nested project's pytest filename configuration", () => {
+    repo = createRepo();
+    repo.write("project/pytest.ini", "[pytest]\npython_files = verify_*.py\ntestpaths = checks\n");
+    repo.write("project/checks/verify_math.py", "def test_math():\n    assert True\n");
+    const base = repo.commit("base");
+    repo.remove("project/checks/verify_math.py");
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "fail", error: null });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_deleted", severity: "error", test: "test_math" }),
+    );
+  });
 });

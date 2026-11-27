@@ -1,10 +1,22 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 let repo: Repo;
 let base: string;
+
+const vitestPackage = dirname(createRequire(import.meta.url).resolve("vitest/package.json"));
+const testFile = "import { expect, test } from 'vitest';\ntest('x', () => expect(1).toBe(1));\n";
+const vitestDependency = { devDependencies: { vitest: "*" } };
+
+function installVitest() {
+  repo.write(".gitignore", "node_modules\n");
+  mkdirSync(join(repo.dir, "node_modules"), { recursive: true });
+  symlinkSync(vitestPackage, join(repo.dir, "node_modules/vitest"));
+}
 
 beforeEach(() => {
   repo = createRepo();
@@ -14,7 +26,7 @@ beforeEach(() => {
 
 afterEach(() => repo.cleanup());
 
-describe("runCheck", () => {
+describe("runCheck", { timeout: 30_000 }, () => {
   it("emits a skipped verdict with --no-mutation", () => {
     repo.write("src/a.ts", "export const a = 2;\n");
     const head = repo.commit("head");
@@ -35,9 +47,23 @@ describe("runCheck", () => {
   });
 
   it("is skipped when only tests and non-code files changed", () => {
-    repo.write("src/a.test.ts", "it('x', () => {});\n");
+    installVitest();
+    repo.write("package.json", JSON.stringify(vitestDependency));
+    repo.write("src/a.test.ts", testFile);
     repo.write("README.md", "hi\n");
-    expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
+    expect(runCheck({ cwd: repo.dir, base })).toMatchObject({
+      status: "pass",
+      error: null,
+      score: { killed: 0, survived: 0, killRate: null },
+      tool: { engines: {} },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: {
+          state: "ok",
+          tests: [{ file: "src/a.test.ts", name: "x", status: "passed", assertions: 1 }],
+        },
+      },
+    });
   });
 
   it("keeps a config-only change out of mutation scope", () => {
@@ -47,19 +73,56 @@ describe("runCheck", () => {
   });
 
   it("honours sniff.testGlobs from the root package.json", () => {
-    repo.write("package.json", JSON.stringify({ sniff: { testGlobs: ["src/**"] } }));
-    repo.write("src/a.ts", "export const a = 2;\n");
-    expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
+    installVitest();
+    repo.write(
+      "package.json",
+      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["src/**"] } }),
+    );
+    repo.write("vitest.config.mjs", "export default { test: { include: ['src/**'] } };\n");
+    repo.write("src/a.ts", testFile);
+    expect(runCheck({ cwd: repo.dir, base })).toMatchObject({
+      status: "pass",
+      error: null,
+      score: { killed: 0, survived: 0, killRate: null },
+      tool: { engines: {} },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: {
+          state: "ok",
+          tests: [{ file: "src/a.ts", name: "x", status: "passed", assertions: 1 }],
+        },
+      },
+    });
+    repo.write("package.json", JSON.stringify(vitestDependency));
+    expect(runCheck({ cwd: repo.dir, base }).error?.code).toBe("engine_missing");
   });
 
   it("reads sniff.testGlobs from the head commit when --head is explicit", () => {
-    repo.write("src/a.ts", "export const a = 2;\n");
+    installVitest();
+    repo.write("package.json", JSON.stringify(vitestDependency));
+    repo.write("vitest.config.mjs", "export default { test: { include: ['src/**'] } };\n");
+    repo.write("src/a.ts", testFile);
     repo.commit("head");
-    repo.write("package.json", JSON.stringify({ sniff: { testGlobs: ["src/**"] } }));
+    repo.write(
+      "package.json",
+      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["src/**"] } }),
+    );
     expect(runCheck({ cwd: repo.dir, base, head: "HEAD" }).error?.code).toBe("engine_missing");
 
     repo.commit("config at head");
-    expect(runCheck({ cwd: repo.dir, base, head: "HEAD" }).status).toBe("skipped");
+    expect(runCheck({ cwd: repo.dir, base, head: "HEAD" })).toMatchObject({
+      status: "pass",
+      error: null,
+      score: { killed: 0, survived: 0, killRate: null },
+      tool: { engines: {} },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: {
+          state: "ok",
+          tests: [{ file: "src/a.ts", name: "x", status: "passed", assertions: 1 }],
+        },
+      },
+    });
   });
 
   it.skipIf(process.getuid?.() === 0)(

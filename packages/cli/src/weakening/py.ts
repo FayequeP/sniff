@@ -64,7 +64,7 @@ export const DEFAULT_DISCOVERY: Discovery = {
   testpaths: [],
 };
 
-const PYTEST_CONFIGS = [
+export const PYTEST_CONFIGS = [
   "pytest.toml",
   ".pytest.toml",
   "pytest.ini",
@@ -73,6 +73,17 @@ const PYTEST_CONFIGS = [
   "tox.ini",
   "setup.cfg",
 ];
+
+export function hasPytestConfig(configs: Record<string, string>): boolean {
+  return (
+    ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini"].some((name) => name in configs) ||
+    /^\s*\[\s*tool\s*\.\s*["']?pytest["']?(?:\s*\.\s*["']?ini_options["']?)?\s*\]/m.test(
+      configs["pyproject.toml"] ?? "",
+    ) ||
+    /^\s*\[\s*pytest\s*\]/m.test(configs["tox.ini"] ?? "") ||
+    /^\s*\[\s*tool:pytest\s*\]/m.test(configs["setup.cfg"] ?? "")
+  );
+}
 
 interface PyTest {
   name: string;

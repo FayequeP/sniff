@@ -8,6 +8,7 @@ import {
   type VerdictError,
   type WeakeningFinding,
 } from "../verdict.js";
+import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
 import { type Workspace, withCensusWorkspace } from "../workspace.js";
 import { compareCensus } from "./compare.js";
 import { runJsCensus } from "./js.js";
@@ -47,8 +48,29 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
 
   return withCensusWorkspace(options.root, options.cwd, options.base, false, (baseAt) =>
     withCensusWorkspace(options.root, options.cwd, options.head, options.workingTree, (headAt) => {
-      const base = runSide(baseAt, [...baseFiles], options.root);
-      const head = runSide(headAt, [...headFiles], options.root);
+      const { evidence: base, consideredFiles: baseConsidered } = runSide(
+        baseAt,
+        [...baseFiles],
+        options.root,
+      );
+      const { evidence: head, consideredFiles: headConsidered } = runSide(
+        headAt,
+        [...headFiles],
+        options.root,
+      );
+      const fixtureChanged = options.files.some((changed) =>
+        [changed.oldPath ?? changed.path, changed.path].some(
+          (path) => path.split("/").at(-1) === "conftest.py",
+        ),
+      );
+      if (
+        base.state === "ok" &&
+        head.state === "ok" &&
+        !baseConsidered.size &&
+        !headConsidered.size &&
+        !fixtureChanged
+      )
+        return undefined;
       const census: Census = {
         assertionContract: ASSERTION_CONTRACT,
         base,
@@ -99,7 +121,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
           const noTests =
             !base.tests.some((test) => test.file === before) &&
             !head.tests.some((test) => test.file === changed.path);
-          if (!fixture && !noTests) continue;
+          const considered = baseConsidered.has(before) || headConsidered.has(changed.path);
+          if (!fixture && (!noTests || !considered)) continue;
           const message = fixture
             ? "A changed pytest fixture can affect unchanged test files outside the census scope."
             : "The affected file contained no observed tests on either side; its effect on other files is unknown.";
@@ -133,8 +156,13 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
   );
 }
 
-function runSide(at: Workspace, files: string[], originRoot: string): CensusRun {
+function runSide(
+  at: Workspace,
+  files: string[],
+  originRoot: string,
+): { evidence: CensusRun; consideredFiles: Set<string> } {
   const result: CensusRun = { tests: [], focused: [], state: "ok", reason: null };
+  const consideredFiles = new Set<string>();
   const groups = new Map<string, { runner: Runner; cwd: string; files: string[] }>();
   const reasons: string[] = [];
   const mark = (state: CensusRun["state"], reason: string) => {
@@ -164,6 +192,11 @@ function runSide(at: Workspace, files: string[], originRoot: string): CensusRun 
         group.runner === "pytest"
           ? runPytestCensus(request)
           : runJsCensus({ ...request, runner: group.runner });
+      const observed =
+        group.runner === "pytest"
+          ? (run as CensusRun & { consideredFiles?: string[] }).consideredFiles
+          : group.files;
+      for (const file of observed ?? []) consideredFiles.add(file);
     } catch (error) {
       mark("unverified", `${group.runner}: ${(error as Error).message}`);
       continue;
@@ -174,7 +207,7 @@ function runSide(at: Workspace, files: string[], originRoot: string): CensusRun 
     else if (run.reason) reasons.push(`${group.runner}: ${run.reason}`);
   }
   result.reason = reasons.length ? reasons.join("; ") : null;
-  return result;
+  return { evidence: result, consideredFiles };
 }
 
 function findProject(at: Workspace, file: string): { runner: Runner; cwd: string } | string {
@@ -183,17 +216,13 @@ function findProject(at: Workspace, file: string): { runner: Runner; cwd: string
   const isPython = file.endsWith(".py");
   while (inside(at.root, dir)) {
     if (isPython) {
-      if (
-        [
-          "pytest.toml",
-          ".pytest.toml",
-          "pytest.ini",
-          ".pytest.ini",
-          "pyproject.toml",
-          "tox.ini",
-          "setup.cfg",
-        ].some((name) => existsSync(join(dir, name)))
-      ) {
+      const configs = Object.fromEntries(
+        PYTEST_CONFIGS.flatMap((name) => {
+          const path = join(dir, name);
+          return existsSync(path) ? [[name, readFileSync(path, "utf8")]] : [];
+        }),
+      );
+      if (hasPytestConfig(configs)) {
         return { runner: "pytest", cwd: dir };
       }
     } else {

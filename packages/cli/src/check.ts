@@ -1,13 +1,20 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { z } from "zod";
 import { runCensus } from "./census/index.js";
-import { createClassifier } from "./classify.js";
+import { type Classification, createClassifier } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { ASSERTION_CONTRACT, buildVerdict, type Verdict } from "./verdict.js";
-import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
+import {
+  discover,
+  hasPytestConfig,
+  isCollected,
+  isPythonConfig,
+  PYTEST_CONFIGS,
+  pythonWeakening,
+} from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
@@ -51,10 +58,31 @@ export function runCheck(options: CheckOptions): Verdict {
     });
   }
 
-  const classify = createClassifier(
-    options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined),
-  );
-  const classifyBase = createClassifier(options.testGlobs ?? readTestGlobs(diff.root, diff.base));
+  const headGlobs =
+    options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined);
+  const baseGlobs = options.testGlobs ?? readTestGlobs(diff.root, diff.base);
+  const headClassifier = createClassifier(headGlobs);
+  const baseClassifier = createClassifier(baseGlobs);
+  const headPython =
+    !headGlobs &&
+    diff.files.some(
+      (file) =>
+        headClassifier(file.path)?.language === "py" &&
+        headClassifier(file.path)?.role === "source",
+    );
+  const basePython =
+    !baseGlobs &&
+    diff.files.some(
+      (file) =>
+        baseClassifier(file.oldPath ?? file.path)?.language === "py" &&
+        baseClassifier(file.oldPath ?? file.path)?.role === "source",
+    );
+  const classify = headPython
+    ? withPytestFiles(diff.root, options.head ? diff.head : undefined, headClassifier)
+    : headClassifier;
+  const classifyBase = basePython
+    ? withPytestFiles(diff.root, diff.base, baseClassifier)
+    : baseClassifier;
   let census: ReturnType<typeof runCensus>;
   try {
     census = runCensus({
@@ -193,4 +221,43 @@ function readTestGlobs(root: string, head: string | undefined): string[] | undef
   }
   const parsed = PackageConfig.safeParse(raw);
   return parsed.success ? parsed.data.sniff?.testGlobs : undefined;
+}
+
+function withPytestFiles(
+  root: string,
+  head: string | undefined,
+  classify: (path: string) => Classification | undefined,
+): (path: string) => Classification | undefined {
+  const cache = new Map<string, ReturnType<typeof discover> | null>();
+  return (path) => {
+    const classification = classify(path);
+    if (classification?.language !== "py" || classification.role !== "source")
+      return classification;
+    for (let dir = posix.dirname(path); ; dir = posix.dirname(dir)) {
+      if (!cache.has(dir)) {
+        const configs: Record<string, string> = {};
+        for (const name of PYTEST_CONFIGS) {
+          const file = posix.join(dir, name);
+          try {
+            configs[name] = head
+              ? git(root, ["show", `${head}:${file}`])
+              : readFileSync(join(root, file), "utf8");
+          } catch {}
+        }
+        cache.set(dir, hasPytestConfig(configs) ? discover({ side: configs }) : null);
+      }
+      const result = cache.get(dir);
+      if (result) {
+        if ("code" in result || !result.side) return classification;
+        if (
+          result.side.warning ||
+          isCollected(posix.relative(dir, path), { ...result.side, testpaths: [] })
+        ) {
+          return { language: "py", role: "test" };
+        }
+        return classification;
+      }
+      if (dir === ".") return classification;
+    }
+  };
 }

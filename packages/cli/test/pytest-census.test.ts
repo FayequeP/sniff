@@ -224,7 +224,50 @@ def test_xpass():
 
   it("accepts an empty file only when pytest actually collects it", () => {
     setup("value = 1\n");
-    expect(run()).toEqual({ tests: [], focused: [], state: "ok", reason: null });
+    expect(run()).toEqual({
+      tests: [],
+      focused: [],
+      collectedFiles: ["project/tests/test_example.py"],
+      consideredFiles: ["project/tests/test_example.py"],
+      state: "ok",
+      reason: null,
+    });
+  });
+
+  it("respects testpaths and filename patterns without importing unrelated tests", () => {
+    setup("def test_selected():\n    assert True\n");
+    projectFile("project/pytest.ini", "[pytest]\ntestpaths = tests\npython_files = check_*.py\n");
+    projectFile("project/tests/check_case.py", "def test_custom():\n    assert True\n");
+    projectFile("project/tests/check_unrelated.py", "raise RuntimeError('must not import')\n");
+    projectFile("project/examples/check_outside.py", "raise RuntimeError('outside testpaths')\n");
+    projectFile(
+      "project/examples/conftest.py",
+      "raise RuntimeError('outside fixtures must not import')\n",
+    );
+    expect(run(["project/tests/check_case.py"])).toMatchObject({
+      state: "ok",
+      collectedFiles: ["project/tests/check_case.py"],
+      tests: [{ name: "test_custom" }],
+    });
+    expect(run()).toMatchObject({ state: "ok", collectedFiles: [], tests: [] });
+    expect(run(["project/examples/check_outside.py"])).toMatchObject({
+      state: "ok",
+      collectedFiles: [],
+      tests: [],
+    });
+  });
+
+  it("honours project ignore rules without importing ignored files", () => {
+    setup("raise RuntimeError('ignored file must not import')\n");
+    projectFile("project/pytest.ini", "[pytest]\naddopts = --ignore=tests/test_example.py\n");
+    expect(run()).toMatchObject({ state: "ok", collectedFiles: [], tests: [] });
+  });
+
+  it("does not execute unrelated files named as initial paths in addopts", () => {
+    setup("def test_selected():\n    assert True\n");
+    projectFile("project/tests/test_unrelated.py", "raise RuntimeError('must not import')\n");
+    projectFile("project/pytest.ini", "[pytest]\naddopts = tests/test_unrelated.py\n");
+    expect(run()).toMatchObject({ state: "ok", collectedFiles: [], tests: [] });
   });
 
   it("does not trust stale bytecode from an earlier ordinary pytest run", () => {

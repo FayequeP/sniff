@@ -32,6 +32,8 @@ const reportSchema = z.object({
       line: z.number().int().positive().nullable(),
     }),
   ),
+  collectedFiles: z.array(z.string()),
+  consideredFiles: z.array(z.string()),
   state: z.enum(["ok", "failed", "unverified"]),
   reason: z.string().nullable(),
 });
@@ -45,7 +47,9 @@ function inside(parent: string, child: string): boolean {
   return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
 }
 
-export function runPytestCensus(request: CensusRequest): CensusRun {
+export function runPytestCensus(
+  request: CensusRequest,
+): CensusRun & { consideredFiles?: string[] } {
   if (request.files.length === 0) return { tests: [], focused: [], state: "ok", reason: null };
 
   let root: string;
@@ -129,6 +133,10 @@ export function runPytestCensus(request: CensusRequest): CensusRun {
     if (
       report.tests.some((test) => !selected.has(test.file)) ||
       report.focused.some((focus) => !selected.has(focus.file)) ||
+      report.collectedFiles.some((file) => !selected.has(file)) ||
+      report.consideredFiles.some((file) => !selected.has(file)) ||
+      report.collectedFiles.some((file) => !report.consideredFiles.includes(file)) ||
+      report.tests.some((test) => !report.collectedFiles.includes(test.file)) ||
       (report.state === "failed" && !report.tests.some((test) => test.status === "failed")) ||
       (report.state === "ok" && report.tests.some((test) => test.status === "failed")) ||
       (report.state !== "ok" && !report.reason)

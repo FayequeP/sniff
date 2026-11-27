@@ -19,9 +19,9 @@ except ImportError:
     pytest = None
 
 
-def write_report(path, tests, state, reason, focused=None):
+def write_report(path, tests, state, reason, focused=None, collected=None, considered=None):
     Path(path).write_text(
-        json.dumps({"tests": tests, "focused": focused or [], "state": state, "reason": reason}),
+        json.dumps({"tests": tests, "focused": focused or [], "state": state, "reason": reason, "collectedFiles": collected or [], "consideredFiles": considered or []}),
         encoding="utf-8",
     )
 
@@ -53,6 +53,7 @@ class Census:
         self.scratch = scratch
         self.support_dirs = {path.parent for path in selected if path.parent != cwd}
         self.collected_files = set()
+        self.considered_files = set()
         self.items = []
         self.selected_items = []
         self.collection_finished = False
@@ -68,6 +69,7 @@ class Census:
         self.current = None
         self.analyzed = {}
         self.source_assertions = {}
+        self.discovery_verified = True
         self.pytest_dir = Path(pytest.__file__).resolve().parent
         import _pytest
         self.pytest_internal_dir = Path(_pytest.__file__).resolve().parent
@@ -115,7 +117,7 @@ class Census:
         self.count_issues.add(reason)
         self.item_issues.setdefault(self.current, set()).add(reason)
 
-    @pytest.hookimpl(tryfirst=True)
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_load_initial_conftests(self, early_config):
         probe_path = self.scratch / "sniff_census_probe.py"
         probe_path.write_text("def probe():\n    assert True\n", encoding="utf-8")
@@ -138,8 +140,45 @@ class Census:
             self.probe = sniff_census_probe.probe
         except Exception:
             self.issue("pytest assertion instrumentation could not be initialized")
+        namespace = early_config.known_args_namespace
+        original = namespace.file_or_dir
+        try:
+            if namespace.pyargs:
+                raise ValueError("package-name selection")
+            paths, _ = early_config._decide_args(
+                args=original,
+                pyargs=namespace.pyargs,
+                testpaths=early_config.getini("testpaths"),
+                invocation_dir=early_config.invocation_params.dir,
+                rootpath=early_config.rootpath,
+                warn=False,
+            )
+            roots = [(self.cwd / path.partition("::")[0]).resolve() for path in paths]
+            eligible = [path for path in self.selected if any(inside(path, root) for root in roots)]
+            namespace.file_or_dir = list(map(str, eligible)) or [str(probe_path)]
+        except Exception:
+            self.discovery_verified = False
+            self.issue("pytest discovery roots could not be verified")
+            namespace.file_or_dir = [str(probe_path)]
+        try:
+            yield
+        finally:
+            namespace.file_or_dir = original
 
     def pytest_configure(self, config):
+        if not self.discovery_verified or config.getoption("pyargs", default=False):
+            self.issue("pytest package-name selection cannot be verified")
+            config.args[:] = []
+        else:
+            selected_args = []
+            for arg in config.args:
+                name, separator, _ = arg.partition("::")
+                path = (self.cwd / name).resolve()
+                if any(inside(selected, path) for selected in self.selected):
+                    selected_args.append(arg)
+                    if separator:
+                        self.issue("pytest selects individual test nodes")
+            config.args[:] = selected_args
         if config.getoption("numprocesses", default=0) not in (None, 0, "0"):
             self.issue("parallel pytest workers cannot be instrumented")
         if sys.flags.optimize:
@@ -147,12 +186,31 @@ class Census:
         if not config.getini("enable_assertion_pass_hook") or config.getoption("assertmode") != "rewrite":
             self.issue("pytest assertion instrumentation is disabled")
 
+    def ignore_unselected(self, path, outcome):
+        resolved = Path(str(path)).resolve()
+        if resolved in self.selected and outcome.get_result() is not True:
+            self.considered_files.add(resolved)
+        elif not any(inside(selected, resolved) for selected in self.selected):
+            outcome.force_result(True)
+
+    if tuple(map(int, version.groups())) >= (7, 0):
+        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+        def pytest_ignore_collect(self, collection_path):
+            outcome = yield
+            self.ignore_unselected(collection_path, outcome)
+    else:
+        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+        def pytest_ignore_collect(self, path):
+            outcome = yield
+            self.ignore_unselected(path, outcome)
+
     def pytest_collectstart(self, collector):
         path = getattr(collector, "path", None) or getattr(collector, "fspath", None)
         if path is not None:
             resolved = Path(str(path)).resolve()
             if resolved in self.selected:
                 self.collected_files.add(resolved)
+                self.considered_files.add(resolved)
 
     def pytest_collectreport(self, report):
         if report.failed or report.skipped:
@@ -172,8 +230,6 @@ class Census:
             self.issue("pytest collection was filtered or changed")
         if len({item.nodeid for item in session.items}) != len(session.items):
             self.issue("pytest produced duplicate test identities")
-        if self.selected != self.collected_files:
-            self.issue("pytest did not collect every selected file")
         for item in session.items:
             if node_path(item) not in self.selected:
                 self.issue("pytest collected a test outside the selected files")
@@ -424,10 +480,10 @@ try:
     census.check_loaded_modules()
     sys.addaudithook(census.audit)
     result = pytest.main(
-        ["--assert=rewrite", "-o", "enable_assertion_pass_hook=true", "-o", f"cache_dir={scratch / 'pytest-cache'}", "--", *map(str, files)],
+        ["--assert=rewrite", "-o", "enable_assertion_pass_hook=true", "-o", f"cache_dir={scratch / 'pytest-cache'}"],
         plugins=[census],
     )
     tests, state, reason = census.result(int(result))
-    write_report(report_path, tests, state, reason, census.focused)
+    write_report(report_path, tests, state, reason, census.focused, sorted(path.relative_to(root).as_posix() for path in census.collected_files), sorted(path.relative_to(root).as_posix() for path in census.considered_files))
 except Exception:
     write_report(report_path, [], "unverified", "pytest census instrumentation failed")
