@@ -1860,63 +1860,6 @@ function scan(
       }
       return;
     }
-    if (generated) {
-      suite.generatedLine ??= node.loc?.start.line ?? 1;
-      const skipped =
-        (!api.suite && node.arguments.length === 1) ||
-        (Boolean(api.skip) && !api.skipMayRun && node.arguments.length === 2) ||
-        node.arguments.slice(1).some((argument) => {
-          if (
-            argument.type !== "ObjectExpression" ||
-            argument.properties.some((item) => item.type === "SpreadElement" || item.computed)
-          )
-            return false;
-          const options = new Map<string, boolean | null>();
-          for (const property of argument.properties) {
-            if (property.type !== "ObjectProperty") continue;
-            const key =
-              property.key.type === "Identifier"
-                ? property.key.name
-                : property.key.type === "StringLiteral"
-                  ? property.key.value
-                  : null;
-            if (key === "skip" || key === "todo")
-              options.set(
-                key,
-                property.value.type === "BooleanLiteral" ? property.value.value : null,
-              );
-          }
-          return options.get("skip") === true || options.get("todo") === true;
-        });
-      const input =
-        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
-          ? constants.get(generated.right.name)
-          : null;
-      const inputImport =
-        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
-          ? importedHelpers.get(generated.right.name)
-          : null;
-      const changes =
-        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
-          ? (mutations.get(generated.right.name) ?? []).map((change) => ({
-              before: change.at < (generated.start ?? 0),
-              topLevel: change.topLevel,
-              append: change.append,
-            }))
-          : [];
-      suite.generated.push({
-        signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) =>
-          key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
-        ),
-        titles: skipped
-          ? []
-          : api.suite
-            ? null
-            : generatedTitles(generated, node, constants, mutations, valueScopes),
-        title: !skipped && !api.suite && title.type === "StringLiteral" ? title.value : null,
-      });
-      return;
-    }
     const name = titleText(title, text);
     const id = [...chain.map((block) => block.id), name].join(" › ");
     const block: Block = {
@@ -1925,7 +1868,6 @@ function scan(
       line: node.loc?.start.line ?? 1,
       ...api,
     };
-    suite.blocks.push(block);
     const rest = node.arguments.slice(1);
     const values = rest.map((arg): ResolvedValue => {
       const value = resolveValue(
@@ -2008,21 +1950,54 @@ function scan(
     }
     if (!api.suite && block.skip && block.unverified) block.skipMayRun = true;
     if (block.only && block.unverified) block.only = null;
-    if (api.suite) {
-      if (callback === null) block.callbackUnknown = true;
-      if (callback) visit(callback.body, [...chain, block], generated);
-      return;
-    }
-    if (callback === undefined) block.skip ??= "test without callback";
+    if (!api.suite && callback === undefined) block.skip ??= "test without callback";
     const contextIndex = api.each?.label.endsWith(".for") ? 1 : 0;
     const contextParam = callback?.params[contextIndex];
     const context = contextParam?.type === "Identifier" ? contextParam.name : null;
-    if (callback && !block.skip) {
+    if (!api.suite && callback && !block.skip) {
       const skip = runtimeSkip(callback, context, contextIndex);
       if (skip) {
         block.skip = skip.label;
         block.skipMayRun = skip.mayRun;
       }
+    }
+    if (generated) {
+      suite.generatedLine ??= node.loc?.start.line ?? 1;
+      const skipped = [...chain, block].some((item) => item.skip && !item.skipMayRun);
+      const input =
+        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
+          ? constants.get(generated.right.name)
+          : null;
+      const inputImport =
+        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
+          ? importedHelpers.get(generated.right.name)
+          : null;
+      const changes =
+        generated.type === "ForOfStatement" && generated.right.type === "Identifier"
+          ? (mutations.get(generated.right.name) ?? []).map((change) => ({
+              before: change.at < (generated.start ?? 0),
+              topLevel: change.topLevel,
+              append: change.append,
+            }))
+          : [];
+      suite.generated.push({
+        signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) =>
+          key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
+        ),
+        titles: skipped
+          ? []
+          : api.suite
+            ? null
+            : generatedTitles(generated, node, constants, mutations, valueScopes),
+        title: !skipped && !api.suite && title.type === "StringLiteral" ? title.value : null,
+      });
+      return;
+    }
+    suite.blocks.push(block);
+    if (api.suite) {
+      if (callback === null) block.callbackUnknown = true;
+      if (callback) visit(callback.body, [...chain, block], generated);
+      return;
     }
     suite.tests.push({
       id,

@@ -65,13 +65,27 @@ describe("round-nine weakening regressions", () => {
     const removed = { path: "old.test.js", base: literal(2), head: null };
     for (const head of [
       table([1, 2]).replace("test(", "test.skip("),
+      table([1, 2])
+        .replace("test(", "test.skip(")
+        .replace("'case '+n,", "'case '+n,{timeout:1000},"),
       table([1, 2]).replace("'case '+n,", "'case '+n,{skip:true},"),
       table([1, 2]).replace("'case '+n,", "'case '+n,{todo:true},"),
+      `describe.skip('group',()=>{${table([1, 2])}});`,
+      table([1, 2]).replace("()=>{expect.assertions(1)", "(ctx)=>{ctx.skip();expect.assertions(1)"),
     ]) {
       expect(
         rules(analyzeJsTests([removed, { path: "table.test.js", base: table([1]), head }])),
       ).toContainEqual(fileDeletion);
     }
+    const overridden = table([1, 2])
+      .replace("test(", "test.skip(")
+      .replace("'case '+n,", "'case '+n,{skip:false},");
+    const findings = analyzeJsTests([
+      removed,
+      { path: "table.test.js", base: table([1]), head: overridden },
+    ]);
+    expect(rules(findings)).toContainEqual(warning);
+    expect(findings.some((finding) => finding.severity === "error")).toBe(false);
   });
 
   it("recognizes changed imported table bindings as uncertain replacements", () => {
