@@ -61,12 +61,24 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
     expect(verdict.error).toBeNull();
     expect(verdict.tool.engines.stryker).toBe("10.1.1");
     expect(verdict.status).toBe(expected.status);
+    if (name === "ts-out-of-range") {
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "test_deleted",
+          severity: "error",
+          test: "classify > splits at 80",
+        }),
+      );
+    }
     expect(survivorKeys(verdict.mutants)).toEqual(survivorKeys(expected.survivors ?? []));
     const changed = new Set(
       repo.git("diff", "--name-only", base, "HEAD").split("\n").filter(Boolean),
     );
     for (const mutant of verdict.mutants) expect(changed).toContain(mutant.file);
-    if (expected.status === "pass" && expected.survivors?.length === 0) {
+    if (
+      (expected.status === "pass" || name === "ts-out-of-range") &&
+      expected.survivors?.length === 0
+    ) {
       expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
     }
     if (expected.status === "skipped") {

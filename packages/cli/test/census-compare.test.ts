@@ -76,15 +76,38 @@ describe("runtime census comparison", () => {
     expect(rules(before, after)).toEqual(["test_deleted"]);
   });
 
+  it("distinguishes flattened Jest names with different title segments", () => {
+    const before = { ...test("a b c", 1), runner: "jest" as const, identity: '["a b","c"]' };
+    const after = { ...test("a b c", 1), runner: "jest" as const, identity: '["a","b c"]' };
+    expect(rules(run([before]), run([after]))).toEqual(["test_deleted"]);
+  });
+
+  it("distinguishes flattened focused suite identities", () => {
+    const before = { file: "a.test.js", name: "a b", identity: '["a b"]', line: 1 };
+    const after = { file: "a.test.js", name: "a b", identity: '["a","b"]', line: 1 };
+    expect(rules(run([], [before]), run([], [after]))).toEqual(["test_focused"]);
+  });
+
   it("only compares positive observable base counts", () => {
     expect(rules(run([test("case", 0)]), run([test("case", 0)]))).toEqual([]);
-    expect(rules(run([test("case", 2)]), run([test("case", null)]))).toEqual([]);
+    expect(rules(run([test("case", 0)]), run([test("case", null)]))).toEqual([]);
+    expect(rules(run([test("case", 2)]), run([test("case", null)]))).toEqual([
+      "assertion_count_unverified",
+    ]);
     expect(rules(run([test("case", null)]), run([test("case", 0)]))).toEqual([]);
     expect(rules(run([test("case", null)]), run([test("case", null, "skipped")]))).toEqual([
       "test_skipped",
     ]);
     expect(rules(run([test("case", null)]), run([]))).toEqual(["test_deleted"]);
     expect(rules(run([test("case", 2)]), run([test("case", 1)]))).toEqual(["assertions_removed"]);
+  });
+
+  it("pairs observable duplicate counts before unobservable copies", () => {
+    const before = run([test("same", 1), test("same", 2)]);
+    const after = run([test("same", null), test("same", 2)]);
+    expect(compareCensus(before, after, [])).toEqual([
+      expect.objectContaining({ rule: "assertion_count_unverified", severity: "warning" }),
+    ]);
   });
 
   it("preserves existing skips and focus, but rejects new ones", () => {

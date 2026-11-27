@@ -713,6 +713,13 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
             status: "passed",
             assertions: null,
           });
+          expect(verdict.weakening).toContainEqual(
+            expect.objectContaining({
+              rule: "assertion_count_unverified",
+              severity: "warning",
+              test: "stable",
+            }),
+          );
           expect(caseIn(verdict, "head", "wrapped")?.status).toBe("passed");
           expect(
             verdict.weakening.some(

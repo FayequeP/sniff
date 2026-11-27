@@ -69,38 +69,72 @@ describe("runCheck", { timeout: 30_000 }, () => {
   it("keeps a config-only change out of mutation scope", () => {
     repo.write("vitest.config.ts", "export default {};\n");
     repo.write("stryker.config.mjs", "export default {};\n");
-    expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
+    expect(runCheck({ cwd: repo.dir, base })).toMatchObject({
+      status: "error",
+      error: { code: "census_unverified" },
+      score: { killed: 0, survived: 0, killRate: null },
+      tool: { engines: {} },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: { state: "ok", tests: [] },
+      },
+      weakening: [
+        expect.objectContaining({
+          rule: "census_unverified",
+          severity: "warning",
+          file: "vitest.config.ts",
+        }),
+      ],
+    });
   });
 
   it("honours sniff.testGlobs from the root package.json", () => {
     installVitest();
     repo.write(
       "package.json",
-      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["src/**"] } }),
+      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["other/**"] } }),
     );
     repo.write("vitest.config.mjs", "export default { test: { include: ['src/**'] } };\n");
+    base = repo.commit("runner setup");
+    repo.write(
+      "package.json",
+      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["src/**"] } }),
+    );
     repo.write("src/a.ts", testFile);
-    expect(runCheck({ cwd: repo.dir, base })).toMatchObject({
+    const verified = {
       status: "pass",
       error: null,
       score: { killed: 0, survived: 0, killRate: null },
       tool: { engines: {} },
+      weakening: [],
       census: {
         base: { state: "ok", tests: [] },
         head: {
           state: "ok",
-          tests: [{ file: "src/a.ts", name: "x", status: "passed", assertions: 1 }],
+          tests: [
+            { file: "src/a.ts", name: "x", runner: "vitest", status: "passed", assertions: 1 },
+          ],
         },
       },
-    });
-    repo.write("package.json", JSON.stringify(vitestDependency));
+    };
+    expect(runCheck({ cwd: repo.dir, base })).toMatchObject(verified);
+    repo.write(
+      "package.json",
+      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["other/**"] } }),
+    );
     expect(runCheck({ cwd: repo.dir, base }).error?.code).toBe("engine_missing");
+    repo.write("package.json", JSON.stringify(vitestDependency));
+    expect(runCheck({ cwd: repo.dir, base })).toMatchObject(verified);
   });
 
   it("reads sniff.testGlobs from the head commit when --head is explicit", () => {
     installVitest();
-    repo.write("package.json", JSON.stringify(vitestDependency));
+    repo.write(
+      "package.json",
+      JSON.stringify({ ...vitestDependency, sniff: { testGlobs: ["other/**"] } }),
+    );
     repo.write("vitest.config.mjs", "export default { test: { include: ['src/**'] } };\n");
+    base = repo.commit("runner setup");
     repo.write("src/a.ts", testFile);
     repo.commit("head");
     repo.write(

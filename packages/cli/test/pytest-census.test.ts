@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { compareCensus } from "../src/census/compare.js";
 import { runPytestCensus } from "../src/census/pytest.js";
 
 const hasPytest = spawnSync("python3", ["-c", "import pytest"], { encoding: "utf8" }).status === 0;
@@ -86,6 +87,153 @@ def test_no_assertions():
         line: 15,
       },
     ]);
+  });
+
+  it.each(["module", "session"])(
+    "keeps test assertion counts stable around %s-scoped fixture setup and teardown",
+    (scope) => {
+      const source = `import pytest
+
+@pytest.fixture(scope="${scope}", autouse=True)
+def shared(request):
+    assert True
+    with pytest.raises(ValueError):
+        raise ValueError()
+    def finish():
+        assert True
+        with pytest.raises(ValueError):
+            raise ValueError()
+    request.addfinalizer(finish)
+    yield
+    assert True
+
+@pytest.fixture
+def own():
+    assert True
+    yield
+    assert True
+
+def test_existing(own):
+    assert True
+`;
+      setup(source);
+      const base = run();
+      projectFile(
+        "project/tests/test_example.py",
+        source.replace(
+          "def test_existing(own):",
+          "def test_inserted():\n    assert True\n\ndef test_existing(own):",
+        ),
+      );
+      const head = run();
+      expect(base.state).toBe("ok");
+      expect(head.state).toBe("ok");
+      expect(base.tests.find((test) => test.name === "test_existing")?.assertions).toBe(3);
+      expect(head.tests.find((test) => test.name === "test_existing")?.assertions).toBe(3);
+      expect(head.tests.find((test) => test.name === "test_inserted")?.assertions).toBe(1);
+      expect(
+        compareCensus(base, head, []).filter((finding) => finding.rule === "assertions_removed"),
+      ).toEqual([]);
+
+      projectFile(
+        "project/tests/test_example.py",
+        source.replace(
+          "def test_existing(own):\n    assert True",
+          "def test_existing(own):\n    pass",
+        ),
+      );
+      const weaker = run();
+      expect(weaker.state).toBe("ok");
+      expect(compareCensus(base, weaker, [])).toContainEqual(
+        expect.objectContaining({ rule: "assertions_removed", test: "test_existing" }),
+      );
+    },
+  );
+
+  it("excludes shared fixture assertions during parameterized setup and teardown", () => {
+    setup(`import pytest
+
+@pytest.fixture(scope="module", params=[1, 2])
+def shared(request):
+    assert True
+    yield request.param
+    assert True
+
+def test_value(shared):
+    assert shared in (1, 2)
+`);
+    expect(run()).toMatchObject({
+      state: "ok",
+      tests: [
+        { name: "test_value[1]", assertions: 1 },
+        { name: "test_value[2]", assertions: 1 },
+      ],
+    });
+  });
+
+  it("honors parameterization that widens a fixture's effective scope", () => {
+    setup(`import pytest
+
+@pytest.fixture
+def shared(request):
+    assert True
+    yield request.param
+    assert True
+
+@pytest.mark.parametrize("shared", [1, 2], indirect=True, scope="module")
+def test_value(shared):
+    assert shared in (1, 2)
+`);
+    expect(run()).toMatchObject({
+      state: "ok",
+      tests: [
+        { name: "test_value[1]", assertions: 1 },
+        { name: "test_value[2]", assertions: 1 },
+      ],
+    });
+  });
+
+  it("excludes shared xunit setup and teardown but counts the test assertion", () => {
+    setup(`def setup_module():
+    assert True
+
+def teardown_module():
+    assert True
+
+class TestExample:
+    @classmethod
+    def setup_class(cls):
+        assert True
+
+    @classmethod
+    def teardown_class(cls):
+        assert True
+
+    def test_one(self):
+        assert True
+`);
+    expect(run()).toMatchObject({
+      state: "ok",
+      tests: [{ name: "TestExample::test_one", status: "passed", assertions: 1 }],
+    });
+  });
+
+  it.each([
+    ["setup", "    assert False\n    yield\n"],
+    ["teardown", "    yield\n    assert False\n"],
+  ])("still reports a genuine shared fixture %s failure", (_phase, body) => {
+    setup(`import pytest
+
+@pytest.fixture(scope="module", autouse=True)
+def shared():
+${body}
+def test_plain():
+    assert True
+`);
+    expect(run()).toMatchObject({
+      state: "failed",
+      tests: [{ name: "test_plain", status: "failed" }],
+    });
   });
 
   it("records skips and xfails without treating either as zero assertions", () => {
@@ -386,6 +534,98 @@ def test_rewritten():
     expect(run()).toMatchObject({
       state: "unverified",
       reason: expect.stringMatching(/subprocess/),
+    });
+  });
+
+  it.each(["fork", "spawn"])(
+    "fails closed when collection warms a %s process pool used by a test",
+    (method) => {
+      if (method === "fork" && process.platform === "win32") return;
+      setup(`import atexit
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from worker_module import worker_assert
+
+pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("${method}"))
+atexit.register(pool.shutdown)
+assert pool.submit(abs, -1).result(timeout=10) == 1
+
+def test_pool():
+    assert pool.submit(worker_assert, 1).result(timeout=10) == 1
+`);
+      projectFile(
+        "project/tests/worker_module.py",
+        "def worker_assert(value):\n    assert value == 1\n    return value\n",
+      );
+      expect(run()).toMatchObject({
+        state: "unverified",
+        reason: expect.stringMatching(/subprocess/),
+        tests: [{ name: "test_pool", status: "passed" }],
+      });
+    },
+    60_000,
+  );
+
+  it("fails closed when collection warms a thread pool used by a test", () => {
+    setup(`import atexit
+from concurrent.futures import ThreadPoolExecutor
+
+pool = ThreadPoolExecutor(max_workers=1)
+atexit.register(pool.shutdown)
+assert pool.submit(abs, -1).result(timeout=10) == 1
+
+def test_pool():
+    assert pool.submit(abs, -1).result(timeout=10) == 1
+`);
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/thread/),
+      tests: [{ name: "test_pool", status: "passed" }],
+    });
+  });
+
+  it("fails closed when collection launches a subprocess", () => {
+    setup(`import subprocess, sys
+subprocess.run([sys.executable, "-c", "assert True"], check=True)
+
+def test_plain():
+    assert True
+`);
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess/),
+      tests: [{ name: "test_plain", status: "passed" }],
+    });
+  });
+
+  it("fails closed when collection starts a spawn process without a worker thread", () => {
+    setup(`import multiprocessing
+
+worker = multiprocessing.get_context("spawn").Process(target=abs, args=(-1,))
+worker.start()
+worker.join(timeout=10)
+assert worker.exitcode == 0
+
+def test_plain():
+    assert True
+`);
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess/),
+      tests: [{ name: "test_plain", status: "passed" }],
+    });
+  });
+
+  it("fails closed if a collection hook replaces the worker profiler", () => {
+    setup("def test_plain():\n    assert True\n");
+    projectFile(
+      "project/conftest.py",
+      "import sys\n\ndef pytest_collection_modifyitems(items):\n    sys.setprofile(None)\n",
+    );
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/profiler was changed/),
+      tests: [{ name: "test_plain", status: "passed" }],
     });
   });
 

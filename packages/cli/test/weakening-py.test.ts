@@ -351,6 +351,168 @@ class CartCase(unittest.TestCase):
     ]);
   });
 
+  it.each([
+    ["bare assert", "assert value() == 2", "assert value()"],
+    ["is not None", "assert value() == 2", "assert value() is not None"],
+    ["unittest truthiness", "self.assertEqual(value(), 0.25)", "self.assertTrue(value())"],
+  ])("reports a direct same-subject %s replacement as an error", (_, before, after) => {
+    const source = `class CartCase(TestCase):\n    def test_value(self):\n        ${before}\n`;
+    const result = analyzePython([test(source, source.replace(before, after))]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    ["equivalent bool wrapper", "assert value() == 2", "assert bool(value() == 2)"],
+    ["different subject", "assert value() == 2", "assert other()"],
+    [
+      "broad exception",
+      "assert value() == 2",
+      "with pytest.raises(Exception):\n            other()",
+    ],
+    ["falsy expected value", "assert value() == 0", "assert value()"],
+    ["None expected value", "assert value() == None", "assert value() is not None"],
+    ["boolean subject", "assert bool(value()) == True", "assert bool(value())"],
+  ])("keeps %s aggregate evidence advisory", (_, before, after) => {
+    const source = `class CartCase(TestCase):\n    def test_value(self):\n        ${before}\n`;
+    const result = analyzePython([test(source, source.replace(before, after))]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    [
+      "duplicate strict subjects",
+      "assert value() == 2\n    assert value() == 2",
+      "assert value() == 2\n    assert value()",
+    ],
+    [
+      "existing same-subject loose assertion",
+      "assert value() == 2\n    assert value()",
+      "assert value()\n    assert value()",
+    ],
+    [
+      "unchanged strict subject and another removed comparison",
+      "assert value() == 2\n    assert other() == 2",
+      "assert value() == 2\n    assert value()",
+    ],
+    [
+      "nested same-subject comparison",
+      "assert value() == 2\n    assert bool(value() == 3)",
+      "assert value()\n    assert bool(value() == 3)",
+    ],
+    [
+      "changed subject binding",
+      "value = first()\n    assert value == 2",
+      "value = second()\n    assert value",
+    ],
+    [
+      "moved assertion across branches",
+      "if ready:\n        assert value == 2\n    else:\n        assert True",
+      "if ready:\n        assert True\n    else:\n        assert value",
+    ],
+    ["dead branch", "if False:\n        assert value() == 2", "if False:\n        assert value()"],
+    [
+      "loop body",
+      "for item in items:\n        assert item == 2",
+      "for item in items:\n        assert item",
+    ],
+    [
+      "nested function",
+      "def check():\n        assert value() == 2",
+      "def check():\n        assert value()",
+    ],
+    ["unreachable after return", "return\n    assert value() == 2", "return\n    assert value()"],
+    [
+      "conditional early return",
+      "if ready:\n        return\n    assert value() == 2",
+      "if ready:\n        return\n    assert value()",
+    ],
+    [
+      "preceding call with uncertain reachability",
+      "prepare()\n    assert value() == 2",
+      "prepare()\n    assert value()",
+    ],
+    [
+      "preceding assertion that may fail",
+      "assert ready\n    assert value() == 2",
+      "assert ready\n    assert value()",
+    ],
+  ])("keeps ambiguous %s advisory", (_, before, after) => {
+    const source = `def test_value():\n    ${before}\n`;
+    const head = `def test_value():\n    ${after}\n`;
+    const result = analyzePython([test(source, head)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("finds a direct replacement when aggregate matcher counts do not change", () => {
+    const before = "def test_value():\n    assert first() == 2\n    assert second()\n";
+    const after = "def test_value():\n    assert first()\n    assert second() == 2\n";
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("recognizes a direct assertion after a guaranteed constant setup", () => {
+    const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+    const after = "def test_value():\n    value = 2\n    assert value\n";
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    "@pytest.mark.skip\ndef test_value():",
+    "@pytest.mark.skipif(condition)\ndef test_value():",
+    '@pytest.mark.parametrize("value", [pytest.param(2, marks=pytest.mark.skip)])\ndef test_value(value):',
+    '@pytest.mark.parametrize("value", make_values())\ndef test_value(value):',
+    '@pytest.mark.parametrize("value", [])\ndef test_value(value):',
+  ])("keeps a matcher advisory when test execution is uncertain (%s)", (declaration) => {
+    const before = `${declaration}\n    assert value == 2\n`;
+    const after = before.replace("assert value == 2", "assert value");
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    "pytestmark = pytest.mark.skip\ndef test_value():\n    assert value == 2\n",
+    "@pytest.mark.skip\nclass TestValue:\n    def test_value(self):\n        assert value == 2\n",
+  ])("keeps inherited skip marks advisory", (before) => {
+    const result = analyzePython([
+      test(before, before.replace("assert value == 2", "assert value")),
+    ]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
   it("flags assertEqual loosened to assertTrue and assertRaises(Exception)", () => {
     const base = `class CartCase(TestCase):
     def test_total(self):
@@ -554,6 +716,13 @@ describe("pytest discovery", () => {
     expect(discovery.warning).toMatch(
       /no tomllib and tomli is not installed, so test discovery could not be verified/,
     );
+    expect(
+      readDiscovery(
+        files({
+          "pyproject.toml": '["tool"."pytest"."ini_options"]\npython_files = ["check_*.py"]\n',
+        }),
+      ).warning,
+    ).toMatch(/test discovery could not be verified/);
     expect(
       readDiscovery(files({ "pyproject.toml": '[project]\nname = "x"\n' })).warning,
     ).toBeUndefined();
@@ -804,11 +973,14 @@ describe("runCheck with Python tests", { timeout: 30_000 }, () => {
       repo.remove("tests/check_shop.py");
       repo.write("tests/spec_shop.py", "def test_a():\n    assert 1 == 1\n");
       repo.commit("switch discovery and rename");
+      const verdict = runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false });
       expect(
-        runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false }).weakening.map(
-          ({ rule, severity }) => `${rule}:${severity}`,
-        ),
-      ).toEqual(["test_config_changed:info"]);
+        verdict.weakening.map(({ rule, severity, file }) => ({ rule, severity, file })),
+      ).toEqual([
+        { rule: "test_config_changed", severity: "info", file: "pytest.ini" },
+        { rule: "census_unverified", severity: "warning", file: "pytest.ini" },
+      ]);
+      expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
     } finally {
       repo.cleanup();
     }

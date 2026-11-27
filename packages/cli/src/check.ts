@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { z } from "zod";
 import { runCensus } from "./census/index.js";
-import { type Classification, createClassifier } from "./classify.js";
+import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
@@ -94,6 +94,10 @@ export function runCheck(options: CheckOptions): Verdict {
       files: diff.files,
       classifyBase,
       classifyHead: classify,
+      discoverJsBase: !baseGlobs,
+      discoverJsHead: !headGlobs,
+      matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : undefined,
+      matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
     });
   } catch (error) {
     const message = `Test census could not be verified: ${(error as Error).message}`;
@@ -123,9 +127,12 @@ export function runCheck(options: CheckOptions): Verdict {
     });
   }
   const sources = diff.files.filter(
-    (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
+    (file) =>
+      file.ranges.length > 0 &&
+      classify(file.path)?.role === "source" &&
+      !census?.headTestFiles.has(file.path),
   );
-  const mutate = options.mutation !== false;
+  const mutate = options.mutation !== false && !census?.unsafeToMutate;
   const python = sources.filter((file) => classify(file.path)?.language === "py");
   const scripts = sources.filter((file) => !python.includes(file));
   const needsPythonWeakening = diff.files.some(
@@ -180,11 +187,9 @@ export function runCheck(options: CheckOptions): Verdict {
   const staticFindings = (weakening?.findings ?? []).map((finding) => ({
     ...finding,
     severity:
-      finding.rule === "assertion_loosened"
-        ? ("error" as const)
-        : finding.severity === "error"
-          ? ("warning" as const)
-          : finding.severity,
+      finding.rule !== "assertion_loosened" && finding.severity === "error"
+        ? ("warning" as const)
+        : finding.severity,
   }));
   const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
 

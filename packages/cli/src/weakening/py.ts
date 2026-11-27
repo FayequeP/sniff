@@ -77,7 +77,7 @@ export const PYTEST_CONFIGS = [
 export function hasPytestConfig(configs: Record<string, string>): boolean {
   return (
     ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini"].some((name) => name in configs) ||
-    /^\s*\[\s*tool\s*\.\s*["']?pytest["']?(?:\s*\.\s*["']?ini_options["']?)?\s*\]/m.test(
+    /^\s*\[\s*["']?tool["']?\s*\.\s*["']?pytest["']?(?:\s*\.\s*["']?ini_options["']?)?\s*\]/m.test(
       configs["pyproject.toml"] ?? "",
     ) ||
     /^\s*\[\s*pytest\s*\]/m.test(configs["tox.ini"] ?? "") ||
@@ -92,8 +92,18 @@ interface PyTest {
   assertions: number;
   strict: number;
   loose: number;
+  matchers: {
+    context: string;
+    facts: MatcherFact[];
+  };
   skips: string[];
   params: ParamGroup[];
+}
+
+interface MatcherFact {
+  subject: string;
+  kind: string;
+  position: number | null;
 }
 
 interface ParamGroup {
@@ -391,14 +401,17 @@ function testFindings(
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
       });
     }
-    if (test.strict < before.test.strict && test.loose > before.test.loose) {
+    const directLoosening = isDirectLoosening(before.test, test);
+    if (directLoosening || (test.strict < before.test.strict && test.loose > before.test.loose)) {
       findings.push({
         rule: "assertion_loosened",
-        severity: "warning",
+        severity: directLoosening ? "error" : "warning",
         file,
         line: test.line,
         test: id,
-        detail: `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
+        detail: directLoosening
+          ? "an equality assertion was replaced by a weaker direct check of the same expression"
+          : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
       });
     }
     if (test.hash !== before.test.hash && test.assertions === 0) {
@@ -406,6 +419,47 @@ function testFindings(
     }
   }
   return findings;
+}
+
+function isDirectLoosening(before: PyTest, after: PyTest): boolean {
+  if (before.matchers.context !== after.matchers.context) return false;
+  if (
+    [before, after].some(
+      (test) =>
+        test.skips.length > 0 ||
+        test.params.some(
+          ({ rows }) => !rows || rows.length === 0 || rows.some((row) => row.skips.length > 0),
+        ),
+    )
+  )
+    return false;
+  const bySubject = (facts: MatcherFact[]) => {
+    const groups = new Map<string, MatcherFact[]>();
+    for (const fact of facts) {
+      const group = groups.get(fact.subject);
+      if (group) group.push(fact);
+      else groups.set(fact.subject, [fact]);
+    }
+    return groups;
+  };
+  const old = bySubject(before.matchers.facts);
+  const current = bySubject(after.matchers.facts);
+  for (const [subject, previous] of old) {
+    const next = current.get(subject);
+    if (previous.length !== 1 || next?.length !== 1) continue;
+    const first = previous[0];
+    const second = next[0];
+    if (!first || !second || first.position === null || first.position !== second.position)
+      continue;
+    if (
+      (first.kind === "equal_truthy" && ["truthy", "not_none"].includes(second.kind)) ||
+      (first.kind === "equal_value" && second.kind === "not_none") ||
+      (first.kind === "method_equal_truthy" && second.kind === "method_truthy")
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function newItems(before: readonly string[], after: readonly string[]): string[] {

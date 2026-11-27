@@ -141,7 +141,9 @@ describe("census orchestration", () => {
     expect(result).toMatchObject({
       status: "pass",
       error: null,
-      weakening: [],
+      weakening: [
+        expect.objectContaining({ rule: "assertion_count_unverified", severity: "warning" }),
+      ],
       census: {
         assertionContract: { otherAssertions: "advisory_only", nullCount: "unobservable" },
         head: { tests: [{ assertions: null }] },

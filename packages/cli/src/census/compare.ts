@@ -23,8 +23,9 @@ export function compareCensus(
   const old = new Set(base.tests);
   const current = new Set(head.tests);
   const findings: WeakeningFinding[] = [];
+  const identity = (test: { name: string | null; identity?: string }) => test.identity ?? test.name;
   const key = (test: CensusCase) =>
-    `${test.runner ?? (test.file.endsWith(".py") ? "pytest" : "javascript")}\0${test.name}`;
+    `${test.runner ?? (test.file.endsWith(".py") ? "pytest" : "javascript")}\0${identity(test)}`;
   const occurrences = (tests: CensusCase[]) => {
     const counts = new Map<string, number>();
     for (const test of tests) counts.set(key(test), (counts.get(key(test)) ?? 0) + 1);
@@ -59,7 +60,7 @@ export function compareCensus(
       const candidates = [...current].filter(
         (test) =>
           test.status === headStatus &&
-          test.name === before.name &&
+          identity(test) === identity(before) &&
           sameRunner(test, before) &&
           (test.file === destination(before.file) ||
             (baseCounts.get(key(before)) === 1 && headCounts.get(key(test)) === 1)) &&
@@ -73,6 +74,7 @@ export function compareCensus(
           ? (a.assertions ?? 0) - (b.assertions ?? 0)
           : (b.assertions ?? 0) - (a.assertions ?? 0);
         return (
+          (preserveCounts ? Number(a.assertions === null) - Number(b.assertions === null) : 0) ||
           counts ||
           Number(b.file === destination(before.file)) - Number(a.file === destination(before.file))
         );
@@ -86,6 +88,18 @@ export function compareCensus(
   };
 
   const compareCounts = (before: CensusCase, after: CensusCase) => {
+    if (before.assertions !== null && before.assertions > 0 && after.assertions === null) {
+      findings.push({
+        rule: "assertion_count_unverified",
+        severity: "warning",
+        file: after.file,
+        line: after.line ?? 1,
+        test: after.name,
+        detail:
+          "The base assertion count was observable, but the head count is not; assertion loss cannot be verified.",
+      });
+      return;
+    }
     if (
       before.assertions !== null &&
       before.assertions > 0 &&
@@ -122,7 +136,7 @@ export function compareCensus(
       .filter((before) =>
         [...current].some(
           (after) =>
-            before.name === after.name &&
+            identity(before) === identity(after) &&
             sameRunner(before, after) &&
             destination(before.file) !== after.file,
         ),
@@ -168,7 +182,7 @@ export function compareCensus(
   for (const focus of head.focused) {
     const previous = [...oldFocused].find(
       (item) =>
-        item.name === focus.name &&
+        identity(item) === identity(focus) &&
         sameRunner(item, focus) &&
         destination(item.file) === focus.file,
     );

@@ -3,11 +3,13 @@ import builtins
 import dis
 import inspect
 import json
+import multiprocessing.process
 import os
 import re
 import subprocess
 import sys
 import threading
+import _thread
 from collections import Counter
 from pathlib import Path
 
@@ -63,6 +65,7 @@ class Census:
         self.issues = set()
         self.item_issues = {}
         self.count_issues = set()
+        self.shared_fixture_setup = 0
         self.probing = False
         self.probe_seen = False
         self.probe = None
@@ -75,10 +78,22 @@ class Census:
         self.pytest_internal_dir = Path(_pytest.__file__).resolve().parent
         self.stdlib_dir = Path(os.__file__).resolve().parent
         self.runtime_dir = Path(sys.prefix).resolve()
+        from _pytest.fixtures import FixtureDef
+        self.fixture_finish = FixtureDef.finish.__code__
         self.thread_start = threading.Thread.start.__code__
         self.subprocess_start = subprocess.Popen.__init__.__code__
+        self.multiprocessing_start = multiprocessing.process.BaseProcess.start.__code__
         self.pytest_raises = pytest.raises.__code__
+        self.thread_calls = {getattr(_thread, name) for name in ("start_new_thread", "start_new") if hasattr(_thread, name)}
         self.process_calls = {getattr(os, name) for name in ("fork", "forkpty", "posix_spawn", "posix_spawnp", "system") if hasattr(os, name)}
+        try:
+            import _posixsubprocess
+            if hasattr(_posixsubprocess, "fork_exec"):
+                self.process_calls.add(_posixsubprocess.fork_exec)
+        except ImportError:
+            pass
+        self.setting_profile = False
+        self.audit_seen = False
 
     def check_live_path(self, filename):
         if self.origin == self.root or not isinstance(filename, (str, bytes, os.PathLike)):
@@ -95,6 +110,27 @@ class Census:
             self.check_live_path(args[0].co_filename)
         elif event == "import" and len(args) > 1 and args[1]:
             self.check_live_path(args[1])
+        elif event in ("os.fork", "os.forkpty", "os.posix_spawn", "os.system", "os.spawn", "subprocess.Popen", "_posixsubprocess.fork_exec"):
+            self.issue("assertions in subprocesses cannot be instrumented")
+        elif event == "_thread.start_new_thread":
+            self.issue("assertions in spawned threads cannot be instrumented")
+        elif event == "sys.setprofile" and not self.setting_profile:
+            self.issue("the Python profiler was changed during pytest")
+        elif event == "sniff_census.audit_probe":
+            self.audit_seen = True
+
+    def set_profile(self, profile):
+        self.setting_profile = True
+        try:
+            sys.setprofile(profile)
+        finally:
+            self.setting_profile = False
+
+    def watch_workers(self, frame, event, arg):
+        if event == "c_call" and arg in self.thread_calls or event == "call" and frame.f_code is self.thread_start:
+            self.issue("assertions in spawned threads cannot be instrumented")
+        elif event == "c_call" and arg in self.process_calls or event == "call" and frame.f_code in (self.subprocess_start, self.multiprocessing_start):
+            self.issue("assertions in subprocesses cannot be instrumented")
 
     def check_loaded_modules(self):
         for module in list(sys.modules.values()):
@@ -110,7 +146,21 @@ class Census:
         if self.current is not None:
             self.item_issues.setdefault(self.current, set()).add(reason)
 
-    def count_issue(self, reason):
+    def in_shared_fixture(self, frame):
+        if self.shared_fixture_setup:
+            return True
+        while frame:
+            if frame.f_code is self.fixture_finish:
+                fixture = frame.f_locals.get("self")
+                request = frame.f_locals.get("request")
+                if getattr(request, "scope", getattr(fixture, "scope", None)) != "function":
+                    return True
+            frame = frame.f_back
+        return False
+
+    def count_issue(self, reason, frame=None):
+        if self.in_shared_fixture(frame or sys._getframe(1)):
+            return
         if self.current is None:
             self.issue(reason)
             return
@@ -270,11 +320,24 @@ class Census:
         if call.excinfo is not None and isinstance(call.excinfo.value, (ImportError, FileNotFoundError, PermissionError, pytest.FixtureLookupError)):
             self.issue("a required Python dependency or pytest fixture is unavailable")
 
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_fixture_setup(self, request):
+        shared = request.scope != "function"
+        if shared:
+            self.shared_fixture_setup += 1
+        try:
+            yield
+        finally:
+            if shared:
+                self.shared_fixture_setup -= 1
+
     def pytest_assertion_pass(self, item, lineno, orig, expl):
         if self.probing:
             self.probe_seen = True
             return
         frame = sys._getframe(1)
+        if self.in_shared_fixture(frame):
+            return
         while frame:
             path = Path(frame.f_code.co_filename)
             if path.is_absolute():
@@ -308,9 +371,7 @@ class Census:
     def profile(self, frame, event, arg):
         if self.probing:
             return
-        if event == "c_call" and arg in self.process_calls:
-            self.issue("assertions in subprocesses cannot be instrumented")
-            return
+        self.watch_workers(frame, event, arg)
         if event == "c_call" and arg in (builtins.exec, builtins.eval, builtins.compile):
             source = Path(frame.f_code.co_filename)
             if source.is_absolute() and inside(source.resolve(), self.root):
@@ -320,12 +381,8 @@ class Census:
             return
         code = frame.f_code
         if code is self.pytest_raises:
-            self.count_issue("pytest.raises and non-assert-statement checks are not counted")
+            self.count_issue("pytest.raises and non-assert-statement checks are not counted", frame)
             return
-        if code is self.thread_start:
-            self.issue("assertions in spawned threads cannot be instrumented")
-        if code is self.subprocess_start:
-            self.issue("assertions in subprocesses cannot be instrumented")
         filename = Path(code.co_filename)
         if not filename.is_absolute():
             return
@@ -341,7 +398,7 @@ class Census:
         if not in_project:
             if inside(path, self.stdlib_dir) and "site-packages" not in path.parts:
                 if code.co_name.startswith("assert") and "unittest" in path.parts:
-                    self.count_issue("unittest assertions are not counted by pytest")
+                    self.count_issue("unittest assertions are not counted by pytest", frame)
                 return
             parent = frame.f_back
             while parent:
@@ -381,21 +438,21 @@ class Census:
             if reason == "a selected test module was not rewritten by pytest":
                 self.issue(reason)
             else:
-                self.count_issue(reason)
+                self.count_issue(reason, frame)
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_protocol(self, item, nextitem):
         self.current = item.nodeid
         previous = sys.getprofile()
-        if previous is not None:
-            self.issue("an existing Python profiler prevents complete instrumentation")
-        sys.setprofile(self.profile)
+        if previous != self.watch_workers:
+            self.issue("the Python profiler was changed during pytest")
+        self.set_profile(self.profile)
         try:
             yield
         finally:
             if sys.getprofile() != self.profile:
                 self.issue("the Python profiler was changed during a test")
-            sys.setprofile(previous)
+            self.set_profile(previous)
             self.current = None
 
     def check_probe(self):
@@ -479,10 +536,24 @@ census = Census(root, origin, cwd, files, scratch)
 try:
     census.check_loaded_modules()
     sys.addaudithook(census.audit)
-    result = pytest.main(
-        ["--assert=rewrite", "-o", "enable_assertion_pass_hook=true", "-o", f"cache_dir={scratch / 'pytest-cache'}"],
-        plugins=[census],
-    )
+    sys.audit("sniff_census.audit_probe")
+    if not census.audit_seen:
+        census.issue("worker audit monitoring could not be installed")
+    if any(thread is not threading.main_thread() for thread in threading.enumerate()):
+        census.issue("pre-existing threads cannot be instrumented")
+    previous = sys.getprofile()
+    if previous is not None:
+        census.issue("an existing Python profiler prevents complete instrumentation")
+    census.set_profile(census.watch_workers)
+    try:
+        result = pytest.main(
+            ["--assert=rewrite", "-o", "enable_assertion_pass_hook=true", "-o", f"cache_dir={scratch / 'pytest-cache'}"],
+            plugins=[census],
+        )
+    finally:
+        if sys.getprofile() != census.watch_workers:
+            census.issue("the Python profiler was changed during pytest")
+        census.set_profile(previous)
     tests, state, reason = census.result(int(result))
     write_report(report_path, tests, state, reason, census.focused, sorted(path.relative_to(root).as_posix() for path in census.collected_files), sorted(path.relative_to(root).as_posix() for path in census.considered_files))
 except Exception:

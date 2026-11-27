@@ -1,8 +1,11 @@
 import { writeFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createIsolatedVitest } from "./vitest-isolated.mjs";
 
 const input = JSON.parse(process.env.SNIFF_CENSUS_INPUT);
 const setup = fileURLToPath(new URL("./vitest-setup.mjs", import.meta.url));
+const scratch = dirname(input.output);
 const focusMessage = "[Vitest] Unexpected .only modifier.";
 let vitest;
 let suiteAssertionFailed = false;
@@ -22,7 +25,10 @@ function assertionError(error) {
   );
 }
 
-function scanTasks(task, file, tests) {
+function scanTasks(task, file, tests, parents = []) {
+  const isFile = task.filepath === file;
+  if (!isFile && typeof task.name !== "string") problem("Unexpected Vitest task");
+  const names = isFile ? parents : [...parents, task.name];
   if (task.type === "suite") {
     const errors = task.result?.errors || [];
     const emptyFile =
@@ -40,7 +46,7 @@ function scanTasks(task, file, tests) {
       suiteAssertionFailed = true;
     }
     if (!Array.isArray(task.tasks)) problem("Incomplete Vitest task tree");
-    for (const child of task.tasks) scanTasks(child, file, tests);
+    for (const child of task.tasks) scanTasks(child, file, tests, names);
     return;
   }
   if (task.type !== "test" || typeof task.fullTestName !== "string") {
@@ -70,6 +76,7 @@ function scanTasks(task, file, tests) {
       tests.push({
         file,
         name: task.fullTestName,
+        identity: JSON.stringify(names),
         status,
         assertions: null,
         line: Number.isSafeInteger(task.location?.line) ? task.location.line : null,
@@ -79,7 +86,9 @@ function scanTasks(task, file, tests) {
       });
       return;
     }
+    if (status === "passed" && task.fails === true) status = "skipped";
     if (
+      status !== "skipped" &&
       meta?.instrumented === true &&
       (meta.assertions === null ||
         (Number.isSafeInteger(meta.assertions) && meta.assertions >= 0)) &&
@@ -97,6 +106,7 @@ function scanTasks(task, file, tests) {
   tests.push({
     file,
     name: task.fullTestName,
+    identity: JSON.stringify(names),
     status,
     assertions,
     line: Number.isSafeInteger(task.location?.line) ? task.location.line : null,
@@ -108,32 +118,33 @@ function scanTasks(task, file, tests) {
   });
 }
 
-function scanFocus(task, file, focused) {
+function scanFocus(task, file, focused, parents = []) {
+  const isFile = task.filepath === file;
+  if (!isFile && typeof task.name !== "string") problem("Incomplete Vitest focus collection");
+  const names = isFile ? parents : [...parents, task.name];
   const errors = task.result?.errors || [];
   const focusErrors = errors.filter(
     (error) => typeof error.message === "string" && error.message.startsWith(focusMessage),
   );
   if (errors.length !== focusErrors.length) problem("Vitest focus collection failed");
   if (focusErrors.length) {
+    if (isFile || (task.type !== "suite" && task.type !== "test"))
+      problem("Incomplete Vitest focus collection");
     focused.push({
       file,
       name: typeof task.fullTestName === "string" ? task.fullTestName : null,
+      identity: JSON.stringify([task.type, names]),
       line: Number.isSafeInteger(task.location?.line) ? task.location.line : null,
     });
   }
   if (task.type === "suite") {
     if (!Array.isArray(task.tasks)) problem("Incomplete Vitest focus collection");
-    for (const child of task.tasks) scanFocus(child, file, focused);
+    for (const child of task.tasks) scanFocus(child, file, focused, names);
   }
 }
 
 try {
-  const { createVitest } = await import(pathToFileURL(input.runner).href);
-  vitest = await createVitest(
-    "test",
-    { watch: false, reporters: [], allowOnly: true, includeTaskLocation: true, bail: 0 },
-    { server: { watch: null } },
-  );
+  vitest = await createIsolatedVitest(input.runner, scratch);
   const unobservableProjects = new Set();
   for (const project of vitest.projects) {
     const config = project.config;

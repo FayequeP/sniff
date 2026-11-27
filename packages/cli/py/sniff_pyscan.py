@@ -12,6 +12,7 @@ import configparser
 import fnmatch
 import hashlib
 import json
+import re
 import shlex
 import sys
 import warnings
@@ -252,6 +253,134 @@ def assertion_counts(fn):
     return total, strict, loose
 
 
+def matcher(test):
+    if isinstance(test, ast.Compare):
+        subject = test.left
+        if len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
+            expected = test.comparators[0]
+            if isinstance(expected, ast.Constant) and expected.value is not None:
+                if not boolean_expression(subject):
+                    return subject, "equal_truthy" if bool(expected.value) else "equal_value"
+        elif (
+            len(test.ops) == 1
+            and isinstance(test.ops[0], ast.IsNot)
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value is None
+        ):
+            return subject, "not_none"
+        return subject, "other"
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return test.operand, "other"
+    if isinstance(test, ast.BoolOp) or boolean_expression(test):
+        return test, "other"
+    return test, "truthy"
+
+
+def boolean_expression(node):
+    return isinstance(node, (ast.Compare, ast.BoolOp)) or (
+        isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)
+    ) or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "bool")
+
+
+def method_matcher(call):
+    if not (
+        isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "self"
+        and call.func.attr.startswith("assert")
+        and call.args
+    ):
+        return None
+    subject = call.args[0]
+    name = call.func.attr
+    plain = not any(isinstance(arg, ast.Starred) for arg in call.args) and all(
+        keyword.arg == "msg" for keyword in call.keywords
+    )
+    if plain and not boolean_expression(subject):
+        if name == "assertEqual" and len(call.args) in (2, 3):
+            expected = call.args[1]
+            if isinstance(expected, ast.Constant) and bool(expected.value):
+                return subject, "method_equal_truthy"
+        if name == "assertTrue" and len(call.args) in (1, 2):
+            return subject, "method_truthy"
+    return subject, "other"
+
+
+class AssertionSlot(ast.stmt):
+    _fields = ("family", "subject")
+
+    def __init__(self, family, subject):
+        self.family = family
+        self.subject = subject
+
+
+def matcher_evidence(fn):
+    direct = {}
+    skeleton = []
+    reachable = not fn.decorator_list
+    for position, stmt in enumerate(fn.body):
+        fact = None
+        family = "assert"
+        node = stmt
+        if isinstance(stmt, ast.Assert):
+            fact = matcher(stmt.test)
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            node = stmt.value
+            fact = method_matcher(node)
+            family = "method"
+        if fact and fact[1] != "other":
+            skeleton.append(AssertionSlot(family, fact[0]))
+            if reachable:
+                direct[id(node)] = position
+        else:
+            skeleton.append(stmt)
+        reachable = reachable and (
+            isinstance(stmt, ast.Pass)
+            or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+            or (
+                isinstance(stmt, ast.Assign)
+                and isinstance(stmt.value, ast.Constant)
+                and all(isinstance(target, ast.Name) for target in stmt.targets)
+            )
+            or (
+                isinstance(stmt, ast.Assert)
+                and isinstance(stmt.test, ast.Constant)
+                and bool(stmt.test.value)
+            )
+        )
+
+    facts = []
+
+    def add(subject, kind, position=None):
+        dump = ast.dump(subject, include_attributes=False)
+        facts.append({
+            "subject": hashlib.sha256(dump.encode()).hexdigest(),
+            "kind": kind,
+            "position": position,
+        })
+
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assert):
+            subject, kind = matcher(node.test)
+            add(subject, kind, direct.get(id(node)))
+            for child in ast.walk(node.test):
+                if child is not node.test and isinstance(child, ast.Compare):
+                    add(child.left, "other")
+        elif isinstance(node, ast.Call):
+            fact = method_matcher(node)
+            if fact:
+                add(fact[0], fact[1], direct.get(id(node)))
+                for arg in node.args:
+                    for child in ast.walk(arg):
+                        if isinstance(child, ast.Compare):
+                            add(child.left, "other")
+
+    context = ast.dump(fn.args, include_attributes=False) + ast.dump(
+        ast.Module(body=skeleton, type_ignores=[]), include_attributes=False
+    )
+    return {"context": hashlib.sha256(context.encode()).hexdigest(), "facts": facts}
+
+
 def body_hash(fn):
     dump = ast.dump(ast.Module(body=fn.body, type_ignores=[]))
     return hashlib.sha256(dump.encode()).hexdigest()[:16]
@@ -284,6 +413,7 @@ def collect(body, prefix, inherited, params, tests, cases, names, scope, discove
                 "assertions": total,
                 "strict": strict,
                 "loose": loose,
+                "matchers": matcher_evidence(stmt),
                 "skips": sorted(inherited + skip_marks(stmt.decorator_list) + skip_calls(stmt.body)),
                 "params": params + param_groups(stmt.decorator_list, names),
             }
@@ -359,7 +489,10 @@ def discover(configs):
         if name not in configs:
             continue
         if kind == "toml" and tomllib is None:
-            if not always and "tool.pytest" not in configs[name]:
+            if not always and not re.search(
+                r'''(?m)^\s*\[\s*["']?tool["']?\s*\.\s*["']?pytest["']?(?:\s*\.\s*["']?ini_options["']?)?\s*\]''',
+                configs[name],
+            ):
                 continue
             version = "{}.{}".format(*sys.version_info[:2])
             return dict(

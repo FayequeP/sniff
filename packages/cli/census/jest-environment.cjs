@@ -71,11 +71,24 @@ module.exports = class CensusEnvironment extends Base {
     this.handleTestEvent = (event, state) => {
       if (event.name === "run_start") {
         const focused = [];
+        const cases = [];
         let concurrent = false;
+        let beforeAll = false;
         const visit = (node, parents, insideOnly) => {
           const names = node.name === "ROOT_DESCRIBE_BLOCK" ? parents : [...parents, node.name];
           const only = node.mode === "only";
-          if (only && !insideOnly) focused.push(names.join(" "));
+          if (only && !insideOnly)
+            focused.push({
+              name: names.join(" "),
+              identity: JSON.stringify([node.type === "test" ? "test" : "suite", names]),
+            });
+          if (node.type === "test")
+            cases.push({ identity: JSON.stringify(names), failing: node.failing });
+          if (
+            node.type === "describeBlock" &&
+            node.hooks?.some((hook) => hook.type === "beforeAll")
+          )
+            beforeAll = true;
           if (node.type === "test" && node.concurrent) concurrent = true;
           if (Array.isArray(node.children)) {
             for (const child of node.children) visit(child, names, insideOnly || only);
@@ -86,7 +99,9 @@ module.exports = class CensusEnvironment extends Base {
           file,
           hasFocusedTests: state.hasFocusedTests,
           focused,
+          cases,
           concurrent,
+          beforeAll,
           hookFailed: false,
           hookAssertionFailures: [],
           suiteAssertionFailed: false,

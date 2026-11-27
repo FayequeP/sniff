@@ -163,6 +163,10 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
     repo.write("package.json", JSON.stringify({ devDependencies: { vitest: "*" } }));
     repo.write("stryker.config.json", "{}");
     repo.write(
+      "pyproject.toml",
+      '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\npythonpath = ["."]\n',
+    );
+    repo.write(
       "canned.json",
       cannedReport("src/f.ts", SOURCE, [
         {
@@ -306,10 +310,6 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
     "keeps Python weakening alongside both mutation engines on a fixed head",
     { timeout: 120_000 },
     () => {
-      repo.write(
-        "pyproject.toml",
-        '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\npythonpath = ["."]\n',
-      );
       repo.write("app/__init__.py", "");
       repo.write("app/pricing.py", "def price(value):\n    return value\n");
       const strong =
@@ -355,10 +355,6 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
     "cannot be flipped by uncommitted Python tests",
     { timeout: 120_000 },
     () => {
-      repo.write(
-        "pyproject.toml",
-        '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\npythonpath = ["."]\n',
-      );
       repo.write("app/__init__.py", "");
       repo.write(
         "app/pricing.py",

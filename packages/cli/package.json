@@ -19,7 +19,7 @@
   },
   "files": [
     "dist",
-    "py",
+    "py/*.py",
     "census"
   ],
   "engines": {

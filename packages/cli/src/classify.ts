@@ -21,6 +21,25 @@ export const DEFAULT_TEST_GLOBS = [
 
 const isRunnerConfig = picomatch(`**/{vitest,jest,playwright}.config.${JS_EXT}`, { dot: true });
 const isStrykerConfig = picomatch(`**/stryker.{config,conf}.${JS_EXT}`, { dot: true });
+const isDefaultJestTest = picomatch("**/?(*.)+(spec|test).?([mc])[jt]s?(x)", { dot: true });
+
+export function isDefaultJsTest(path: string): boolean {
+  return isDefaultJestTest(path);
+}
+
+export function createTestMatcher(testGlobs: readonly string[]): (path: string) => boolean {
+  return picomatch([...testGlobs], { dot: true });
+}
+
+export function isTestRunnerConfig(path: string): boolean {
+  const name = path.split("/").at(-1) ?? "";
+  return (
+    /^\.?pytest\.(?:ini|toml)$/.test(name) ||
+    /^(?:(?:vitest|vite|jest|playwright)(?:\.[^.]+)*\.config(?:\.[^.]+)*|vitest\.(?:workspace|projects))\.(?:[cm]?[jt]sx?|json)$/.test(
+      name,
+    )
+  );
+}
 
 const LANGUAGES: Record<string, Language> = {
   ts: "ts",
@@ -37,7 +56,7 @@ const LANGUAGES: Record<string, Language> = {
 export function createClassifier(
   testGlobs: readonly string[] = DEFAULT_TEST_GLOBS,
 ): (path: string) => Classification | undefined {
-  const isTest = picomatch([...testGlobs], { dot: true });
+  const isTest = createTestMatcher(testGlobs);
   return (path) => {
     if (/\.d\.[mc]?ts$/.test(path)) return undefined;
     const language = LANGUAGES[path.slice(path.lastIndexOf(".") + 1)];
