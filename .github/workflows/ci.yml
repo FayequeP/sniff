@@ -4,20 +4,24 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       run: ${{ steps.paths.outputs.run }}
+      draft: ${{ steps.draft.outputs.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,16 +29,28 @@ jobs:
           persist-credentials: false
       - id: paths
         env:
-          DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          DIFF_BASE: ${{ github.event.before }}
         run: bash .github/scripts/ci-paths.sh
+      - id: draft
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.draft' 2>/dev/null || true)
+          if [[ "$draft" == true ]]; then
+            echo 'draft=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'draft=false' >> "$GITHUB_OUTPUT"
+          fi
 
   node_22:
     name: Node 22
     needs: changes
-    if: &run_ci ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
-    runs-on: ubuntu-latest
+    if: &run_node ${{ !cancelled() }}
+    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
     env:
-      NODE_VERSION: '22'
+      NODE_VERSION: "22"
     steps: &node_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,31 +59,42 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Lint documentation
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.run == 'false' }}
+        run: pnpm exec biome ci .
       - run: pnpm build
+        if: &run_tests ${{ needs.changes.result != 'success' || needs.changes.outputs.run != 'false' }}
       - name: Check dist/ and schema/ are up to date
+        if: *run_tests
         run: node scripts/check-generated.mjs dist schema
       - run: pnpm lint
+        if: *run_tests
       - run: pnpm test
+        if: *run_tests
       - run: pnpm test:fixtures
+        if: *run_tests
 
   node_24:
     name: Node 24
     needs: changes
-    if: *run_ci
-    runs-on: ubuntu-latest
+    if: *run_node
+    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
     env:
-      NODE_VERSION: '24'
+      NODE_VERSION: "24"
     steps: *node_steps
 
   mutmut_311:
     name: mutmut on Python 3.11 (ubuntu-latest)
     needs: changes
-    if: *run_ci
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
+    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
     env:
-      PYTHON_VERSION: '3.11'
+      PYTHON_VERSION: "3.11"
     steps: &mutmut_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +103,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
           cache: pnpm
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -91,17 +121,17 @@ jobs:
   mutmut_313:
     name: mutmut on Python 3.13 (ubuntu-latest)
     needs: changes
-    if: &run_full ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    if: &run_full ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.draft != 'true') }}
+    runs-on: [namespace-profile-default, nscloud-cache-allow-commit-from-main]
     env:
-      PYTHON_VERSION: '3.13'
+      PYTHON_VERSION: "3.13"
     steps: *mutmut_steps
 
   mutmut_macos:
     name: mutmut on Python 3.13 (macos-latest)
     needs: changes
     if: *run_full
-    runs-on: macos-latest
+    runs-on: [namespace-profile-sniff-macos, nscloud-cache-allow-commit-from-main]
     env:
-      PYTHON_VERSION: '3.13'
+      PYTHON_VERSION: "3.13"
     steps: *mutmut_steps
