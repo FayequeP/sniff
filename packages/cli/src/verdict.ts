@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { redactSecrets } from "./redact.js";
 import { VERSION } from "./version.js";
 
 const count = z.int().nonnegative();
@@ -142,7 +143,18 @@ export function buildVerdict(input: VerdictInput): Verdict {
     input.counts ?? { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
   );
   const weakening = input.weakening ?? [];
-  const error = input.error ?? null;
+  let error = input.error ?? null;
+  if (error) {
+    const message = Array.from(redactSecrets(error.message));
+    const marker = "…[truncated]";
+    error = {
+      ...error,
+      message:
+        message.length > 2_000
+          ? `${message.slice(0, 2_000 - Array.from(marker).length).join("")}${marker}`
+          : message.join(""),
+    };
+  }
   return {
     schema: "sniff.verdict/v1",
     tool: { name: "sniff", version: VERSION, engines: input.engines ?? {} },

@@ -1,24 +1,9 @@
+import { OMITTED, redactSecrets, SECRET_NAME } from "./redact.js";
 import type { Verdict } from "./verdict.js";
-
-const SECRET_NAME =
-  /(?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))/i;
-const OMITTED = "[redacted]";
 
 export function safeText(): (value: string, limit?: number) => string {
   return (value, limit = 500) => {
-    const text = value
-      .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/g, OMITTED)
-      .replace(/\b(Bearer\s+|Basic\s+)[^\s"']+/gi, `$1${OMITTED}`)
-      .replace(/\b(?:gh[pousr]_[\w]+|github_pat_[\w]+|sk-[\w-]{12,}|AKIA[\w]{16})\b/g, OMITTED)
-      .replace(
-        /((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*["']?\s*[:=]\s*["'`])[^"'`\r\n]*(["'`])/gi,
-        `$1${OMITTED}$2`,
-      )
-      .replace(
-        /((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*[:=]\s*)[^\s,"'`;&}]+/gi,
-        `$1${OMITTED}`,
-      )
-      .replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${OMITTED}@`);
+    const text = redactSecrets(value);
     const characters = Array.from(text, (char) => {
       const code = char.codePointAt(0) ?? 0;
       return code < 32 || (code >= 127 && code <= 159) ? " " : char;
@@ -31,6 +16,21 @@ export function safeText(): (value: string, limit?: number) => string {
 
 export function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function errorGuidance(code: string): string {
+  switch (code) {
+    case "budget_exceeded":
+      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
+    case "engine_missing":
+      return "Install the required engine, then rerun Sniff.";
+    case "engine_failed":
+      return "Inspect the local engine logs, then rerun Sniff.";
+    case "git":
+      return "Check the repository and refs, then rerun Sniff.";
+    default:
+      return "Inspect the local verdict and logs, then rerun Sniff.";
+  }
 }
 
 export function additionalFields(
@@ -72,17 +72,32 @@ export function additionalFields(
   return lines;
 }
 
+function column(value: object): number {
+  const candidate = (value as { column?: unknown }).column;
+  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
+}
+
+function compareAdditional(a: object, b: object, known: readonly string[]): number {
+  const clean = safeText();
+  return compare(
+    JSON.stringify(additionalFields(a, known, clean)),
+    JSON.stringify(additionalFields(b, known, clean)),
+  );
+}
+
 export function survivors(verdict: Verdict): Verdict["mutants"] {
   return [...verdict.mutants].sort(
     (a, b) =>
       compare(a.file, b.file) ||
       a.line - b.line ||
+      column(a) - column(b) ||
       compare(a.mutator, b.mutator) ||
       compare(a.original, b.original) ||
       compare(a.replacement, b.replacement) ||
       compare(a.status, b.status) ||
       a.endLine - b.endLine ||
-      compare([...a.tests].sort().join("\0"), [...b.tests].sort().join("\0")),
+      compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) ||
+      compareAdditional(a, b, MUTANT_FIELDS),
   );
 }
 
@@ -91,10 +106,12 @@ export function findings(verdict: Verdict): Verdict["weakening"] {
     (a, b) =>
       compare(a.file, b.file) ||
       a.line - b.line ||
+      column(a) - column(b) ||
       compare(a.rule, b.rule) ||
       compare(a.detail, b.detail) ||
       compare(a.severity, b.severity) ||
-      compare(a.test ?? "", b.test ?? ""),
+      compare(a.test ?? "", b.test ?? "") ||
+      compareAdditional(a, b, FINDING_FIELDS),
   );
 }
 
@@ -102,8 +119,11 @@ export function skippedEntries(verdict: Verdict): Verdict["skipped"] {
   return [...verdict.skipped].sort(
     (a, b) =>
       compare(a.file, b.file) ||
+      (a.lines[0] ?? 0) - (b.lines[0] ?? 0) ||
+      column(a) - column(b) ||
       compare(a.reason, b.reason) ||
-      compare(a.lines.join(","), b.lines.join(",")),
+      compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) ||
+      compareAdditional(a, b, ["file", "lines", "reason"]),
   );
 }
 
