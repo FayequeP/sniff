@@ -45,6 +45,36 @@ const DIFF_FLAGS = [
   "-M",
 ];
 
+const PREFLIGHT = `
+const { spawnSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const input = JSON.parse(readFileSync(0, 'utf8'));
+function git(cwd, args) {
+  const run = spawnSync('git', ['-C', cwd, '-c', 'core.quotePath=false', ...args], {
+    encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (run.error || run.status !== 0) {
+    const detail = String(run.stderr ?? '').trim() || run.error?.message || 'exit code ' + (run.status ?? run.signal);
+    throw new Error('git ' + args[0] + ' failed: ' + detail);
+  }
+  return run.stdout;
+}
+try {
+  const root = git(input.cwd, ['rev-parse', '--show-toplevel']).trim();
+  const base = git(root, ['rev-parse', '--verify', '--quiet', input.base + '^{commit}']).trim();
+  const head = git(root, ['rev-parse', '--verify', '--quiet', (input.head ?? 'HEAD') + '^{commit}']).trim();
+  const mergeBase = git(root, ['merge-base', base, head]).trim();
+  const range = input.head ? [mergeBase, head] : [mergeBase];
+  const patch = git(root, ['diff', ...input.flags, '-U0', ...range, '--']);
+  const binary = git(root, ['diff', ...input.flags, '--numstat', '-z', ...range, '--']);
+  const nameStatus = git(root, ['diff', ...input.flags, '--name-status', '-z', ...range, '--']);
+  const untracked = input.head ? '' : git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+  process.stdout.write(JSON.stringify({ root, base: mergeBase, head, patch, binary, nameStatus, untracked }));
+} catch (error) {
+  process.stdout.write(JSON.stringify({ error: error.message }));
+}
+`;
+
 export function git(cwd: string, args: string[], budget?: RunBudget): string {
   try {
     if (budget) {
@@ -74,29 +104,38 @@ export function git(cwd: string, args: string[], budget?: RunBudget): string {
 }
 
 export function computeDiff({ cwd, base, head, budget }: DiffOptions): Diff {
-  const root = git(cwd, ["rev-parse", "--show-toplevel"], budget).trim();
-  const baseSha = git(
-    root,
-    ["rev-parse", "--verify", "--quiet", `${base}^{commit}`],
-    budget,
-  ).trim();
-  const headSha = git(
-    root,
-    ["rev-parse", "--verify", "--quiet", `${head ?? "HEAD"}^{commit}`],
-    budget,
-  ).trim();
-  const mergeBase = git(root, ["merge-base", baseSha, headSha], budget).trim();
-  const range = head ? [mergeBase, headSha] : [mergeBase];
-
-  const ranges = parsePatch(git(root, ["diff", ...DIFF_FLAGS, "-U0", ...range, "--"], budget));
-  const binary = parseNumstatBinaries(
-    git(root, ["diff", ...DIFF_FLAGS, "--numstat", "-z", ...range, "--"], budget),
-  );
-  const nameStatus = git(
-    root,
-    ["diff", ...DIFF_FLAGS, "--name-status", "-z", ...range, "--"],
+  const run = spawnWithBudget(
+    process.execPath,
+    ["-e", PREFLIGHT],
+    {
+      encoding: "utf8",
+      input: JSON.stringify({ cwd, base, head, flags: DIFF_FLAGS }),
+      maxBuffer: 8 * (1 << 28),
+    },
     budget,
   );
+  if (run.error || run.status !== 0) {
+    throw new GitError(`git preflight failed: ${run.error?.message ?? run.stderr.trim()}`);
+  }
+  let snapshot: {
+    error?: string;
+    root: string;
+    base: string;
+    head: string;
+    patch: string;
+    binary: string;
+    nameStatus: string;
+    untracked: string;
+  };
+  try {
+    snapshot = JSON.parse(run.stdout);
+  } catch {
+    throw new GitError("git preflight returned invalid output");
+  }
+  if (snapshot.error) throw new GitError(snapshot.error);
+  const { root, nameStatus } = snapshot;
+  const ranges = parsePatch(snapshot.patch);
+  const binary = parseNumstatBinaries(snapshot.binary);
   const changedPaths = parseNameStatus(nameStatus).flatMap((file) =>
     file.oldPath === undefined ? [file.path] : [file.oldPath, file.path],
   );
@@ -105,11 +144,7 @@ export function computeDiff({ cwd, base, head, budget }: DiffOptions): Diff {
     .map((file) => ({ ...file, ranges: ranges.get(file.path) ?? [] }));
 
   if (!head) {
-    for (const path of git(
-      root,
-      ["ls-files", "--others", "--exclude-standard", "-z"],
-      budget,
-    ).split("\0")) {
+    for (const path of snapshot.untracked.split("\0")) {
       if (!path) continue;
       changedPaths.push(path);
       const file = untrackedFile(root, path);
@@ -118,7 +153,7 @@ export function computeDiff({ cwd, base, head, budget }: DiffOptions): Diff {
   }
 
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { root, base: mergeBase, head: headSha, files, changedPaths };
+  return { root, base: snapshot.base, head: snapshot.head, files, changedPaths };
 }
 
 export function parseNameStatus(output: string): Omit<ChangedFile, "ranges">[] {
