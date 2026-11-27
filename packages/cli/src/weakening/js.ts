@@ -32,6 +32,10 @@ interface Block {
   pairingUnknown?: boolean;
   groupLoss?: { before: number; after: number };
   rowValue?: string | null;
+  rowIndex?: number;
+  rowGroup?: number;
+  rowKind?: string;
+  conditional?: boolean;
   only: string | null;
   each: { label: string; rows: number | null; signature: string | null } | null;
 }
@@ -64,6 +68,7 @@ interface TestCase {
   counts: Counts | null;
   chain: Block[];
   virtual?: boolean;
+  conditional?: boolean;
   parameterized?: {
     group: number;
     template: string;
@@ -75,11 +80,17 @@ interface TestCase {
 
 interface GeneratedRegistration {
   signature: string;
-  rows: { title: string | null; value: string | null }[] | null;
+  rows: GeneratedRow[] | null;
   title: string | null;
   scope: string;
   skip: string | null;
   skipMayRun: boolean;
+}
+
+interface GeneratedRow {
+  title: string | null;
+  value: string | null;
+  index: number;
 }
 
 interface LocalBinding {
@@ -93,6 +104,7 @@ interface Suite {
   tests: TestCase[];
   wrapperLine: number | null;
   generatedLine: number | null;
+  conditionalLine: number | null;
   generated: GeneratedRegistration[];
   unresolvedRunnerLine: number | null;
   unknownRegistrations: boolean;
@@ -487,6 +499,10 @@ export function analyzeJsTests(
     if (generatedLine !== null && generatedLine !== undefined) {
       warn(path, generatedLine, null, "generated test registrations");
     }
+    const conditionalLine = head?.conditionalLine ?? base?.conditionalLine;
+    if (conditionalLine !== null && conditionalLine !== undefined) {
+      warn(path, conditionalLine, null, "conditional test registration");
+    }
     const unresolvedRunnerLine = head?.unresolvedRunnerLine ?? base?.unresolvedRunnerLine;
     if (unresolvedRunnerLine !== null && unresolvedRunnerLine !== undefined) {
       warn(path, unresolvedRunnerLine, null, "local test runner binding");
@@ -535,6 +551,7 @@ export function analyzeJsTests(
     const removed = (base?.tests ?? []).filter((test) => {
       if ([...before.values()].includes(test)) return false;
       if (test.virtual && isDefinitelySkipped(test)) return false;
+      if (test.conditional) return false;
       if (head?.unknownRegistrations) return false;
       const unknownSuite = test.chain
         .map((block) => headByBase.get(block))
@@ -620,6 +637,9 @@ export function analyzeJsTests(
     }
   }
 
+  for (const [test, previous] of before) {
+    if (test.conditional || previous.conditional) uncertainBefore.add(test);
+  }
   for (const { path, head, blocks } of pairs) {
     const gone = lost.get(path) ?? [];
     for (const test of gone) {
@@ -683,7 +703,7 @@ export function analyzeJsTests(
     const reportedFocusGroups = new Set<number>();
     for (const block of head.blocks) {
       const old = blocks.get(block);
-      const uncertainPairing = hasUncertainPairing(block);
+      const uncertainPairing = hasUncertainPairing(block) || block.conditional || old?.conditional;
       if (block.callbackUnknown || old?.callbackUnknown)
         warn(path, block.line, block.id, "suite callback");
       for (const part of [...(block.unverified ?? []), ...(old?.unverified ?? [])]) {
@@ -733,6 +753,7 @@ export function analyzeJsTests(
           return (
             test.chain.includes(block) &&
             previous !== undefined &&
+            !uncertainBefore.has(test) &&
             !previous.chain.some((old) => old.skip && (!old.skipMayRun || block.skipMayRun))
           );
         });
@@ -763,7 +784,7 @@ export function analyzeJsTests(
           );
         }
       }
-      if (block.only && !old?.only && !uncertainPairing) {
+      if (block.only && !old?.only && !uncertainPairing && !block.conditional) {
         const group = head.tests.find((test) => test.chain.at(-1) === block)?.parameterized?.group;
         if (group !== undefined && reportedFocusGroups.has(group)) continue;
         if (group !== undefined) reportedFocusGroups.add(group);
@@ -782,6 +803,7 @@ export function analyzeJsTests(
     for (const test of head.tests) {
       const previous = before.get(test);
       if (isDefinitelySkipped(test)) continue;
+      if (test.conditional) continue;
       if (uncertainBefore.has(test)) continue;
       if (test.chain.some((block) => block.pairingUnknown)) continue;
       if (
@@ -917,11 +939,26 @@ function preserveParameterizedTemplates(suite: Suite | null, other: Suite | null
   }
   for (const [group, example] of groups) {
     const template = example.parameterized;
-    if (
-      !template ||
-      !other.tests.some((test) => test.id === template.template && test.chain.at(-1)?.each)
-    )
-      continue;
+    if (!template) continue;
+    const legacy = other.tests.filter((test) => {
+      const block = test.chain.at(-1);
+      return (
+        block?.each &&
+        block.parent?.id === template.block.parent?.id &&
+        block.each.label === template.block.each?.label
+      );
+    });
+    const exact = legacy.some((test) => test.id === template.template);
+    const compatible = legacy.filter(
+      (test) => template.body !== null && test.body === template.body,
+    );
+    const similarGroups = [...groups.values()].filter(
+      (test) =>
+        test.parameterized?.body === template.body &&
+        test.parameterized?.block.parent?.id === template.block.parent?.id &&
+        test.parameterized?.block.each?.label === template.block.each?.label,
+    );
+    if (!exact && (compatible.length !== 1 || similarGroups.length !== 1)) continue;
     const groupTests = suite.tests.filter((test) => test.parameterized?.group === group);
     const groupBlocks = new Set(groupTests.map((test) => test.chain.at(-1)));
     const testIndex = suite.tests.indexOf(groupTests[0] as TestCase);
@@ -936,6 +973,7 @@ function preserveParameterizedTemplates(suite: Suite | null, other: Suite | null
       body: template.body,
       counts: example.counts,
       chain: [...example.chain.slice(0, -1), template.block],
+      conditional: example.conditional,
     });
   }
 }
@@ -982,6 +1020,89 @@ function pairBlocks(base: Suite | null, head: Suite | null): Map<Block, Block> {
           !used.has(block) && sameId(block, next) && block.each?.signature === next.each?.signature,
       );
       if (old) {
+        matches.set(next, old);
+        used.add(old);
+      }
+    }
+    const oldTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
+    const newTests = new Map(head?.tests.map((test) => [test.chain.at(-1), test]));
+    for (const next of newBlocks) {
+      const body = newTests.get(next)?.body;
+      if (matches.has(next) || !next.each || next.suite || !body) continue;
+      const compatible = oldBlocks.filter(
+        (block) =>
+          !used.has(block) &&
+          !block.suite &&
+          block.each?.label === next.each?.label &&
+          oldTests.get(block)?.body === body,
+      );
+      const similar = newBlocks.filter(
+        (block) =>
+          !matches.has(block) &&
+          !block.suite &&
+          block.each?.label === next.each?.label &&
+          newTests.get(block)?.body === body,
+      );
+      if (compatible.length !== 1 || similar.length !== 1) continue;
+      const old = compatible[0] as Block;
+      matches.set(next, old);
+      used.add(old);
+    }
+    for (const next of newBlocks) {
+      if (matches.has(next) || skipped(next) || next.suite) continue;
+      const old = oldBlocks.find(
+        (block) =>
+          !used.has(block) &&
+          !skipped(block) &&
+          sameId(block, next) &&
+          (block.rowGroup === undefined || next.rowGroup === undefined),
+      );
+      if (old) {
+        matches.set(next, old);
+        used.add(old);
+      }
+    }
+    const groups = (blocks: Block[]) => {
+      const result = new Map<number, Block[]>();
+      for (const block of blocks) {
+        if (block.rowGroup === undefined || !block.rowKind) continue;
+        result.set(block.rowGroup, [...(result.get(block.rowGroup) ?? []), block]);
+      }
+      return [...result.values()];
+    };
+    const oldGroups = groups(oldBlocks);
+    const newGroups = groups(newBlocks);
+    for (const group of newGroups) {
+      const kind = group[0]?.rowKind;
+      const candidates = oldGroups.filter((items) => items[0]?.rowKind === kind);
+      if (
+        candidates.length !== 1 ||
+        newGroups.filter((items) => items[0]?.rowKind === kind).length !== 1
+      )
+        continue;
+      for (const next of group) {
+        if (matches.has(next) || next.rowValue == null) continue;
+        const possible = candidates[0]?.filter(
+          (block) =>
+            !used.has(block) &&
+            block.rowIndex === next.rowIndex &&
+            block.rowValue === next.rowValue,
+        );
+        const old = possible?.find((block) => skipped(block) === skipped(next)) ?? possible?.[0];
+        if (!old) continue;
+        matches.set(next, old);
+        used.add(old);
+      }
+      for (const next of group) {
+        if (matches.has(next) || next.rowValue == null) continue;
+        const remaining = candidates[0]?.filter(
+          (block) => !used.has(block) && block.rowValue === next.rowValue,
+        );
+        const similar = group.filter(
+          (block) => !matches.has(block) && block.rowValue === next.rowValue,
+        );
+        if (remaining?.length !== 1 || similar.length !== 1) continue;
+        const old = remaining[0] as Block;
         matches.set(next, old);
         used.add(old);
       }
@@ -1976,6 +2097,7 @@ function scan(
     tests: [],
     wrapperLine: wrappers[0]?.call.loc?.start.line ?? (wrappers.length ? 1 : null),
     generatedLine: null,
+    conditionalLine: null,
     generated: [],
     unresolvedRunnerLine,
     unknownRegistrations:
@@ -1993,7 +2115,23 @@ function scan(
   };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
 
-  const visit = (node: Node, chain: Block[], generated: Node | null = null) => {
+  const visit = (
+    node: Node,
+    chain: Block[],
+    generated: Node | null = null,
+    conditional = false,
+  ) => {
+    if (node.type === "IfStatement") {
+      const truth = literalTruthiness(node.test);
+      visit(node.test, chain, generated, conditional);
+      if (truth !== false && !registered.has(node.consequent)) {
+        visit(node.consequent, chain, generated, conditional || truth === null);
+      }
+      if (truth !== true && node.alternate && !registered.has(node.alternate)) {
+        visit(node.alternate, chain, generated, conditional || truth === null);
+      }
+      return;
+    }
     if (
       node.type === "ForStatement" ||
       node.type === "ForOfStatement" ||
@@ -2002,7 +2140,7 @@ function scan(
       node.type === "DoWhileStatement"
     ) {
       for (const child of children(node))
-        if (!registered.has(child)) visit(child, chain, generated ?? node);
+        if (!registered.has(child)) visit(child, chain, generated ?? node, conditional);
       return;
     }
     const api =
@@ -2028,16 +2166,19 @@ function scan(
         node.callee.property.type === "Identifier" &&
         CALLBACK_METHODS.has(node.callee.property.name);
       for (const child of children(node)) {
-        if (!registered.has(child)) visit(child, chain, generated ?? (iteration ? node : null));
+        if (!registered.has(child))
+          visit(child, chain, generated ?? (iteration ? node : null), conditional);
       }
       return;
     }
     const name = titleText(title, text);
+    if (conditional) suite.conditionalLine ??= node.loc?.start.line ?? 1;
     const id = [...chain.map((block) => block.id), name].join(" › ");
     const block: Block = {
       id,
       parent: chain.at(-1) ?? null,
       line: node.loc?.start.line ?? 1,
+      conditional,
       ...api,
     };
     const rest = node.arguments.slice(1);
@@ -2159,15 +2300,20 @@ function scan(
               unverified: new Set<string>(),
               imports: new Map<string, string>(),
             };
-    const addRows = (
-      rows: { title: string | null; value: string | null }[],
-      parameterized: boolean,
-    ) => {
+    const addRows = (rows: GeneratedRow[], parameterized: boolean) => {
       const counts = testCounts(true);
       for (const row of rows) {
         const rowName = row.title as string;
         const rowId = [...chain.map((item) => item.id), rowName].join(" › ");
-        const rowBlock: Block = { ...block, id: rowId, each: null, rowValue: row.value };
+        const rowBlock: Block = {
+          ...block,
+          id: rowId,
+          each: null,
+          rowValue: row.value,
+          rowIndex: row.index,
+          rowGroup: node.start ?? 0,
+          rowKind: parameterized ? api.each?.label : generated?.type,
+        };
         suite.blocks.push(rowBlock);
         suite.tests.push({
           id: rowId,
@@ -2180,6 +2326,7 @@ function scan(
           counts,
           chain: [...chain, rowBlock],
           virtual: true,
+          conditional,
           parameterized: parameterized
             ? {
                 group: node.start ?? 0,
@@ -2259,7 +2406,7 @@ function scan(
     suite.blocks.push(block);
     if (api.suite) {
       if (callback === null) block.callbackUnknown = true;
-      if (callback) visit(callback.body, [...chain, block], generated);
+      if (callback) visit(callback.body, [...chain, block], generated, conditional);
       return;
     }
     suite.tests.push({
@@ -2269,6 +2416,7 @@ function scan(
       body: callback ? text(callback.body).replace(/\s+/g, " ") : null,
       counts: testCounts(),
       chain: [...chain, block],
+      conditional,
     });
   };
   visit(program, []);
@@ -2714,7 +2862,7 @@ function generatedRows(
   constants: Map<string, Node | null>,
   mutations: Map<string, TableMutation[]>,
   scopes: WeakMap<Node, Node>,
-): { title: string | null; value: string | null }[] | null {
+): GeneratedRow[] | null {
   let variable: string | null = null;
   let indexVariable: string | null = null;
   let rows: Node;
@@ -2846,7 +2994,7 @@ function generatedRows(
     }
     return undefined;
   };
-  const result: { title: string | null; value: string | null }[] = [];
+  const result: GeneratedRow[] = [];
   for (const [index, row] of rows.elements.entries()) {
     if (!row && skipsHoles) continue;
     if (!row || row.type === "SpreadElement") return null;
@@ -2856,6 +3004,7 @@ function generatedRows(
       title:
         name === undefined || (name !== null && typeof name === "object") ? null : String(name),
       value: value === undefined ? null : JSON.stringify(value),
+      index,
     });
   }
   return result;
@@ -2866,7 +3015,7 @@ function parameterizedRows(
   constants: Map<string, Node | null>,
   mutations: Map<string, TableMutation[]>,
   scopes: WeakMap<Node, Node>,
-): { title: string; value: string }[] | null {
+): GeneratedRow[] | null {
   const title = registration.arguments[0];
   if (title?.type !== "StringLiteral") return null;
   let callee: Node = registration.callee;
@@ -2936,8 +3085,8 @@ function parameterizedRows(
     }
     return undefined;
   };
-  if (/%(?![sidf#$])/.test(title.value)) return null;
-  const result: { title: string; value: string }[] = [];
+  if (/%(?![sidfj#$])/.test(title.value)) return null;
+  const result: GeneratedRow[] = [];
   for (const [index, row] of table.elements.entries()) {
     if (!row || row.type === "SpreadElement") return null;
     const value = literal(row);
@@ -2946,7 +3095,7 @@ function parameterizedRows(
     let position = 0;
     let missing = false;
     const name = title.value.replace(
-      /%([sidf#$])|\$([\p{ID_Continue}.$]+)/gu,
+      /%([sidfj#$])|\$([\p{ID_Continue}.$]+)/gu,
       (match, token: string | undefined, path: string | undefined) => {
         if (path) {
           const keys = path.split(".");
@@ -2990,16 +3139,41 @@ function parameterizedRows(
           missing = true;
           return "";
         }
-        return format(`%${token}`, item);
+        return token === "j" ? JSON.stringify(item) : format(`%${token}`, item);
       },
     );
     if (missing) return null;
     result.push({
       title: name,
       value: JSON.stringify(value),
+      index,
     });
   }
   return result;
+}
+
+function literalTruthiness(node: Node): boolean | null {
+  if (node.type === "BooleanLiteral") return node.value;
+  if (node.type === "NullLiteral") return false;
+  if (node.type === "NumericLiteral") return Boolean(node.value);
+  if (node.type === "BigIntLiteral") return BigInt(node.value) !== 0n;
+  if (node.type === "StringLiteral") return Boolean(node.value);
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return Boolean(node.quasis[0]?.value.cooked);
+  }
+  if (node.type === "UnaryExpression") {
+    const value = literalTruthiness(node.argument);
+    if (value === null) return null;
+    if (node.operator === "!") return !value;
+    if (node.operator === "void") return false;
+    if (
+      node.operator === "-" &&
+      (node.argument.type === "NumericLiteral" || node.argument.type === "BigIntLiteral")
+    )
+      return value;
+    if (node.operator === "+" && node.argument.type === "NumericLiteral") return value;
+  }
+  return null;
 }
 
 function titleText(node: Node, text: (node: Node) => string): string {
@@ -3052,6 +3226,13 @@ function measure(
     }
   }
   const active = new Set<Fn>();
+  const terminalReturns = new WeakSet<Node>();
+  const recordTerminalReturn = (functionBody: Node) => {
+    if (functionBody.type !== "BlockStatement") return;
+    const last = functionBody.body.at(-1);
+    if (last?.type === "ReturnStatement") terminalReturns.add(last);
+  };
+  recordTerminalReturn(body);
   const shadowed = new Set(parameters.flatMap(parameterNames));
   const nearestBinding = (name: string, use: Node): LocalBinding | undefined =>
     (localBindings.get(name) ?? [])
@@ -3104,6 +3285,7 @@ function measure(
       return;
     }
     active.add(fn);
+    recordTerminalReturn(fn.body);
     const added = fn.params.flatMap(parameterNames).filter((name) => !shadowed.has(name));
     for (const name of added) shadowed.add(name);
     visit(fn.body, fn);
@@ -3123,7 +3305,7 @@ function measure(
         node.type === "ForInStatement" ||
         node.type === "WhileStatement" ||
         node.type === "DoWhileStatement" ||
-        node.type === "ReturnStatement" ||
+        (node.type === "ReturnStatement" && !terminalReturns.has(node)) ||
         node.type === "ThrowStatement")
     ) {
       counts.unverified.add("generated callback control flow");
