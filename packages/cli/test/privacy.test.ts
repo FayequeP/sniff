@@ -421,6 +421,58 @@ it("does not treat commented or quoted examples as test declarations", () => {
   }
 });
 
+it("does not attribute redacted or truncated names to a different literal", () => {
+  const repo = createRepo();
+  try {
+    const prefix = "tests/long.js › ";
+    const titlePrefix = "a".repeat(2_000 - Array.from(prefix).length - "…[truncated]".length);
+    repo.write("tests/masked.js", 'it("password=[redacted]", () => {});\n');
+    repo.write("tests/long.js", `it("${titlePrefix}…[truncated]", () => {});\n`);
+    const head = repo.commit("collision titles");
+    const verdict = buildVerdict({
+      base: head,
+      head,
+      durationMs: 1,
+      mutants: [
+        {
+          file: "src/price.js",
+          line: 1,
+          endLine: 1,
+          status: "survived",
+          mutator: "NumberLiteral",
+          original: "1",
+          replacement: "0",
+          tests: [
+            "tests/masked.js › password=example-secret-value",
+            `${prefix}${titlePrefix}${"a".repeat(30)}`,
+          ],
+        },
+      ],
+      weakening: [
+        {
+          rule: "test_skipped",
+          severity: "error",
+          file: "tests/masked.js",
+          line: 1,
+          test: "tests/masked.js › password=example-secret-value",
+          detail: "The test was skipped.",
+        },
+      ],
+    });
+    rememberSourceTitles(verdict, repo.dir, repo.dir, head);
+    for (const render of [renderFixPrompt, renderText, renderMarkdown]) {
+      const output = render(verdict);
+      expect(output).toContain("src/price.js (dynamic test name)");
+      expect(output).not.toContain("tests/masked.js:1 — password=");
+      expect(output).not.toContain("tests/long.js:1 —");
+      expect(output).not.toContain("Test: tests/masked.js:1 —");
+      expect(output).not.toContain("example-secret-value");
+    }
+  } finally {
+    repo.cleanup();
+  }
+});
+
 it("keeps Python parse diagnostics in JSON and out of human CLI output", () => {
   const repo = createRepo();
   try {
