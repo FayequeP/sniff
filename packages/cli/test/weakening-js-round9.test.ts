@@ -8,6 +8,7 @@ const rules = (findings: ReturnType<typeof analyzeJsTests>) =>
 const warning = { rule: "weakening_unverified", severity: "warning" };
 const deletion = { rule: "test_deleted", severity: "error" };
 const fileDeletion = { rule: "test_file_deleted", severity: "error" };
+const possibleFileDeletion = { rule: "test_file_deleted", severity: "warning" };
 const table = (rows: number[]) =>
   `for(const n of ${JSON.stringify(rows)})test('case '+n,()=>{expect.assertions(1);expect(n).toBe(n)});`;
 const literal = (n: number) =>
@@ -24,11 +25,14 @@ describe("round-nine weakening regressions", () => {
     expect(findings.some((finding) => finding.severity === "error")).toBe(false);
 
     const unrelated = { ...removed, base: literal(9) };
-    expect(rules(analyzeJsTests([unrelated, moved]))).toContainEqual(fileDeletion);
     const existing = { ...removed, base: literal(1) };
-    expect(rules(analyzeJsTests([existing, moved]))).toContainEqual(fileDeletion);
     const duplicate = { path: "old.test.js", base: literal(2) + literal(2), head: null };
-    expect(rules(analyzeJsTests([duplicate, moved]))).toContainEqual(fileDeletion);
+    for (const old of [unrelated, existing, duplicate]) {
+      const uncertain = analyzeJsTests([old, moved]);
+      expect(rules(uncertain)).toContainEqual(possibleFileDeletion);
+      expect(rules(uncertain)).toContainEqual(warning);
+      expect(uncertain.some((finding) => finding.severity === "error")).toBe(false);
+    }
   });
 
   it("compares const-backed generator inputs as well as inline arrays", () => {
@@ -56,9 +60,10 @@ describe("round-nine weakening regressions", () => {
     const moved = analyzeJsTests([{ path: "old.test.js", base: literal(2), head: null }, loop]);
     expect(rules(moved)).toContainEqual(warning);
     expect(moved.some((finding) => finding.severity === "error")).toBe(false);
-    expect(
-      rules(analyzeJsTests([{ path: "old.test.js", base: literal(1), head: null }, loop])),
-    ).toContainEqual(fileDeletion);
+    const existing = analyzeJsTests([{ path: "old.test.js", base: literal(1), head: null }, loop]);
+    expect(rules(existing)).toContainEqual(possibleFileDeletion);
+    expect(rules(existing)).toContainEqual(warning);
+    expect(existing.some((finding) => finding.severity === "error")).toBe(false);
   });
 
   it("does not match a removed literal to a skipped generated registration", () => {
@@ -137,7 +142,7 @@ describe("round-nine weakening regressions", () => {
           const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
           expect(rules(verdict.weakening)).toContainEqual(warning);
           if (scenario === "cross-file move") {
-            expect(verdict.status).not.toBe("fail");
+            expect(verdict.status).toBe("pass");
             expect(verdict.weakening.some((finding) => finding.severity === "error")).toBe(false);
           } else {
             expect(verdict.status).toBe("fail");

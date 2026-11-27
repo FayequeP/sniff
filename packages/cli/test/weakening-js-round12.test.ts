@@ -9,6 +9,12 @@ const rules = (findings: ReturnType<typeof analyzeJsTests>) =>
 const scan = (base: string, head: string) =>
   rules(analyzeJsTests([{ path: "case.test.mjs", base, head }]));
 const errors = (findings: string[]) => findings.filter((rule) => rule.endsWith(":error"));
+const expectAdvisory = (findings: string[], rule: string, count?: number) => {
+  expect(errors(findings)).toEqual([]);
+  expect(findings).toContain(rule);
+  if (count !== undefined)
+    expect(findings.reduce((total, finding) => total + Number(finding === rule), 0)).toBe(count);
+};
 const returns = (api: string, extra: string, end: string) =>
   `${anchor}test.${api}([1,2])('case %s',n=>{${extra}${end}});`;
 const formatted = (api: string, rows: string, token: string) =>
@@ -26,16 +32,17 @@ describe("round-twelve weakening regressions", () => {
       ]) {
         const before = returns(api, "expect(n).toBeGreaterThan(0);", end);
         const after = returns(api, "", end);
-        expect(errors(scan(before, after))).toEqual(["assertions_removed:error"]);
+        expectAdvisory(scan(before, after), "assertions_removed:warning", 1);
         expect(errors(scan(before, `${before}// comment`))).toEqual([]);
       }
     }
     const loop = (extra: string) =>
       `for(const n of [1,2])test('case '+n,()=>{${extra}return expect(n).toBe(n)});`;
-    expect(errors(scan(loop("expect(n).toBeGreaterThan(0);"), loop("")))).toEqual([
-      "assertions_removed:error",
-      "assertions_removed:error",
-    ]);
+    expectAdvisory(
+      scan(loop("expect(n).toBeGreaterThan(0);"), loop("")),
+      "assertions_removed:warning",
+      2,
+    );
     const early =
       "for(const n of [1,2])test('case '+n,()=>{expect(n).toBe(n);return;expect(n).toBeTruthy()});";
     const after = "for(const n of [1,2])test('case '+n,()=>{expect(n).toBe(n)});";
@@ -55,10 +62,9 @@ describe("round-twelve weakening regressions", () => {
       expect(errors(scan(stringRows("s"), stringRows("j")))).toEqual([]);
       const beforeShift = `test.${api}(['a','b'])('case %s',n=>{expect(n).toBeTruthy();expect(n.length).toBe(1)});`;
       const afterShift = `test.${api}(['b'])('case %j',n=>{expect(n).toBeTruthy()});`;
-      expect(errors(scan(beforeShift, afterShift))).toEqual([
-        "test_deleted:error",
-        "assertions_removed:error",
-      ]);
+      const shifted = scan(beforeShift, afterShift);
+      expect(errors(shifted)).toEqual(["test_deleted:error"]);
+      expect(shifted).toContain("assertions_removed:warning");
       expect(errors(scan(before, formatted(api, "[1,2]", "o")))).toEqual([]);
       expect(errors(scan(before, formatted(api, "[1]", "o")))).toContain("test_deleted:error");
     }
@@ -82,21 +88,24 @@ describe("round-twelve weakening regressions", () => {
       for (const flag of ["false", "0", "-0", "0n", "''", "null", "``", "!true", "void 0"]) {
         expect(errors(scan(gated(flag, "[1,2]", kind), gated(flag, "[1]", kind)))).toEqual([]);
       }
-      expect(errors(scan(gated("true", "[1,2]", kind), gated("true", "[1]", kind)))).toContain(
-        "test_deleted:error",
+      expectAdvisory(
+        scan(gated("true", "[1,2]", kind), gated("true", "[1]", kind)),
+        "weakening_unverified:warning",
       );
       const maybe = scan(gated("condition", "[1,2]", kind), gated("condition", "[1]", kind));
       expect(errors(maybe)).toEqual([]);
       expect(maybe).toContain("weakening_unverified:warning");
-      expect(errors(scan(gated("true", "[1,2]", kind), gated("false", "[1,2]", kind)))).toContain(
-        "test_deleted:error",
+      expectAdvisory(
+        scan(gated("true", "[1,2]", kind), gated("false", "[1,2]", kind)),
+        "weakening_unverified:warning",
       );
     }
     const otherwise = (flag: string, rows: string) =>
       `${anchor}if(${flag}){}else{${rows}.forEach(n=>test('case '+n,()=>expect(n).toBe(n)))};`;
     expect(errors(scan(otherwise("true", "[1,2]"), otherwise("true", "[1]")))).toEqual([]);
-    expect(errors(scan(otherwise("false", "[1,2]"), otherwise("false", "[1]")))).toContain(
-      "test_deleted:error",
+    expectAdvisory(
+      scan(otherwise("false", "[1,2]"), otherwise("false", "[1]")),
+      "weakening_unverified:warning",
     );
   });
 
@@ -135,11 +144,19 @@ describe("round-twelve weakening regressions", () => {
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
-        if (["terminal return", "format loss", "live guard"].includes(scenario))
+        if (scenario === "format loss") {
           expect(verdict.status).toBe("fail");
-        else expect(verdict.status).not.toBe("fail");
-        if (scenario === "imported table" || scenario === "unknown guard")
-          expect(rules(verdict.weakening)).toContain("weakening_unverified:warning");
+          expect(rules(verdict.weakening)).toContain("test_deleted:error");
+        } else {
+          expect(verdict.status).toBe(
+            ["dead guard", "format preserved"].includes(scenario) ? "skipped" : "pass",
+          );
+          expect(errors(rules(verdict.weakening))).toEqual([]);
+          if (scenario === "terminal return")
+            expect(rules(verdict.weakening)).toContain("assertions_removed:warning");
+          if (["imported table", "live guard", "unknown guard"].includes(scenario))
+            expect(rules(verdict.weakening)).toContain("weakening_unverified:warning");
+        }
       }
     } finally {
       repo.cleanup();

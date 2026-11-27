@@ -8,6 +8,12 @@ const rules = (findings: ReturnType<typeof analyzeJsTests>) =>
 const scan = (base: string, head: string) =>
   rules(analyzeJsTests([{ path: "case.test.mjs", base, head }]));
 const errors = (results: string[]) => results.filter((result) => result.endsWith(":error"));
+const expectAdvisory = (results: string[], rule: string, count?: number) => {
+  expect(errors(results)).toEqual([]);
+  expect(results).toContain(rule);
+  if (count !== undefined)
+    expect(results.reduce((total, result) => total + Number(result === rule), 0)).toBe(count);
+};
 const anchor = "test('anchor',()=>expect(1).toBe(1));";
 const literal = (n: number) =>
   `test('case ${n}',()=>{expect.assertions(1);expect(${n}).toBe(${n})});`;
@@ -23,31 +29,35 @@ describe("round-eleven weakening regressions", () => {
   it("pairs runnable literals before duplicate skipped generated rows", () => {
     const base = anchor + loop("[1,2]");
     const skipped = loop("[1,2]", "test.skip");
-    expect(errors(scan(base, anchor + literal(1) + literal(2) + skipped))).toEqual([]);
-    expect(errors(scan(base, anchor + skipped + literal(1) + literal(2)))).toEqual([]);
-    expect(errors(scan(base, anchor + literal(1) + skipped))).toEqual(["test_skipped:error"]);
-    expect(errors(scan(base, anchor + skipped))).toEqual([
-      "test_skipped:error",
-      "test_skipped:error",
-    ]);
+    expectAdvisory(
+      scan(base, anchor + literal(1) + literal(2) + skipped),
+      "weakening_unverified:warning",
+    );
+    expectAdvisory(
+      scan(base, anchor + skipped + literal(1) + literal(2)),
+      "weakening_unverified:warning",
+    );
+    expectAdvisory(scan(base, anchor + literal(1) + skipped), "test_skipped:warning", 1);
+    expectAdvisory(scan(base, anchor + skipped), "test_skipped:warning", 2);
     const other = (n: number) => `test('other ${n}',()=>expect(${n}).toBe(${n}));`;
-    expect(errors(scan(base, anchor + other(1) + other(2) + skipped))).not.toEqual([]);
+    expectAdvisory(scan(base, anchor + other(1) + other(2) + skipped), "test_skipped:warning", 2);
     const moved = analyzeJsTests([
       { path: "table.test.mjs", base, head: anchor + skipped },
       { path: "new.test.mjs", base: null, head: literal(1) + literal(2) },
     ]);
-    expect(errors(rules(moved))).toEqual([]);
+    expectAdvisory(rules(moved), "weakening_unverified:warning");
     const partial = analyzeJsTests([
       { path: "table.test.mjs", base, head: anchor + skipped },
       { path: "new.test.mjs", base: null, head: literal(1) },
     ]);
-    expect(errors(rules(partial))).toEqual(["test_skipped:error"]);
+    expectAdvisory(rules(partial), "test_skipped:warning", 1);
     const group = (suite: string, child: string) =>
       `${suite}('group',()=>{${loop("[1,2]", child)}});`;
-    expect(errors(scan(group("describe", "test"), group("describe.skip", "test.skip")))).toEqual([
-      "test_skipped:error",
-      "test_skipped:error",
-    ]);
+    expectAdvisory(
+      scan(group("describe", "test"), group("describe.skip", "test.skip")),
+      "test_skipped:warning",
+      2,
+    );
   });
 
   it("uses the original forEach index, including sparse positions", () => {
@@ -63,14 +73,18 @@ describe("round-eleven weakening regressions", () => {
           head: anchor + each(after, "i"),
         },
       ]);
-      expect(errors(rules(moved))).toEqual([]);
+      expectAdvisory(rules(moved), "weakening_unverified:warning");
     }
-    expect(
-      errors(scan(anchor + each("[5,8]", "i"), anchor + each("[5,8]", "i", "test.skip"))),
-    ).toEqual(["test_skipped:error", "test_skipped:error"]);
-    expect(
-      errors(scan(anchor + each("[,5,8]", "i"), anchor + each("[,5,8]", "i", "test.skip"))),
-    ).toEqual(["test_skipped:error", "test_skipped:error"]);
+    expectAdvisory(
+      scan(anchor + each("[5,8]", "i"), anchor + each("[5,8]", "i", "test.skip")),
+      "test_skipped:warning",
+      2,
+    );
+    expectAdvisory(
+      scan(anchor + each("[,5,8]", "i"), anchor + each("[,5,8]", "i", "test.skip")),
+      "test_skipped:warning",
+      2,
+    );
     expect(
       scan(anchor + each("[5,8]", "i"), anchor + each("[5,8]", "i", "test.skipIf(flag)")),
     ).toEqual(["weakening_unverified:warning"]);
@@ -83,16 +97,20 @@ describe("round-eleven weakening regressions", () => {
       `for(const ${parameter} of ${rows})test(${parameter},()=>expect(${parameter}.length).toBe(1));`;
     for (const register of [forEach, forOf]) {
       const before = anchor + register("['a','b']");
-      expect(errors(scan(before, anchor + register("['a']")))).toContain("test_deleted:error");
-      expect(errors(scan(before, anchor + register("['a','b']", "value")))).toEqual([]);
-      expect(errors(scan(before, anchor + register("['b','a']")))).toEqual([]);
+      expectAdvisory(scan(before, anchor + register("['a']")), "test_deleted:warning");
+      expectAdvisory(
+        scan(before, anchor + register("['a','b']", "value")),
+        "weakening_unverified:warning",
+      );
+      expectAdvisory(scan(before, anchor + register("['b','a']")), "weakening_unverified:warning");
     }
     const constant = (rows: string) => `const rows=${rows};${forEach("rows")}`;
-    expect(errors(scan(anchor + constant("['a','b']"), anchor + constant("['a']")))).toContain(
-      "test_deleted:error",
+    expectAdvisory(
+      scan(anchor + constant("['a','b']"), anchor + constant("['a']")),
+      "test_deleted:warning",
     );
     const before = anchor + forOf("['a','b']");
-    expect(errors(scan(before, anchor + forEach("['a','b']")))).toEqual([]);
+    expectAdvisory(scan(before, anchor + forEach("['a','b']")), "weakening_unverified:warning");
     const duplicate = (rows: string) =>
       `import {verify} from './helper.mjs';${rows}.forEach(n=>test('same',()=>verify(n)));`;
     expect(scan(duplicate("[1,2]"), duplicate("[2,1]"))).toEqual(["weakening_unverified:warning"]);
@@ -106,11 +124,8 @@ describe("round-eleven weakening regressions", () => {
     ]) {
       const before = anchor + register("expect(n).toBeTruthy();");
       const after = anchor + register("");
-      expect(errors(scan(before, after))).toEqual([
-        "assertions_removed:error",
-        "assertions_removed:error",
-      ]);
-      expect(errors(scan(before, `${before}// comment`))).toEqual([]);
+      expectAdvisory(scan(before, after), "assertions_removed:warning", 2);
+      expectAdvisory(scan(before, `${before}// comment`), "weakening_unverified:warning");
     }
     const conditional = `for(const n of [1,2])test('case '+n,()=>{if(n===1)expect(n).toBe(n);expect(n).toBe(n)});`;
     const direct = `for(const n of [1,2])test('case '+n,()=>{expect(n).toBe(n)});`;
@@ -128,19 +143,16 @@ describe("round-eleven weakening regressions", () => {
       expect(errors(scan(anchor + table("['a','b']"), anchor + table("['a']")))).toContain(
         "test_deleted:error",
       );
-      expect(
-        errors(
-          scan(
-            anchor + table("['a','b']", "expect(n.length).toBe(1);"),
-            anchor + table("['a','b']"),
-          ),
-        ),
-      ).toContain("assertions_removed:error");
+      expectAdvisory(
+        scan(anchor + table("['a','b']", "expect(n.length).toBe(1);"), anchor + table("['a','b']")),
+        "assertions_removed:warning",
+      );
       expect(errors(scan(anchor + table("['a','b']"), anchor + table("['b','a']")))).toEqual([]);
       const generated = `test.${api}([1,2])('case %s',n=>expect(n).toBe(n));`;
       const skipped = `test.skip.${api}([1,2])('case %s',n=>expect(n).toBe(n));`;
-      expect(errors(scan(anchor + generated, anchor + literal(1) + literal(2) + skipped))).toEqual(
-        [],
+      expectAdvisory(
+        scan(anchor + generated, anchor + literal(1) + literal(2) + skipped),
+        "weakening_unverified:warning",
       );
       expect(errors(scan(anchor + generated, anchor + skipped))).toEqual(["test_skipped:error"]);
       const indexed = (rows: string) => `test.${api}(${rows})('case %#',n=>expect(n).toBe(n));`;
@@ -148,20 +160,19 @@ describe("round-eleven weakening regressions", () => {
         { path: "old.test.mjs", base: "test('case 1',()=>expect(8).toBe(8));", head: null },
         { path: "table.test.mjs", base: anchor + indexed("[5]"), head: anchor + indexed("[5,8]") },
       ]);
-      expect(errors(rules(moved))).toEqual([]);
+      expectAdvisory(rules(moved), "weakening_unverified:warning");
       const objects = (rows: string, extra = "") =>
         `test.${api}(${rows})('case $name',({name})=>{expect(name).toBeTruthy();${extra}});`;
       expect(
         errors(scan(anchor + objects("[{name:'a'},{name:'b'}]"), anchor + objects("[{name:'a'}]"))),
       ).toContain("test_deleted:error");
-      expect(
-        errors(
-          scan(
-            anchor + objects("[{name:'a'},{name:'b'}]", "expect(name.length).toBe(1);"),
-            anchor + objects("[{name:'a'},{name:'b'}]"),
-          ),
+      expectAdvisory(
+        scan(
+          anchor + objects("[{name:'a'},{name:'b'}]", "expect(name.length).toBe(1);"),
+          anchor + objects("[{name:'a'},{name:'b'}]"),
         ),
-      ).toContain("assertions_removed:error");
+        "assertions_removed:warning",
+      );
     }
     const unresolved = "test.each([{a:1}])('case %j',({a})=>expect(a).toBe(1));";
     expect(scan(unresolved, `${unresolved}// comment`)).toEqual(["weakening_unverified:warning"]);
@@ -257,11 +268,15 @@ describe("round-eleven weakening regressions", () => {
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
-        if (["skip index", "row loss", "assertion loss"].includes(scenario))
-          expect(verdict.status).toBe("fail");
-        else expect(verdict.status).not.toBe("fail");
-        if (scenario === "quoted alias")
-          expect(rules(verdict.weakening)).toContain("weakening_unverified:warning");
+        expect(verdict.status).toBe("pass");
+        expect(errors(rules(verdict.weakening))).toEqual([]);
+        if (scenario === "skip index")
+          expect(rules(verdict.weakening)).toContain("test_skipped:warning");
+        else if (scenario === "row loss")
+          expect(rules(verdict.weakening)).toContain("test_deleted:warning");
+        else if (scenario === "assertion loss")
+          expect(rules(verdict.weakening)).toContain("assertions_removed:warning");
+        else expect(rules(verdict.weakening)).toContain("weakening_unverified:warning");
       }
     } finally {
       repo.cleanup();

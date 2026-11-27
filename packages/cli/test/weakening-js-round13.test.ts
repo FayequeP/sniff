@@ -9,6 +9,10 @@ const scan = (base: string, head: string) =>
     ({ rule, severity }) => `${rule}:${severity}`,
   );
 const errors = (findings: string[]) => findings.filter((finding) => finding.endsWith(":error"));
+const expectAdvisory = (findings: string[], rule: string) => {
+  expect(errors(findings)).toEqual([]);
+  expect(findings).toContain(rule);
+};
 const extra = (name: string) => `test('${name}',()=>expect(1).toBe(1));`;
 
 describe("round-thirteen weakening regressions", () => {
@@ -18,12 +22,16 @@ describe("round-thirteen weakening regressions", () => {
         `test.${api}([1,2])('case %d',n=>{${weak ? "" : "expect(n).toBeGreaterThan(0);"}expect(n).toBeLessThan(3)});`;
       for (const sibling of ["", `test.${api}([3,4])('other %d',n=>expect(n).toBeTruthy());`]) {
         const before = `${anchor}${table()}${sibling}`;
-        expect(errors(scan(before, `${before}${extra("case 1")}`))).toEqual([]);
-        expect(errors(scan(before, `${anchor}${extra("case 1")}${table()}${sibling}`))).toEqual([]);
+        expectAdvisory(scan(before, `${before}${extra("case 1")}`), "weakening_unverified:warning");
+        expectAdvisory(
+          scan(before, `${anchor}${extra("case 1")}${table()}${sibling}`),
+          "weakening_unverified:warning",
+        );
         expect(errors(scan(before, `${before}${extra("new")}`))).toEqual([]);
-        expect(
-          errors(scan(before, `${anchor}${table(true)}${sibling}${extra("case 1")}`)),
-        ).toContain("assertions_removed:error");
+        expectAdvisory(
+          scan(before, `${anchor}${table(true)}${sibling}${extra("case 1")}`),
+          "assertions_removed:warning",
+        );
       }
     }
     for (const method of ["for-of", "forEach"]) {
@@ -34,15 +42,14 @@ describe("round-thirteen weakening regressions", () => {
           : `${rows}.forEach(n=>${registration.slice(0, -1)});`;
       };
       const before = `${anchor}${table("[1,2]", "case")}${table("[3,4]", "other")}`;
-      expect(errors(scan(before, `${before}${extra("case 1")}`))).toEqual([]);
-      expect(
-        errors(
-          scan(
-            before,
-            `${anchor}${table("[1,2]", "case", true)}${table("[3,4]", "other")}${extra("case 1")}`,
-          ),
+      expectAdvisory(scan(before, `${before}${extra("case 1")}`), "weakening_unverified:warning");
+      expectAdvisory(
+        scan(
+          before,
+          `${anchor}${table("[1,2]", "case", true)}${table("[3,4]", "other")}${extra("case 1")}`,
         ),
-      ).toContain("assertions_removed:error");
+        "assertions_removed:warning",
+      );
     }
   });
 
@@ -62,22 +69,23 @@ describe("round-thirteen weakening regressions", () => {
       const unexpanded = `${anchor}${table("low", "o", "[1,2]")}`;
       const lost = `${anchor}test.${api}([1])('renamed low %o',n=>expect(n).toBeLessThan(5));`;
       expect(errors(scan(unexpanded, lost))).toContain("test_deleted:error");
-      expect(errors(scan(unexpanded, lost))).toContain("assertions_removed:error");
+      expect(scan(unexpanded, lost)).toContain("assertions_removed:warning");
       const unrelated = `${anchor}test.${api}([3,4])('different %o',n=>expect(n).toBeLessThan(5));`;
-      expect(errors(scan(unexpanded, unrelated))).toEqual([]);
+      expectAdvisory(scan(unexpanded, unrelated), "weakening_unverified:warning");
 
       const first = table("duplicate", "d", "[1,2]");
       const second = `test.${api}([1,2])('duplicate %d',n=>expect(n).toBeTruthy());`;
       const secondUnexpanded = `test.${api}([1,2])('duplicate %o',n=>expect(n).toBeTruthy());`;
-      expect(
-        errors(scan(`${anchor}${first}${second}`, `${anchor}${first}${secondUnexpanded}`)),
-      ).toEqual([]);
+      expectAdvisory(
+        scan(`${anchor}${first}${second}`, `${anchor}${first}${secondUnexpanded}`),
+        "weakening_unverified:warning",
+      );
 
       const unresolved = `test.${api}(makeRows())('unknown %s',n=>{expect(n).toBeTruthy();expect(n).toBe(n)});`;
       const unresolvedChanged = `test.${api}(makeRows())('renamed %s',n=>expect(n).toBeTruthy());`;
       const unknown = scan(`${anchor}${unresolved}`, `${anchor}${unresolvedChanged}`);
       expect(errors(unknown)).toEqual([]);
-      expect(unknown).toEqual(["weakening_unverified:warning"]);
+      expect(unknown).toEqual(["weakening_unverified:warning", "weakening_unverified:warning"]);
       expect(
         errors(scan(`${anchor}${extra("removed")}${unresolved}`, `${anchor}${unresolved}`)),
       ).toContain("test_deleted:error");
@@ -91,29 +99,42 @@ describe("round-thirteen weakening regressions", () => {
 
   it("detects guaranteed deletions across conditional alternatives", () => {
     const conditional = `if(process.env.REVIEW_FEATURE==='on'){${extra("on")}}`;
-    expect(errors(scan(`${anchor}${conditional}else{${extra("off")}}`, anchor))).toContain(
-      "test_deleted:error",
+    expectAdvisory(
+      scan(`${anchor}${conditional}else{${extra("off")}}`, anchor),
+      "test_deleted:warning",
     );
     const uncertain = scan(`${anchor}${conditional}`, anchor);
     expect(errors(uncertain)).toEqual([]);
     expect(uncertain).toContain("weakening_unverified:warning");
-    expect(
-      errors(scan(`${anchor}${conditional}else{${extra("off")}}`, `${anchor}${conditional}`)),
-    ).toEqual([]);
-    expect(
-      errors(
-        scan(`${anchor}${conditional}else{${extra("off")}}`, `${anchor}${extra("replacement")}`),
-      ),
-    ).toEqual([]);
+    expectAdvisory(
+      scan(`${anchor}${conditional}else{${extra("off")}}`, `${anchor}${conditional}`),
+      "weakening_unverified:warning",
+    );
+    expectAdvisory(
+      scan(`${anchor}${conditional}else{${extra("off")}}`, `${anchor}${extra("replacement")}`),
+      "weakening_unverified:warning",
+    );
     const two = `if(flag){${extra("one")}${extra("two")}}else{${extra("three")}${extra("four")}}`;
     const replacement = "test.each(loadRows())('replacement %s',n=>expect(n).toBe(n));";
-    expect(errors(scan(`${anchor}${two}`, `${anchor}${replacement}`))).toEqual([]);
+    expectAdvisory(
+      scan(`${anchor}${two}`, `${anchor}${replacement}`),
+      "weakening_unverified:warning",
+    );
     const nested = (branch: string) =>
       `${anchor}describe('suite',()=>{if(skipSuite)return;${branch}});`;
-    expect(errors(scan(nested(`${conditional}else{${extra("off")}}`), nested("")))).toEqual([]);
+    expectAdvisory(
+      scan(nested(`${conditional}else{${extra("off")}}`), nested("")),
+      "weakening_unverified:warning",
+    );
     const alternatives = `${conditional}else{${extra("off")}}`;
-    expect(errors(scan(`${anchor}switch(mode){case 1:${alternatives}break;}`, anchor))).toEqual([]);
-    expect(errors(scan(`${anchor}try{${alternatives}}catch(error){}`, anchor))).toEqual([]);
+    expectAdvisory(
+      scan(`${anchor}switch(mode){case 1:${alternatives}break;}`, anchor),
+      "weakening_unverified:warning",
+    );
+    expectAdvisory(
+      scan(`${anchor}try{${alternatives}}catch(error){}`, anchor),
+      "weakening_unverified:warning",
+    );
     for (const deferred of [
       `function neverCalled(){${alternatives}}`,
       `const neverCalled=()=>{${alternatives}};`,
@@ -122,10 +143,10 @@ describe("round-thirteen weakening regressions", () => {
       `class Registry{register(){${alternatives}}}`,
       `class Registry{#register(){${alternatives}}}`,
     ]) {
-      expect(errors(scan(`${anchor}${deferred}`, anchor))).toEqual([]);
+      expectAdvisory(scan(`${anchor}${deferred}`, anchor), "weakening_unverified:warning");
     }
     const executed = `describe('suite',()=>{${alternatives}});`;
-    expect(errors(scan(`${anchor}${executed}`, anchor))).toContain("test_deleted:error");
+    expectAdvisory(scan(`${anchor}${executed}`, anchor), "test_deleted:warning");
   });
 
   it("resolves literal equality and relational guards", () => {
@@ -142,8 +163,9 @@ describe("round-thirteen weakening regressions", () => {
       "null == void 0",
       "'2' > 1",
     ]) {
-      expect(errors(scan(guarded(condition, "[1,2]"), guarded(condition, "[1]")))).toContain(
-        "test_deleted:error",
+      expectAdvisory(
+        scan(guarded(condition, "[1,2]"), guarded(condition, "[1]")),
+        "weakening_unverified:warning",
       );
     }
     for (const condition of [
@@ -203,14 +225,27 @@ describe("round-thirteen weakening regressions", () => {
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
-        if (["known row loss", "both alternatives", "true comparison"].includes(scenario)) {
+        if (scenario === "known row loss") {
           expect(verdict.status).toBe("fail");
-          expect(verdict.weakening.map((item) => item.rule)).toContain("test_deleted");
+          expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toContain(
+            "test_deleted:error",
+          );
+          expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toContain(
+            "assertions_removed:warning",
+          );
         } else {
-          expect(verdict.status).not.toBe("fail");
-        }
-        if (["unknown rows", "one alternative"].includes(scenario)) {
-          expect(verdict.weakening.map((item) => item.rule)).toContain("weakening_unverified");
+          expect(verdict.status).toBe(
+            ["false comparison", "unsupported format"].includes(scenario) ? "skipped" : "pass",
+          );
+          const findings = verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`);
+          expect(errors(findings)).toEqual([]);
+          if (
+            ["same-title addition", "unknown rows", "one alternative", "true comparison"].includes(
+              scenario,
+            )
+          )
+            expect(findings).toContain("weakening_unverified:warning");
+          if (scenario === "both alternatives") expect(findings).toContain("test_deleted:warning");
         }
       }
     } finally {

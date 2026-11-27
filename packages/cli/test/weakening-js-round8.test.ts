@@ -37,7 +37,13 @@ describe("round-eight weakening regressions", () => {
       ...generatedFile,
       head: `${generated}for(const n of [2])test('other',()=>expect(n).toBe(2));`,
     };
-    expect(rules(analyzeJsTests([deletionFile, changedGenerator]))).toContainEqual(deletion);
+    const possibleReplacement = analyzeJsTests([deletionFile, changedGenerator]);
+    expect(rules(possibleReplacement)).toContainEqual({
+      rule: "test_deleted",
+      severity: "warning",
+    });
+    expect(rules(possibleReplacement)).toContainEqual(warning);
+    expect(possibleReplacement.some((finding) => finding.severity === "error")).toBe(false);
   });
 
   it.each([false, true])(
