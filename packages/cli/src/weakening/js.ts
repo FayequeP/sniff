@@ -2046,23 +2046,37 @@ function parseProof(
   }
 }
 
-function hasModuleDependency(node: Node): boolean {
+function hasModuleDependency(node: Node, staticImports = true): boolean {
   if (
-    node.type === "ImportDeclaration" ||
-    node.type === "ExportAllDeclaration" ||
-    (node.type === "ExportNamedDeclaration" && node.source !== null) ||
-    node.type === "ImportExpression" ||
-    (node.type === "CallExpression" &&
-      ((node.callee.type === "Identifier" && node.callee.name === "require") ||
-        node.callee.type === "Import" ||
-        (node.callee.type === "MemberExpression" &&
-          node.callee.object.type === "Identifier" &&
-          node.callee.object.name === "module" &&
-          node.callee.property.type === "Identifier" &&
-          node.callee.property.name === "require")))
+    staticImports &&
+    (node.type === "ImportDeclaration" ||
+      node.type === "ExportAllDeclaration" ||
+      (node.type === "ExportNamedDeclaration" && node.source !== null))
   )
     return true;
-  return [...children(node)].some(hasModuleDependency);
+  let source: Node | undefined;
+  if (node.type === "ImportExpression") source = node.source;
+  else if (
+    node.type === "CallExpression" &&
+    ((node.callee.type === "Identifier" && node.callee.name === "require") ||
+      node.callee.type === "Import" ||
+      (node.callee.type === "MemberExpression" &&
+        node.callee.object.type === "Identifier" &&
+        node.callee.object.name === "module" &&
+        ((node.callee.property.type === "Identifier" && node.callee.property.name === "require") ||
+          (node.callee.property.type === "StringLiteral" &&
+            node.callee.property.value === "require"))))
+  )
+    source = node.arguments[0];
+  if (
+    source &&
+    (staticImports ||
+      source.type !== "StringLiteral" ||
+      isLocalSpecifier(source.value) ||
+      isAbsolute(source.value))
+  )
+    return true;
+  return [...children(node)].some((child) => hasModuleDependency(child, staticImports));
 }
 
 function scan(
@@ -3374,7 +3388,7 @@ function scan(
     return !current || token.start < current.start || token.end > current.end;
   });
   const modules: unknown[] = [];
-  let complete = ranges.length === excluded.size;
+  let complete = ranges.length === excluded.size && !hasModuleDependency(program, false);
   if (program.type === "Program") {
     for (const statement of program.body) {
       if (statement.type !== "ImportDeclaration" || !isLocalSpecifier(statement.source.value))
