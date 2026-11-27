@@ -50,11 +50,15 @@ interface Counts {
   unverified: Set<string>;
   imports: Map<string, string>;
   indirect: boolean;
+  opaqueMatchers: { target: string; signature: string }[];
   matchers: {
     target: string;
     signature: string;
     name: string;
     arguments: number;
+    expected: string | null;
+    primitive: boolean;
+    stable: boolean;
     defined: boolean;
     truthy: boolean | null;
   }[];
@@ -1136,7 +1140,9 @@ export function analyzeJsTests(
         then &&
         now.unverified.size === 0 &&
         then.unverified.size === 0 &&
-        (loosening || aggregateLoosening)
+        (loosening === "proven" ||
+          loosening === "possible" ||
+          (aggregateLoosening && loosening !== "retained"))
       ) {
         const group = test.parameterized?.group;
         const key = `assertion_loosened:${group}`;
@@ -1636,16 +1642,52 @@ function isDefinitelySkipped(test: TestCase): boolean {
   return test.chain.some((block) => block.skip !== null && !block.skipMayRun);
 }
 
-function matcherLoosening(before: Counts, after: Counts): "proven" | "possible" | null {
+function matcherLoosening(
+  before: Counts,
+  after: Counts,
+): "proven" | "possible" | "retained" | null {
   const remaining = [...after.matchers];
+  const opaque = [...after.opaqueMatchers];
+  for (const previous of before.opaqueMatchers) {
+    const index = opaque.findIndex((next) => next.signature === previous.signature);
+    if (index >= 0) opaque.splice(index, 1);
+  }
   const removed = before.matchers.flatMap((matcher, position) => {
     const index = remaining.findIndex((next) => next.signature === matcher.signature);
     if (index < 0) return [{ matcher, position }];
     remaining.splice(index, 1);
     return [];
   });
+  const retained = (old: Counts["matchers"][number]) =>
+    after.matchers.find(
+      (next) =>
+        old.target === next.target &&
+        (old.signature === next.signature ||
+          (old.arguments === 1 &&
+            next.arguments === 1 &&
+            old.expected !== null &&
+            old.expected === next.expected &&
+            ["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
+            ["toBe", "toEqual", "toStrictEqual"].includes(next.name) &&
+            ((old.primitive && next.primitive) ||
+              (old.name === "toEqual" && next.name === "toStrictEqual")))),
+    );
   let possible = false;
   for (const { matcher: old, position } of removed) {
+    const sameConstraint = retained(old);
+    if (sameConstraint) {
+      if (
+        (!old.stable || !sameConstraint.stable) &&
+        remaining.some(
+          (next) =>
+            next.target === old.target &&
+            (LOOSE_MATCHERS.has(next.name) ||
+              (THROW_MATCHERS.has(next.name) && next.arguments === 0)),
+        )
+      )
+        possible = true;
+      continue;
+    }
     for (const next of remaining) {
       if (old.target !== next.target) continue;
       const loosened =
@@ -1659,11 +1701,27 @@ function matcherLoosening(before: Counts, after: Counts): "proven" | "possible" 
             (next.name === "toBeTruthy" && old.truthy === true) ||
             (next.name === "toBeFalsy" && old.truthy === false)));
       if (!loosened) continue;
-      if (after.matchers[position] === next) return "proven";
+      const ambiguous =
+        opaque.some((other) => other.target === old.target) ||
+        remaining.some((other) => other !== next && other.target === old.target);
+      if (!ambiguous && after.matchers[position] === next) return "proven";
       possible = true;
     }
   }
-  return possible ? "possible" : null;
+  if (possible) return "possible";
+  const strict = before.matchers.filter(
+    (matcher) =>
+      STRICT_MATCHERS.has(matcher.name) ||
+      (THROW_MATCHERS.has(matcher.name) && matcher.arguments > 0),
+  );
+  return before.strict > 0 &&
+    strict.length === before.strict &&
+    strict.every((matcher) => {
+      const next = retained(matcher);
+      return next && (matcher.signature === next.signature || (matcher.stable && next.stable));
+    })
+    ? "retained"
+    : null;
 }
 
 function plural(count: number, noun: string): string {
@@ -3002,6 +3060,7 @@ function scan(
               unverified: new Set<string>(),
               imports: new Map<string, string>(),
               indirect: false,
+              opaqueMatchers: [],
               matchers: [],
             };
     const addRows = (rows: GeneratedRow[], parameterized: boolean) => {
@@ -4032,8 +4091,13 @@ function measure(
     unverified: new Set(),
     imports: new Map(),
     indirect: false,
+    opaqueMatchers: [],
     matchers: [],
   };
+  const canonical = (item: Node) =>
+    JSON.stringify(item, (key, value) =>
+      key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
+    );
   const bindings: AssertionBindings = {
     expect: new Set(fileBindings.expect),
     assert: fileBindings.assert,
@@ -4174,15 +4238,18 @@ function measure(
         const target = node.callee.object.arguments[0];
         const expected = node.arguments[0] ? literalValue(node.arguments[0]) : null;
         if (target) {
-          const canonical = (item: Node) =>
-            JSON.stringify(item, (key, value) =>
-              key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
-            );
           counts.matchers.push({
             target: canonical(target),
             signature: canonical(node),
             name: node.callee.property.name,
             arguments: node.arguments.length,
+            expected: node.arguments[0] ? staticValue(node.arguments[0]) : null,
+            primitive: expected !== null,
+            stable:
+              literalValue(target) !== null ||
+              (target.type === "Identifier" &&
+                Boolean(constants.get(target.name)) &&
+                !mutations.has(target.name)),
             defined:
               (expected !== null && expected.value !== undefined) ||
               node.arguments[0]?.type === "ObjectExpression" ||
@@ -4196,6 +4263,45 @@ function measure(
                   : null,
           });
         }
+      }
+      if (
+        active.size === 0 &&
+        (node.callee.type === "MemberExpression" || node.callee.type === "OptionalMemberExpression")
+      ) {
+        let root: Node = node.callee.object;
+        while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
+          root = root.object;
+        if (
+          (root.type === "CallExpression" || root.type === "OptionalCallExpression") &&
+          isExpectCall(root, bindings) &&
+          root.arguments.length === 1 &&
+          (node.callee.object !== root ||
+            root.callee.type !== "Identifier" ||
+            root.callee.name !== "expect")
+        ) {
+          const target = root.arguments[0];
+          if (target)
+            counts.opaqueMatchers.push({ target: canonical(target), signature: canonical(node) });
+        }
+      }
+      const assertionPath = memberPath(node.callee);
+      const assertionName = assertionPath?.join(".");
+      if (
+        active.size === 0 &&
+        assertionName &&
+        node.arguments[0] &&
+        ([...bindings.assert].some(
+          (name) => assertionName === name || assertionName.startsWith(`${name}.`),
+        ) ||
+          bindings.assertFunctions.has(assertionName) ||
+          (context !== null &&
+            assertionPath?.[0] === context &&
+            CONTEXT_ASSERTIONS.has(assertionPath[1] ?? "")))
+      ) {
+        counts.opaqueMatchers.push({
+          target: canonical(node.arguments[0]),
+          signature: canonical(node),
+        });
       }
       const root = memberPath(node.callee)?.[0];
       if (root && root !== "expect" && (constants.has(root) || functions.has(root))) {
