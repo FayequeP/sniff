@@ -1,0 +1,385 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import type { CensusRequest, CensusRun } from "./types.js";
+
+const helper = (name: string) => fileURLToPath(new URL(`../../census/${name}`, import.meta.url));
+const nonnegative = z.number().int().nonnegative().safe();
+const location = z.object({ line: z.number().int().positive() }).nullable().optional();
+const vitestReport = z.object({
+  suiteAssertionFailed: z.boolean(),
+  tests: z.array(
+    z.object({
+      file: z.string(),
+      name: z.string(),
+      status: z.enum(["passed", "failed", "skipped", "todo"]),
+      assertions: nonnegative.nullable(),
+      line: z.number().int().positive().nullable(),
+    }),
+  ),
+  focused: z.array(
+    z.object({
+      file: z.string(),
+      name: z.string().nullable(),
+      line: z.number().int().positive().nullable(),
+    }),
+  ),
+});
+const jestReport = z.object({
+  success: z.boolean(),
+  wasInterrupted: z.boolean(),
+  numRuntimeErrorTestSuites: nonnegative,
+  testResults: z.array(
+    z.object({
+      name: z.string(),
+      status: z.string(),
+      message: z.string().optional(),
+      assertionResults: z.array(
+        z.object({
+          fullName: z.string(),
+          status: z.enum(["passed", "failed", "pending", "todo"]),
+          numPassingAsserts: nonnegative.optional(),
+          location,
+        }),
+      ),
+    }),
+  ),
+});
+const jestObservation = z.object({
+  file: z.string(),
+  hasFocusedTests: z.boolean(),
+  focused: z.array(z.string()),
+  concurrent: z.boolean(),
+  hookFailed: z.boolean(),
+  hookAssertionFailures: z.array(z.string()),
+  suiteAssertionFailed: z.boolean(),
+  afterAllAssertionFailed: z.boolean(),
+  nativeAssertion: z.boolean(),
+  nativeInstrumentation: z.boolean(),
+});
+const jestConfig = z.object({
+  version: z.string(),
+  configs: z.array(
+    z.object({
+      testEnvironment: z.string(),
+      testRunner: z.string(),
+      runner: z.string(),
+      setupFilesAfterEnv: z.array(z.string()),
+      resolver: z.string().nullable().optional(),
+    }),
+  ),
+  globalConfig: z.object({
+    testNamePattern: z.unknown().optional(),
+    shard: z.unknown().optional(),
+    onlyChanged: z.unknown().optional(),
+    onlyFailures: z.unknown().optional(),
+    testResultsProcessor: z.unknown().optional(),
+  }),
+});
+
+function unverified(reason: string): CensusRun {
+  return { tests: [], focused: [], state: "unverified", reason };
+}
+
+function readJson(file: string): unknown {
+  return JSON.parse(readFileSync(file, "utf8")) as unknown;
+}
+
+function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
+  return spawnSync(process.execPath, [command, ...args], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 16 * 1024 * 1024,
+    killSignal: "SIGKILL",
+  });
+}
+
+function within(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return (
+    relative === "" ||
+    (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
+  );
+}
+
+function runVitest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
+  const require = createRequire(path.join(cwd, "package.json"));
+  const pkgPath = require.resolve("vitest/package.json");
+  const pkg = z.object({ version: z.string() }).parse(readJson(pkgPath));
+  if (!/^5\./.test(pkg.version))
+    return unverified("Unsupported Vitest major version; Vitest 5 is required");
+  const output = path.join(directory, "vitest.json");
+  const driver = helper("vitest-driver.mjs");
+  const setup = helper("vitest-setup.mjs");
+  if (!existsSync(driver) || !existsSync(setup))
+    return unverified("Vitest census helpers are missing");
+  const result = run(driver, [], cwd, {
+    ...process.env,
+    SNIFF_CENSUS_INPUT: JSON.stringify({
+      runner: require.resolve("vitest/node"),
+      files: [...files.keys()],
+      output,
+    }),
+    SNIFF_CENSUS_VITEST_API: path.join(path.dirname(pkgPath), "dist/index.js"),
+  });
+  if (result.error || result.status !== 0 || !existsSync(output)) {
+    return unverified("Vitest could not complete census collection");
+  }
+  const raw = readJson(output);
+  const parsed = vitestReport.safeParse(raw);
+  if (!parsed.success) {
+    const message = z.object({ error: z.string() }).safeParse(raw);
+    const known = new Set([
+      "A Vitest suite or hook failed",
+      "Incomplete Vitest task tree",
+      "Unexpected Vitest task",
+      "Vitest did not finish a collected test",
+      "A Vitest test hook failed",
+      "Vitest focus collection failed",
+      "Incomplete Vitest focus collection",
+      "Vitest selection or setup configuration cannot be observed safely",
+      "Vitest could not uniquely select every requested test file",
+      "Vitest reported an unhandled error",
+      "Vitest returned incomplete file or focus evidence",
+      "Vitest focus collection was incomplete",
+      "Vitest did not identify the focused task",
+    ]);
+    return unverified(
+      message.success && known.has(message.data.error)
+        ? message.data.error
+        : "Vitest returned incomplete census evidence",
+    );
+  }
+  if (
+    parsed.data.tests.some((test) => !files.has(test.file)) ||
+    parsed.data.focused.some((item) => !files.has(item.file))
+  ) {
+    return unverified("Vitest returned invalid file or assertion evidence");
+  }
+  const tests = parsed.data.tests.map((test) => ({
+    ...test,
+    file: files.get(test.file) as string,
+  }));
+  const focused = parsed.data.focused.map((item) => ({
+    ...item,
+    file: files.get(item.file) as string,
+  }));
+  const failed = parsed.data.suiteAssertionFailed || tests.some((test) => test.status === "failed");
+  return {
+    tests,
+    focused,
+    state: failed ? "failed" : "ok",
+    reason: failed ? "Vitest tests failed" : null,
+  };
+}
+
+function runJest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
+  const require = createRequire(path.join(cwd, "package.json"));
+  const binary = require.resolve("jest/bin/jest");
+  const configResult = run(binary, ["--showConfig", "--runInBand"], cwd);
+  if (configResult.error || configResult.status !== 0)
+    return unverified("Jest configuration could not be loaded");
+  const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
+  if (!config.success || config.data.configs.length !== 1)
+    return unverified("Jest project configuration is unsupported");
+  if (!/^(?:29|30)\./.test(config.data.version))
+    return unverified("Unsupported Jest major version; Jest 29 or 30 is required");
+  const project = config.data.configs[0];
+  if (
+    !project?.testRunner.replaceAll("\\", "/").includes("/jest-circus/") ||
+    !project.runner.replaceAll("\\", "/").includes("/jest-runner/") ||
+    Object.values(config.data.globalConfig).some(Boolean)
+  ) {
+    return unverified("Jest runner or selection configuration cannot be observed safely");
+  }
+  let assertionCountsSupported = false;
+  try {
+    const circusRequire = createRequire(project.testRunner);
+    const circus = z
+      .object({ version: z.string() })
+      .parse(readJson(circusRequire.resolve("jest-circus/package.json")));
+    const version = /^(\d+)\.(\d+)\.(\d+)(?:$|[+-])/.exec(circus.version);
+    if (version) {
+      const major = Number(version[1]);
+      const minor = Number(version[2]);
+      const patch = Number(version[3]);
+      assertionCountsSupported =
+        major === 30 || (major === 29 && (minor > 4 || (minor === 4 && patch >= 1)));
+    }
+  } catch {}
+  const environment = helper("jest-environment.cjs");
+  const setup = helper("jest-setup.cjs");
+  const resolver = helper("jest-resolver.cjs");
+  if (!existsSync(environment) || !existsSync(setup) || !existsSync(resolver))
+    return unverified("Jest census helper is missing");
+  const output = path.join(directory, "jest.json");
+  const result = run(
+    binary,
+    [
+      "--runInBand",
+      "--runTestsByPath",
+      "--testLocationInResults",
+      "--bail=0",
+      "--json",
+      `--outputFile=${output}`,
+      `--env=${environment}`,
+      ...(!project.resolver ? [`--resolver=${resolver}`] : []),
+      ...[setup, ...project.setupFilesAfterEnv].map((file) => `--setupFilesAfterEnv=${file}`),
+      "--",
+      ...files.keys(),
+    ],
+    cwd,
+    {
+      ...process.env,
+      SNIFF_CENSUS_ENVIRONMENT: project.testEnvironment,
+      SNIFF_CENSUS_OUTPUT: directory,
+      SNIFF_CENSUS_ACTIVE_FILE: undefined,
+    },
+  );
+  if (result.error || !existsSync(output))
+    return unverified("Jest could not complete census collection");
+  const report = jestReport.safeParse(readJson(output));
+  if (!report.success || report.data.wasInterrupted) {
+    return unverified("Jest returned incomplete or invalid test results");
+  }
+  if (
+    report.data.testResults.length !== files.size ||
+    new Set(report.data.testResults.map((file) => file.name)).size !== files.size ||
+    report.data.testResults.some((file) => !files.has(file.name))
+  ) {
+    return unverified("Jest did not report exactly the requested test files");
+  }
+  const tests: CensusRun["tests"] = [];
+  const focused: CensusRun["focused"] = [];
+  let emptyFiles = 0;
+  let afterAllFailures = 0;
+  let suiteAssertionFailed = false;
+  for (const file of report.data.testResults) {
+    const key = createHash("sha256").update(file.name).digest("hex");
+    const observationPath = path.join(directory, `${key}.json`);
+    if (!existsSync(observationPath))
+      return unverified("Jest Circus focus instrumentation did not run");
+    const observation = jestObservation.safeParse(readJson(observationPath));
+    if (
+      !observation.success ||
+      observation.data.file !== file.name ||
+      observation.data.hasFocusedTests !== observation.data.focused.length > 0
+    ) {
+      return unverified("Jest Circus focus evidence was incomplete");
+    }
+    if (observation.data.hookFailed) return unverified("A Jest test hook failed");
+    if (observation.data.afterAllAssertionFailed) afterAllFailures++;
+    suiteAssertionFailed ||= observation.data.suiteAssertionFailed;
+    if (
+      observation.data.hookAssertionFailures.some(
+        (name) =>
+          !file.assertionResults.some((test) => test.fullName === name && test.status === "failed"),
+      )
+    ) {
+      return unverified("Jest hook assertion failure evidence was incomplete");
+    }
+    const repoFile = files.get(file.name) as string;
+    for (const name of observation.data.focused) focused.push({ file: repoFile, name, line: null });
+    for (const test of file.assertionResults) {
+      const status = test.status === "pending" ? "skipped" : test.status;
+      tests.push({
+        file: repoFile,
+        name: test.fullName,
+        status,
+        assertions:
+          assertionCountsSupported &&
+          observation.data.nativeInstrumentation &&
+          !observation.data.nativeAssertion &&
+          !observation.data.concurrent &&
+          !observation.data.suiteAssertionFailed &&
+          !observation.data.hookAssertionFailures.includes(test.fullName) &&
+          !project.resolver &&
+          !existsSync(path.join(directory, "unsupported-all")) &&
+          !existsSync(path.join(directory, `unsupported-${key}`)) &&
+          (status === "passed" || status === "failed")
+            ? (test.numPassingAsserts ?? null)
+            : null,
+        line: test.location?.line ?? null,
+      });
+    }
+    if (
+      file.status === "failed" &&
+      !file.assertionResults.some((test) => test.status === "failed")
+    ) {
+      if (observation.data.afterAllAssertionFailed) {
+        continue;
+      }
+      if (
+        file.assertionResults.length === 0 &&
+        file.message?.includes("Your test suite must contain at least one test.") &&
+        !observation.data.hasFocusedTests
+      ) {
+        emptyFiles++;
+      } else {
+        return unverified("A Jest suite failed without a test failure");
+      }
+    }
+  }
+  if (report.data.numRuntimeErrorTestSuites !== emptyFiles + afterAllFailures)
+    return unverified("A Jest suite failed during collection");
+  const failed = suiteAssertionFailed || tests.some((test) => test.status === "failed");
+  if ((result.status !== 0 || !report.data.success) && !failed && !emptyFiles)
+    return unverified("Jest did not finish successfully");
+  if (result.status === 0 && failed)
+    return unverified("Jest returned inconsistent failure evidence");
+  return {
+    tests,
+    focused,
+    state: failed ? "failed" : "ok",
+    reason: failed ? "Jest tests failed" : null,
+  };
+}
+
+export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest" }): CensusRun {
+  let directory: string | undefined;
+  try {
+    const root = realpathSync(request.root);
+    const cwd = realpathSync(request.cwd);
+    if (!within(root, cwd) || !statSync(cwd).isDirectory())
+      return unverified("Project directory is outside the repository");
+    const files = new Map<string, string>();
+    for (const file of request.files) {
+      if (
+        !file ||
+        file.includes("\\") ||
+        path.posix.isAbsolute(file) ||
+        path.posix.normalize(file) !== file ||
+        file === ".." ||
+        file.startsWith("../")
+      ) {
+        return unverified("Test file paths must be repository-relative POSIX paths");
+      }
+      const absolute = path.resolve(root, file);
+      if (
+        !within(root, absolute) ||
+        !within(root, realpathSync(absolute)) ||
+        !statSync(absolute).isFile() ||
+        files.has(absolute)
+      ) {
+        return unverified("Test files must be unique existing files inside the repository");
+      }
+      files.set(absolute, file);
+    }
+    if (!files.size) return { tests: [], focused: [], state: "ok", reason: null };
+    directory = mkdtempSync(path.join(tmpdir(), "sniff-js-census-"));
+    return request.runner === "vitest"
+      ? runVitest(cwd, files, directory)
+      : runJest(cwd, files, directory);
+  } catch {
+    return unverified("Runner, configuration, files, or census evidence could not be accessed");
+  } finally {
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+}

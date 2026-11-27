@@ -1,0 +1,133 @@
+const { createHash } = require("node:crypto");
+const { writeFileSync } = require("node:fs");
+const { registerHooks } = require("node:module");
+const { join } = require("node:path");
+
+let nativeBeforeEnvironment = false;
+const preHooks =
+  typeof registerHooks === "function"
+    ? registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (
+            /^(?:(?:node:)?assert(?:\/strict)?|chai(?:\/.*)?|should(?:\/.*)?|power-assert(?:\/.*)?|@power-assert\/.*)$/.test(
+              specifier,
+            )
+          ) {
+            nativeBeforeEnvironment = true;
+          }
+          return nextResolve(specifier, context);
+        },
+      })
+    : null;
+let loaded;
+try {
+  loaded = require(process.env.SNIFF_CENSUS_ENVIRONMENT);
+} finally {
+  preHooks?.deregister();
+}
+const Base = typeof loaded === "function" ? loaded : loaded.TestEnvironment || loaded.default;
+
+module.exports = class CensusEnvironment extends Base {
+  constructor(config, context) {
+    let setupObserved = false;
+    let nativeAssertion = nativeBeforeEnvironment;
+    const nativeInstrumentation = typeof registerHooks === "function";
+    const hooks = nativeInstrumentation
+      ? registerHooks({
+          resolve(specifier, context, nextResolve) {
+            if (/^(?:node:)?assert(?:\/strict)?$/.test(specifier)) {
+              const stack = (new Error().stack || "").replaceAll("\\", "/");
+              const jestCacheImport =
+                stack.includes("/node_modules/signal-exit/") &&
+                stack.includes("/node_modules/@jest/transform/");
+              if (!stack.includes("Runtime.requireInternalModule") && !jestCacheImport)
+                nativeAssertion = true;
+            }
+            return nextResolve(specifier, context);
+          },
+        })
+      : null;
+    try {
+      super(config, context);
+    } catch (error) {
+      hooks?.deregister();
+      throw error;
+    }
+    const handler = this.handleTestEvent?.bind(this);
+    const teardown = this.teardown.bind(this);
+    const file = context.testPath;
+    const previousFile = process.env.SNIFF_CENSUS_ACTIVE_FILE;
+    process.env.SNIFF_CENSUS_ACTIVE_FILE = file;
+    this.global.__sniffCensusObserveAssertions = () => {
+      setupObserved = true;
+    };
+    this.teardown = (...args) => {
+      hooks?.deregister();
+      if (previousFile === undefined) delete process.env.SNIFF_CENSUS_ACTIVE_FILE;
+      else process.env.SNIFF_CENSUS_ACTIVE_FILE = previousFile;
+      return teardown(...args);
+    };
+    let observation;
+    this.handleTestEvent = (event, state) => {
+      if (event.name === "run_start") {
+        const focused = [];
+        let concurrent = false;
+        const visit = (node, parents, insideOnly) => {
+          const names = node.name === "ROOT_DESCRIBE_BLOCK" ? parents : [...parents, node.name];
+          const only = node.mode === "only";
+          if (only && !insideOnly) focused.push(names.join(" "));
+          if (node.type === "test" && node.concurrent) concurrent = true;
+          if (Array.isArray(node.children)) {
+            for (const child of node.children) visit(child, names, insideOnly || only);
+          }
+        };
+        visit(state.rootDescribeBlock, [], false);
+        observation = {
+          file,
+          hasFocusedTests: state.hasFocusedTests,
+          focused,
+          concurrent,
+          hookFailed: false,
+          hookAssertionFailures: [],
+          suiteAssertionFailed: false,
+          afterAllAssertionFailed: false,
+        };
+      }
+      if (event.name === "hook_failure" && observation) {
+        const error = event.error;
+        const assertion =
+          error &&
+          typeof error === "object" &&
+          ((error.matcherResult && typeof error.matcherResult.pass === "boolean") ||
+            (error.name === "AssertionError" &&
+              (error.code === "ERR_ASSERTION" ||
+                error.showDiff === true ||
+                "actual" in error ||
+                "expected" in error)));
+        if (assertion && event.test && ["beforeEach", "afterEach"].includes(event.hook.type)) {
+          const names = [event.test.name];
+          let parent = event.test.parent;
+          while (parent && parent.name !== "ROOT_DESCRIBE_BLOCK") {
+            names.unshift(parent.name);
+            parent = parent.parent;
+          }
+          observation.hookAssertionFailures.push(names.join(" "));
+        } else if (
+          assertion &&
+          event.describeBlock &&
+          ["beforeAll", "afterAll"].includes(event.hook.type)
+        ) {
+          observation.suiteAssertionFailed = true;
+          if (event.hook.type === "afterAll") observation.afterAllAssertionFailed = true;
+        } else observation.hookFailed = true;
+      }
+      if (event.name === "run_finish" && observation) {
+        observation.nativeAssertion = nativeAssertion;
+        observation.nativeInstrumentation = nativeInstrumentation && setupObserved;
+        const name = `${createHash("sha256").update(file).digest("hex")}.json`;
+        writeFileSync(join(process.env.SNIFF_CENSUS_OUTPUT, name), JSON.stringify(observation));
+      }
+      return handler?.(event, state);
+    };
+  }
+};

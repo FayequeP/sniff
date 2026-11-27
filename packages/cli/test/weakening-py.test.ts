@@ -625,7 +625,7 @@ class TestIgnored:
   });
 });
 
-describe("runCheck with Python tests", () => {
+describe("runCheck with Python tests", { timeout: 30_000 }, () => {
   it("uses the explicit head snapshot for Python tests and pytest discovery", () => {
     const repo = createRepo();
     try {
@@ -643,7 +643,17 @@ describe("runCheck with Python tests", () => {
       const live = runCheck({ cwd: repo.dir, base, mutation: false });
       expect(fixed).toMatchObject({ base, head, status: "fail", error: null });
       expect(fixed.weakening).toEqual([
-        expect.objectContaining({ rule: "assertions_removed", test: `${file}::test_store` }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: `${file}::test_store`,
+        }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "error",
+          file,
+          test: "test_store",
+        }),
       ]);
       expect(live).toMatchObject({ status: "skipped", weakening: [], error: null });
 
@@ -669,10 +679,20 @@ describe("runCheck with Python tests", () => {
 
       const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
       const live = runCheck({ cwd: repo.dir, base, mutation: false });
-      expect(fixed).toMatchObject({ base, head, status: "skipped", weakening: [], error: null });
+      expect(fixed).toMatchObject({ base, head, status: "pass", weakening: [], error: null });
       expect(live).toMatchObject({ status: "fail", error: null });
       expect(live.weakening).toEqual([
-        expect.objectContaining({ rule: "assertions_removed", test: `${PATH}::test_store` }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: `${PATH}::test_store`,
+        }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "error",
+          file: PATH,
+          test: "test_store",
+        }),
       ]);
     } finally {
       repo.cleanup();
@@ -703,14 +723,17 @@ describe("runCheck with Python tests", () => {
       expect(run("examples/test_example.py")).toEqual({ status: "skipped", findings: [] });
       expect(run("tests/test_a.py")).toEqual({
         status: "fail",
-        findings: ["test_file_deleted:error"],
+        findings: ["test_file_deleted:warning", "test_deleted:error"],
       });
     });
 
     it.runIf(!HAS_TOML)("never blocks on guessed discovery when TOML can't be read", () => {
       const warning = ["test_parse_failed:warning"];
       expect(run("examples/test_example.py")).toEqual({ status: "pass", findings: warning });
-      expect(run("tests/test_a.py")).toEqual({ status: "pass", findings: warning });
+      expect(run("tests/test_a.py")).toEqual({
+        status: "fail",
+        findings: ["test_parse_failed:warning", "test_deleted:error"],
+      });
     });
   });
 
@@ -726,8 +749,10 @@ describe("runCheck with Python tests", () => {
       expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toEqual([
         "test_parse_failed:warning",
         "assertions_removed:warning",
+        "census_unverified:warning",
       ]);
-      expect(verdict.status).toBe("pass");
+      expect(verdict.status).toBe("error");
+      expect(verdict.error).toMatchObject({ code: "test_failed" });
     } finally {
       repo.cleanup();
     }
@@ -744,9 +769,12 @@ describe("runCheck with Python tests", () => {
       repo.commit("drop one");
       expect(
         runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false }).weakening.map(
-          (finding) => finding.test,
+          ({ rule, severity, test }) => ({ rule, severity, test }),
         ),
-      ).toEqual(["tests/check_store.py::test_b"]);
+      ).toEqual([
+        { rule: "test_deleted", severity: "warning", test: "tests/check_store.py::test_b" },
+        { rule: "test_deleted", severity: "error", test: "test_b" },
+      ]);
 
       const renamed = repo.commit("noop");
       repo.remove("tests/check_store.py");
@@ -763,17 +791,25 @@ describe("runCheck with Python tests", () => {
       repo.commit("switch discovery and rename");
       expect(
         runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false }).weakening.map(
-          (finding) => finding.rule,
+          ({ rule, severity }) => `${rule}:${severity}`,
         ),
-      ).toEqual(["test_config_changed"]);
+      ).toEqual(["test_config_changed:info"]);
     } finally {
       repo.cleanup();
     }
   });
 
   it.each([
-    ["tests/helpers.py", ["test_file_deleted"]],
-    ["tests/conftest.py", ["test_config_changed", "test_file_deleted"]],
+    ["tests/helpers.py", ["test_deleted:error", "test_file_deleted:warning"]],
+    [
+      "tests/conftest.py",
+      [
+        "census_unverified:warning",
+        "test_config_changed:info",
+        "test_deleted:error",
+        "test_file_deleted:warning",
+      ],
+    ],
     ["tests/test_other.py", []],
   ])("treats a rename of tests/test_misc.py to %s by pytest collection", (to, expected) => {
     const repo = createRepo();
@@ -785,7 +821,9 @@ describe("runCheck with Python tests", () => {
       repo.write(to, content);
       repo.commit("move");
       const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
-      expect(verdict.weakening.map((finding) => finding.rule).sort()).toEqual(expected);
+      expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`).sort()).toEqual(
+        expected,
+      );
     } finally {
       repo.cleanup();
     }
@@ -803,9 +841,16 @@ describe("runCheck with Python tests", () => {
       expect(verdict.weakening).toEqual([
         expect.objectContaining({
           rule: "test_file_deleted",
+          severity: "warning",
           file: "test_case.py",
           detail:
             "test file test_case.py was moved out of test discovery to examples/check_case.py",
+        }),
+        expect.objectContaining({
+          rule: "test_deleted",
+          severity: "error",
+          file: "examples/check_case.py",
+          test: "test_case",
         }),
       ]);
     } finally {
@@ -823,12 +868,16 @@ describe("runCheck with Python tests", () => {
       repo.write("tests/test_new.py", "def test_new():\n    total([1])\n");
       repo.remove("conftest.py");
       const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
-      expect(verdict.weakening.map(({ rule, file }) => ({ rule, file }))).toEqual([
-        { rule: "test_config_changed", file: "conftest.py" },
-        { rule: "assertions_removed", file: PATH },
-        { rule: "no_assertions", file: "tests/test_new.py" },
+      expect(
+        verdict.weakening.map(({ rule, severity, file }) => ({ rule, severity, file })),
+      ).toEqual([
+        { rule: "test_config_changed", severity: "info", file: "conftest.py" },
+        { rule: "assertions_removed", severity: "warning", file: PATH },
+        { rule: "no_assertions", severity: "warning", file: "tests/test_new.py" },
+        { rule: "census_unverified", severity: "warning", file: PATH },
       ]);
-      expect(verdict.status).toBe("fail");
+      expect(verdict.status).toBe("error");
+      expect(verdict.error).toMatchObject({ code: "test_failed" });
     } finally {
       repo.cleanup();
     }

@@ -10,8 +10,9 @@ import {
   rmSync,
   symlinkSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
 import { GitError } from "../src/diff.js";
@@ -21,6 +22,7 @@ import { createRepo, type Repo } from "./helpers/repo.js";
 
 const hasMutmut =
   spawnSync("python3", ["-I", "-c", "import mutmut"], { encoding: "utf8" }).status === 0;
+const vitestPackage = dirname(createRequire(import.meta.url).resolve("vitest/package.json"));
 
 let repo: Repo;
 let base: string;
@@ -152,11 +154,13 @@ describe("withWorkspace", () => {
   });
 });
 
-describe("a fixed-ref verdict", () => {
+describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
   const SOURCE = "export const f = (a: number) => a > 1;\n";
+  const testFile = (strength: string) =>
+    `import { expect, test } from 'vitest';\nimport { f } from './f';\ntest('compares', () => expect(f('${strength}'.length)).toBe(true));\n`;
 
   beforeEach(() => {
-    repo.write("package.json", "{}");
+    repo.write("package.json", JSON.stringify({ devDependencies: { vitest: "*" } }));
     repo.write("stryker.config.json", "{}");
     repo.write(
       "canned.json",
@@ -174,20 +178,31 @@ describe("a fixed-ref verdict", () => {
     );
     base = repo.commit("base");
     installFakeStryker(repo.dir);
+    symlinkSync(vitestPackage, join(repo.dir, "node_modules/vitest"));
     repo.write("src/f.ts", SOURCE);
-    repo.write("src/f.test.ts", "weak\n");
+    repo.write("src/f.test.ts", testFile("weak"));
     repo.commit("head");
   });
 
   it("cannot be flipped by uncommitted TS/JS tests", () => {
-    repo.write("src/f.test.ts", "strong\n");
+    repo.write("src/f.test.ts", testFile("strong"));
     expect(runCheck({ cwd: repo.dir, base, head: "HEAD" })).toMatchObject({
       status: "fail",
+      error: null,
       score: { killed: 0, survived: 1 },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: { state: "ok", tests: [{ name: "compares", status: "passed", assertions: 1 }] },
+      },
     });
     expect(runCheck({ cwd: repo.dir, base })).toMatchObject({
       status: "pass",
+      error: null,
       score: { killed: 1, survived: 0 },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: { state: "ok", tests: [{ name: "compares", status: "passed", assertions: 1 }] },
+      },
     });
   });
 
@@ -200,7 +215,7 @@ describe("a fixed-ref verdict", () => {
     repo.write("src/f.ts", SOURCE.replace("> 1", "> 2"));
     const head = repo.commit("weakened head");
     repo.write(file, strong);
-    repo.write("src/f.test.ts", "strong\n");
+    repo.write("src/f.test.ts", testFile("strong"));
 
     const fixed = runCheck({ cwd: repo.dir, base, head });
     expect(fixed).toMatchObject({
@@ -208,9 +223,18 @@ describe("a fixed-ref verdict", () => {
       error: null,
       score: { killed: 0, survived: 1 },
       tool: { engines: { stryker: "10.1.1" } },
+      census: {
+        base: { state: "ok", tests: [{ file, name: "test_cart", assertions: 2 }] },
+        head: { state: "ok", tests: [{ file, name: "test_cart", assertions: 1 }] },
+      },
     });
     expect(fixed.weakening).toEqual([
-      expect.objectContaining({ rule: "assertions_removed", test: `${file}::test_cart` }),
+      expect.objectContaining({
+        rule: "assertions_removed",
+        severity: "warning",
+        test: `${file}::test_cart`,
+      }),
+      expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "test_cart" }),
     ]);
     const live = runCheck({ cwd: repo.dir, base });
     expect(live).toMatchObject({
@@ -224,7 +248,7 @@ describe("a fixed-ref verdict", () => {
 
   it("cannot be flipped by an uncommitted change in a workspace package", () => {
     repo.write("packages/flags/flag", "weak\n");
-    repo.write("src/f.test.ts", "tests\n");
+    repo.write("src/f.test.ts", testFile("tests"));
     repo.commit("workspace package");
     mkdirSync(join(repo.dir, "node_modules/@acme"), { recursive: true });
     symlinkSync("../../packages/flags", join(repo.dir, "node_modules/@acme/flags"));
@@ -232,25 +256,45 @@ describe("a fixed-ref verdict", () => {
     expect(repo.git("status", "--porcelain")).toBe(" M packages/flags/flag\n");
     expect(runCheck({ cwd: repo.dir, base, head: "HEAD" })).toMatchObject({
       status: "fail",
+      error: null,
       score: { killed: 0, survived: 1 },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: { state: "ok", tests: [{ name: "compares", status: "passed", assertions: 1 }] },
+      },
     });
     expect(runCheck({ cwd: repo.dir, base })).toMatchObject({
       status: "pass",
+      error: null,
       score: { killed: 1, survived: 0 },
+      census: {
+        base: { state: "ok", tests: [] },
+        head: { state: "ok", tests: [{ name: "compares", status: "passed", assertions: 1 }] },
+      },
     });
   });
 
   it("needs no snapshot without engine work, and reports a failed snapshot as a verdict", () => {
+    const sourceBase = repo.git("rev-parse", "HEAD").trim();
+    repo.write("src/other.ts", "export const other = true;\n");
+    const sourceHead = repo.commit("source only");
     const previous = process.env.TMPDIR;
     process.env.TMPDIR = join(repo.dir, "missing");
     try {
-      expect(runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false })).toMatchObject({
+      expect(
+        runCheck({ cwd: repo.dir, base: sourceBase, head: sourceHead, mutation: false }),
+      ).toMatchObject({
         status: "skipped",
         error: null,
       });
-      expect(runCheck({ cwd: repo.dir, base, head: "HEAD" })).toMatchObject({
+      expect(runCheck({ cwd: repo.dir, base: sourceBase, head: sourceHead })).toMatchObject({
         status: "error",
         error: { code: "git", message: expect.stringContaining("Cannot create a snapshot") },
+      });
+      expect(runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false })).toMatchObject({
+        status: "error",
+        error: { code: "git", message: expect.stringContaining("Cannot create a snapshot") },
+        weakening: [expect.objectContaining({ rule: "census_unverified", severity: "warning" })],
       });
     } finally {
       if (previous === undefined) delete process.env.TMPDIR;
@@ -277,18 +321,28 @@ describe("a fixed-ref verdict", () => {
       repo.write("src/f.ts", SOURCE.replace("> 1", "> 2"));
       const head = repo.commit("weakened head");
       repo.write("tests/test_pricing.py", strong);
-      repo.write("src/f.test.ts", "strong\n");
+      repo.write("src/f.test.ts", testFile("strong"));
 
       const fixed = runCheck({ cwd: repo.dir, base, head });
       expect(fixed).toMatchObject({
         status: "fail",
         error: null,
         tool: { engines: { stryker: "10.1.1", mutmut: "3.8.1" } },
+        census: {
+          base: { state: "ok", tests: [{ name: "test_price", assertions: 2 }] },
+          head: { state: "ok", tests: [{ name: "test_price", assertions: 1 }] },
+        },
       });
       expect(fixed.weakening).toEqual([
         expect.objectContaining({
           rule: "assertions_removed",
+          severity: "warning",
           test: "tests/test_pricing.py::test_price",
+        }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "error",
+          test: "test_price",
         }),
       ]);
       expect(fixed.mutants.some((mutant) => mutant.file === "src/f.ts")).toBe(true);
@@ -323,6 +377,22 @@ describe("a fixed-ref verdict", () => {
         verdict.mutants.filter((mutant) => mutant.file === "app/pricing.py").length;
       const fixed = runCheck({ cwd: repo.dir, base, head: "HEAD" });
       expect(fixed).toMatchObject({ status: "fail", error: null });
+      expect(fixed.census?.head.tests).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            file: "src/f.test.ts",
+            name: "compares",
+            status: "passed",
+            assertions: 1,
+          }),
+          expect.objectContaining({
+            file: "tests/test_pricing.py",
+            name: "test_discount",
+            status: "passed",
+            assertions: 1,
+          }),
+        ]),
+      );
       expect(fixed.tool.engines).toMatchObject({ stryker: "10.1.1", mutmut: expect.any(String) });
       expect(fixed.mutants.some((mutant) => mutant.file === "src/f.ts")).toBe(true);
       expect(python(fixed)).toBeGreaterThan(0);
@@ -330,6 +400,22 @@ describe("a fixed-ref verdict", () => {
       expect(worktrees()).toBe(1);
       const live = runCheck({ cwd: repo.dir, base });
       expect(live).toMatchObject({ status: "pass", error: null });
+      expect(live.census?.head.tests).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            file: "src/f.test.ts",
+            name: "compares",
+            status: "passed",
+            assertions: 1,
+          }),
+          expect.objectContaining({
+            file: "tests/test_pricing.py",
+            name: "test_discount",
+            status: "passed",
+            assertions: 2,
+          }),
+        ]),
+      );
       expect(python(live)).toBe(0);
       expect(worktrees()).toBe(1);
       expect(existsSync(join(repo.dir, "mutants"))).toBe(false);
