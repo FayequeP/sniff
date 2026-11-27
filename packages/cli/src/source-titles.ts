@@ -34,7 +34,13 @@ export function rememberSourceTitles(
   );
   for (const { name, local: base, fallbackFile, item } of names) {
     budget?.check();
-    if (name.includes(REDACTED) || name.includes(TRUNCATED)) continue;
+    if (
+      name.includes(REDACTED) ||
+      name.includes(TRUNCATED) ||
+      fallbackFile.includes(REDACTED) ||
+      fallbackFile.includes(TRUNCATED)
+    )
+      continue;
     const separator = name.includes(" › ") ? " › " : name.includes("::") ? "::" : "";
     const [file, ...parts] = separator ? name.split(separator) : [fallbackFile, name];
     if (!file || isAbsolute(file) || /[\0\r\n\\]/.test(file)) continue;

@@ -428,6 +428,7 @@ it("does not attribute redacted or truncated names to a different literal", () =
     const titlePrefix = "a".repeat(2_000 - Array.from(prefix).length - "…[truncated]".length);
     repo.write("tests/masked.js", 'it("password=[redacted]", () => {});\n');
     repo.write("tests/long.js", `it("${titlePrefix}…[truncated]", () => {});\n`);
+    repo.write("tests/password='[redacted]'.py", "def test_existing():\n    pass\n");
     const head = repo.commit("collision titles");
     const verdict = buildVerdict({
       base: head,
@@ -457,6 +458,14 @@ it("does not attribute redacted or truncated names to a different literal", () =
           test: "tests/masked.js › password=example-secret-value",
           detail: "The test was skipped.",
         },
+        {
+          rule: "test_skipped",
+          severity: "error",
+          file: "tests/password='example-secret-value'.py",
+          line: 1,
+          test: "test_existing",
+          detail: "The test was skipped.",
+        },
       ],
     });
     rememberSourceTitles(verdict, repo.dir, repo.dir, head);
@@ -466,6 +475,7 @@ it("does not attribute redacted or truncated names to a different literal", () =
       expect(output).not.toContain("tests/masked.js:1 — password=");
       expect(output).not.toContain("tests/long.js:1 —");
       expect(output).not.toContain("Test: tests/masked.js:1 —");
+      expect(output).not.toContain("— test_existing");
       expect(output).not.toContain("example-secret-value");
     }
   } finally {
