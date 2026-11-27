@@ -2062,6 +2062,13 @@ function matcherLoosening(
   const removedOpaque = before.opaqueMatchers.filter((previous) => {
     const index = opaque.findIndex((next) => next.signature === previous.signature);
     if (index >= 0) {
+      const equivalent = opaque[index];
+      if (
+        equivalent &&
+        proofShape(previous.node, new Set()) !== proofShape(equivalent.node, new Set()) &&
+        !sameOtherBody(previous, equivalent)
+      )
+        return true;
       opaque.splice(index, 1);
       return false;
     }
@@ -2568,6 +2575,7 @@ function scan(
   const parsed = parseProof(source, path);
   if ("error" in parsed) return parsed;
   const { program, tokens } = parsed;
+  const customAssertions = hasCustomAssertions(program);
 
   const aliases = new Map<string, string>();
   const namespaces = new Set<string>();
@@ -3721,6 +3729,7 @@ function scan(
               valueScopes,
               tokens,
               virtual,
+              customAssertions,
             )
           : {
               assertions: 0,
@@ -3877,7 +3886,7 @@ function scan(
   const modules: unknown[] = [];
   let complete =
     ranges.length === excluded.size &&
-    !hasCustomAssertions(program) &&
+    !customAssertions &&
     !hasModuleDependency(
       program,
       false,
@@ -4815,6 +4824,7 @@ function measure(
   scopes: WeakMap<Node, Node>,
   tokens: ProofToken[],
   virtual = false,
+  customAssertions = false,
 ): Counts {
   const counts: Counts = {
     assertions: 0,
@@ -4868,7 +4878,8 @@ function measure(
     const parts: string[] = [];
     const synchronous =
       knownSynchronous ||
-      (node.type === "CallExpression" &&
+      (!customAssertions &&
+        node.type === "CallExpression" &&
         node.callee.type === "MemberExpression" &&
         !node.callee.computed &&
         node.callee.property.type === "Identifier" &&
