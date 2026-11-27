@@ -178,16 +178,19 @@ describe("analyzeJsTests", () => {
   });
 
   it.each([
-    ["toBe(3)", "toBeDefined()"],
-    ["toBe(3)", "toBeTruthy()"],
-    ["toBe(3)", "toSatisfy(expect.any(Number))"],
-    ["toBe(3)", "not.toBeFalsy()"],
-  ])("warns when %s is loosened to %s alongside another assertion", (strict, loose) => {
+    ["toBe(3)", "toBeDefined()", false],
+    ["toBe(3)", "toBeTruthy()", false],
+    ["toBe(3)", "toSatisfy(expect.any(Number))", true],
+    ["toBe(3)", "not.toBeFalsy()", true],
+  ])("warns when %s is loosened to %s alongside another assertion", (strict, loose, unverified) => {
     const base = `import {add,div} from './math';\n${BASE}`;
     const head = base.replace(`expect(add(1, 2)).${strict}`, `expect(add(1, 2)).${loose}`);
     expect(check(base, head, undefined, mathModule)).toEqual({
       status: "pass",
-      findings: ["assertion_loosened:warning"],
+      findings: [
+        "assertion_loosened:warning",
+        ...(unverified ? ["weakening_unverified:warning"] : []),
+      ],
     });
   });
 
@@ -238,7 +241,9 @@ describe("analyzeJsTests", () => {
   it("parses TSX and JS test files", () => {
     const tsx =
       'it("renders", () => {\n  const el = <App name={"x" as string} />;\n  expect(el).toBeDefined();\n});\n';
-    expect(rules(tsx, tsx.replace("toBeDefined()", "toBe(el)"), "src/App.test.tsx")).toEqual([]);
+    expect(rules(tsx, tsx.replace("toBeDefined()", "toBe(el)"), "src/App.test.tsx")).toEqual([
+      "weakening_unverified",
+    ]);
     const cjs =
       'const { test } = require("node:test");\ntest("a", (t) => {\n  t.assert.ok(1);\n});\n';
     expect(check(cjs, cjs.replace("  t.assert.ok(1);\n", ""), "a.test.cjs")).toEqual({
