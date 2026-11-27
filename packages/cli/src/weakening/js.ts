@@ -1127,12 +1127,16 @@ export function analyzeJsTests(
           );
         }
       }
+      const loosening =
+        then && now.unverified.size === 0 && then.unverified.size === 0
+          ? matcherLoosening(then, now)
+          : null;
+      const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
       if (
         then &&
         now.unverified.size === 0 &&
         then.unverified.size === 0 &&
-        now.strict < then.strict &&
-        now.loose > then.loose
+        (loosening || aggregateLoosening)
       ) {
         const group = test.parameterized?.group;
         const key = `assertion_loosened:${group}`;
@@ -1148,12 +1152,16 @@ export function analyzeJsTests(
               !uncertainTest(previous, base) &&
               !then.indirect &&
               !now.indirect &&
-              provenLoosening(then, now)
+              loosening === "proven"
               ? "error"
               : "warning",
             test.line,
             test.id,
-            `strict matchers fell from ${then.strict} to ${now.strict} while loose ones rose from ${then.loose} to ${now.loose}`,
+            aggregateLoosening
+              ? `strict matchers fell from ${then.strict} to ${now.strict} while loose ones rose from ${then.loose} to ${now.loose}`
+              : loosening === "proven"
+                ? "a strict matcher changed to a looser matcher on the same subject"
+                : "a strict matcher may have changed to a looser matcher on the same subject",
           );
         }
       }
@@ -1628,28 +1636,34 @@ function isDefinitelySkipped(test: TestCase): boolean {
   return test.chain.some((block) => block.skip !== null && !block.skipMayRun);
 }
 
-function provenLoosening(before: Counts, after: Counts): boolean {
+function matcherLoosening(before: Counts, after: Counts): "proven" | "possible" | null {
   const remaining = [...after.matchers];
-  const removed = before.matchers.filter((matcher) => {
+  const removed = before.matchers.flatMap((matcher, position) => {
     const index = remaining.findIndex((next) => next.signature === matcher.signature);
-    if (index < 0) return true;
+    if (index < 0) return [{ matcher, position }];
     remaining.splice(index, 1);
-    return false;
+    return [];
   });
-  return removed.some((old) =>
-    remaining.some((next) => {
-      if (old.target !== next.target) return false;
-      if (old.name === "toHaveBeenCalledWith") return next.name === "toHaveBeenCalled";
-      if (THROW_MATCHERS.has(old.name) && old.arguments > 0)
-        return THROW_MATCHERS.has(next.name) && next.arguments === 0;
-      if (!["toBe", "toEqual", "toStrictEqual"].includes(old.name)) return false;
-      return (
-        (next.name === "toBeDefined" && old.defined) ||
-        (next.name === "toBeTruthy" && old.truthy === true) ||
-        (next.name === "toBeFalsy" && old.truthy === false)
-      );
-    }),
-  );
+  let possible = false;
+  for (const { matcher: old, position } of removed) {
+    for (const next of remaining) {
+      if (old.target !== next.target) continue;
+      const loosened =
+        (old.name === "toHaveBeenCalledWith" && next.name === "toHaveBeenCalled") ||
+        (THROW_MATCHERS.has(old.name) &&
+          old.arguments > 0 &&
+          THROW_MATCHERS.has(next.name) &&
+          next.arguments === 0) ||
+        (["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
+          ((next.name === "toBeDefined" && old.defined) ||
+            (next.name === "toBeTruthy" && old.truthy === true) ||
+            (next.name === "toBeFalsy" && old.truthy === false)));
+      if (!loosened) continue;
+      if (after.matchers[position] === next) return "proven";
+      possible = true;
+    }
+  }
+  return possible ? "possible" : null;
 }
 
 function plural(count: number, noun: string): string {
@@ -2611,26 +2625,33 @@ function scan(
   };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
   const executedSuiteCallbacks = new WeakSet<Node>();
+  const abrupt = (node: Node, insideBreakable = false): boolean => {
+    if (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "ObjectMethod" ||
+      node.type === "ClassMethod" ||
+      node.type === "ClassPrivateMethod"
+    )
+      return false;
+    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+    if (node.type === "BreakStatement" || node.type === "ContinueStatement")
+      return !insideBreakable || node.label !== null;
+    const breakable =
+      insideBreakable ||
+      node.type === "ForStatement" ||
+      node.type === "ForOfStatement" ||
+      node.type === "ForInStatement" ||
+      node.type === "WhileStatement" ||
+      node.type === "DoWhileStatement" ||
+      node.type === "SwitchStatement";
+    return [...children(node)].some((child) => abrupt(child, breakable));
+  };
   const precededByAbrupt = (target: Node): boolean => {
     const start = target.start;
     const end = target.end;
     if (start == null || end == null) return true;
-    const abrupt = (node: Node): boolean => {
-      if (
-        node.type === "FunctionDeclaration" ||
-        node.type === "FunctionExpression" ||
-        node.type === "ArrowFunctionExpression"
-      )
-        return false;
-      if (
-        node.type === "ReturnStatement" ||
-        node.type === "ThrowStatement" ||
-        node.type === "BreakStatement" ||
-        node.type === "ContinueStatement"
-      )
-        return true;
-      return [...children(node)].some(abrupt);
-    };
     const find = (node: Node): boolean => {
       if (node.start == null || node.end == null || node.start > start || node.end < end)
         return false;
@@ -2651,7 +2672,9 @@ function scan(
           node.type === "CatchClause" ||
           node.type === "ConditionalExpression" ||
           node.type === "LogicalExpression" ||
-          node.type === "OptionalCallExpression")
+          node.type === "OptionalCallExpression" ||
+          node.type === "OptionalMemberExpression" ||
+          (node.type === "AssignmentExpression" && ["&&=", "||=", "??="].includes(node.operator)))
       )
         return true;
       if (
@@ -2669,17 +2692,27 @@ function scan(
     chain: Block[],
     generated: Node | null = null,
     conditional = false,
+    guarded = false,
   ) => {
+    if (node.type === "Program" || node.type === "BlockStatement") {
+      let afterAbrupt = guarded;
+      for (const statement of node.body) {
+        if (!registered.has(statement))
+          visit(statement, chain, generated, conditional, afterAbrupt);
+        afterAbrupt ||= abrupt(statement);
+      }
+      return;
+    }
     if (node.type === "IfStatement") {
       const truth = literalTruthiness(node.test);
-      visit(node.test, chain, generated, conditional);
+      visit(node.test, chain, generated, conditional, guarded);
       const start = suite.tests.length;
       if (truth !== false && !registered.has(node.consequent)) {
-        visit(node.consequent, chain, generated, true);
+        visit(node.consequent, chain, generated, true, guarded);
       }
       const split = suite.tests.length;
       if (truth !== true && node.alternate && !registered.has(node.alternate)) {
-        visit(node.alternate, chain, generated, true);
+        visit(node.alternate, chain, generated, true, guarded);
       }
       const direct = (branch: Node) => {
         const statements = branch.type === "BlockStatement" ? branch.body : [branch];
@@ -2736,7 +2769,7 @@ function scan(
       node.type === "DoWhileStatement"
     ) {
       for (const child of children(node))
-        if (!registered.has(child)) visit(child, chain, generated ?? node, conditional);
+        if (!registered.has(child)) visit(child, chain, generated ?? node, conditional, guarded);
       return;
     }
     const api =
@@ -2761,14 +2794,23 @@ function scan(
         !node.callee.computed &&
         node.callee.property.type === "Identifier" &&
         CALLBACK_METHODS.has(node.callee.property.name);
+      const guardedChild =
+        guarded ||
+        node.type === "SwitchStatement" ||
+        node.type === "TryStatement" ||
+        node.type === "CatchClause" ||
+        node.type === "ConditionalExpression" ||
+        node.type === "LogicalExpression" ||
+        node.type === "OptionalCallExpression" ||
+        node.type === "OptionalMemberExpression" ||
+        (node.type === "AssignmentExpression" && ["&&=", "||=", "??="].includes(node.operator));
       for (const child of children(node)) {
         if (!registered.has(child))
-          visit(child, chain, generated ?? (iteration ? node : null), conditional);
+          visit(child, chain, generated ?? (iteration ? node : null), conditional, guardedChild);
       }
       return;
     }
     const name = titleText(title, text);
-    if (conditional) suite.conditionalLine ??= node.loc?.start.line ?? 1;
     const id = [...chain.map((block) => block.id), name].join(" › ");
     let directCallee: Node = node.callee;
     let indirectCallee = false;
@@ -2830,12 +2872,14 @@ function scan(
             argument.type !== "ObjectExpression" &&
             argument.type !== "NumericLiteral",
         );
+    if (!indirect) conditional ||= guarded;
+    if (conditional) suite.conditionalLine ??= node.loc?.start.line ?? 1;
     const block: Block = {
       id,
       parent: chain.at(-1) ?? null,
       line: node.loc?.start.line ?? 1,
       conditional,
-      indirect,
+      indirect: indirect || conditional,
       ...api,
     };
     const rest = node.arguments.slice(1);
@@ -3072,7 +3116,7 @@ function scan(
       if (callback === null) block.callbackUnknown = true;
       if (callback) {
         executedSuiteCallbacks.add(callback);
-        visit(callback.body, [...chain, block], generated, conditional);
+        visit(callback.body, [...chain, block], generated, conditional, guarded);
       }
       return;
     }
