@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildFixtureRepo } from "./fixtures/harness.js";
+import { buildFixtureRepo, installFixtureDependencies } from "./fixtures/harness.js";
 
 let root: string;
 
@@ -39,4 +39,37 @@ describe("buildFixtureRepo deletions", () => {
     expect(() => buildFixtureRepo("f", fixture(`${path()}\n`))).toThrow(/not a tracked path/);
     expect(existsSync(join(root, "outside.txt"))).toBe(true);
   });
+});
+
+it.skipIf(process.platform === "win32")("reports safe npm stderr diagnostics", () => {
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const npm = join(bin, "npm");
+  writeFileSync(
+    npm,
+    `#!${process.execPath}
+process.stderr.write('npm error code ETARGET\\nnpm error notarget No matching version found for @babel/helper-module-transforms@^8.1.4.\\nnpm error fetch https://user:private-test-password@registry.example/\\n');
+process.exitCode = 1;
+`,
+  );
+  chmodSync(npm, 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path ?? ""}`;
+  try {
+    let message = "";
+    try {
+      installFixtureDependencies(root);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("npm error code ETARGET");
+    expect(message).toContain(
+      "No matching version found for @babel/helper-module-transforms@^8.1.4",
+    );
+    expect(message).not.toContain("private-test-password");
+    expect(message).not.toContain("registry.example");
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+  }
 });
