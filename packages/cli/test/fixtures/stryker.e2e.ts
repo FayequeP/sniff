@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -10,6 +9,7 @@ import {
   buildFixtureRepo,
   FIXTURES_DIR,
   type FixtureRepo,
+  installFixtureDependencies,
   listFixtures,
   runSniff,
 } from "./harness.js";
@@ -48,10 +48,7 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
 
   it("matches the pinned survivors, status and score", { timeout: 300_000 }, async () => {
     const { repo, base, expected } = fixture;
-    execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], {
-      cwd: repo.dir,
-      stdio: "ignore",
-    });
+    installFixtureDependencies(repo.dir, join(FIXTURES_DIR, name, "base", "package-lock.json"));
     const started = performance.now();
     const run = runSniff(repo.dir, ["--base", base, "--head", "HEAD"]);
     const wallMs = Math.round(performance.now() - started);
