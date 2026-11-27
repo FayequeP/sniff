@@ -173,7 +173,8 @@
               "assertion_loosened",
               "no_assertions",
               "test_config_changed",
-              "census_unverified"
+              "census_unverified",
+              "test_parse_failed"
             ]
           },
           "severity": {

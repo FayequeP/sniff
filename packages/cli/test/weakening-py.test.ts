@@ -1,0 +1,836 @@
+import { spawnSync } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runCheck } from "../src/check.js";
+import {
+  analyzePython,
+  DEFAULT_DISCOVERY,
+  type Discovery,
+  discover,
+  isCollected,
+  type PySource,
+} from "../src/weakening/py.js";
+
+function readDiscovery(files: (path: string) => string | null): Discovery {
+  const configs = Object.fromEntries(
+    [
+      "pytest.toml",
+      ".pytest.toml",
+      "pytest.ini",
+      ".pytest.ini",
+      "pyproject.toml",
+      "tox.ini",
+      "setup.cfg",
+    ].flatMap((path) => {
+      const content = files(path);
+      return content === null ? [] : [[path, content]];
+    }),
+  );
+  const result = discover({ side: configs });
+  const side = (result as Record<string, Discovery>).side;
+  if (!side) throw new Error(JSON.stringify(result));
+  return side;
+}
+
+import { createRepo } from "./helpers/repo.js";
+
+const PATH = "tests/test_cart.py";
+const HAS_TOML =
+  spawnSync("python3", ["-I", "-c", "try:\n import tomllib\nexcept ImportError:\n import tomli"])
+    .status === 0;
+
+function test(base: string | null, head: string | null, extra: Partial<PySource> = {}): PySource {
+  return {
+    kind: "test",
+    path: PATH,
+    status: base === null ? "A" : head === null ? "D" : "M",
+    base,
+    head,
+    firstLine: 1,
+    ...extra,
+  };
+}
+
+function config(path: string, base: string | null, head: string | null): PySource {
+  return { kind: "config", path, status: "M", base, head, firstLine: 3 };
+}
+
+function rules(...sources: PySource[]) {
+  const result = analyzePython(sources);
+  expect(result.error).toBeNull();
+  return result.findings.map(({ rule, test, line }) => ({ rule, test, line }));
+}
+
+const BASE = `import pytest
+
+
+def test_total():
+    assert total([1, 2]) == 3
+    assert total([]) == 0
+
+
+class TestCart:
+    def test_empty(self):
+        assert Cart().items == []
+`;
+
+describe("analyzePython", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("finds nothing when the file is unchanged or only comments and order change", () => {
+    expect(rules(test(BASE, BASE))).toEqual([]);
+    const reordered = `import pytest
+
+
+class TestCart:
+    def test_empty(self):
+        # an empty cart has no items
+        assert Cart().items == []
+
+
+def test_total():
+    assert total([1, 2]) == 3
+    assert total([]) == 0
+`;
+    expect(rules(test(BASE, reordered))).toEqual([]);
+  });
+
+  it("reports a deleted test file once, not each of its tests", () => {
+    expect(rules(test(BASE, null))).toEqual([{ rule: "test_file_deleted", test: null, line: 1 }]);
+  });
+
+  it("reports a removed test with its base line", () => {
+    const head = BASE.replace(/def test_total[\s\S]*?== 0\n\n\n/, "");
+    expect(rules(test(BASE, head))).toEqual([
+      { rule: "test_deleted", test: `${PATH}::test_total`, line: 4 },
+    ]);
+  });
+
+  it("treats a test moved to another changed file or class with the same body as a rename", () => {
+    const head = BASE.replace(/def test_total[\s\S]*?== 0\n\n\n/, "").replace(
+      "class TestCart:",
+      "class TestBasket:",
+    );
+    const moved = `def test_cart_total():
+    assert total([1, 2]) == 3
+    assert total([]) == 0
+`;
+    expect(rules(test(BASE, head), test(null, moved, { path: "tests/test_total.py" }))).toEqual([]);
+  });
+
+  it("matches tests across a renamed file and keeps comparing them", () => {
+    const head = BASE.replace("assert total([]) == 0\n", "");
+    expect(
+      rules(test(BASE, head, { path: "tests/unit/test_cart.py", oldPath: PATH, status: "R" })),
+    ).toEqual([
+      { rule: "assertions_removed", test: "tests/unit/test_cart.py::test_total", line: 4 },
+    ]);
+  });
+
+  it.each([
+    ["@pytest.mark.skip", "@pytest.mark.skip\ndef test_total():"],
+    [
+      "@pytest.mark.skipif",
+      '@pytest.mark.skipif(sys.platform == "linux", reason="x")\ndef test_total():',
+    ],
+    ["@pytest.mark.xfail", "@pytest.mark.xfail(strict=False)\ndef test_total():"],
+    ["@unittest.skip", '@unittest.skip("later")\ndef test_total():'],
+    ["@unittest.expectedFailure", "@unittest.expectedFailure\ndef test_total():"],
+    ["bare @skip", '@skip("later")\ndef test_total():'],
+    ["pytest.skip() in the body", 'def test_total():\n    pytest.skip("wip")'],
+    ["pytest.xfail() in the body", 'def test_total():\n    pytest.xfail("wip")'],
+  ])("flags a test newly skipped by %s", (_, replacement) => {
+    const head = BASE.replace("def test_total():", replacement);
+    expect(rules(test(BASE, head)).map((finding) => finding.rule)).toEqual(["test_skipped"]);
+  });
+
+  describe("parametrize rows", () => {
+    const rows = (...items: string[]) =>
+      BASE.replace(
+        "def test_total():",
+        `@pytest.mark.parametrize("n", [${items.join(", ")}])\ndef test_total():`,
+      );
+    const ROWS = rows("1", "2", "3");
+
+    it("does not flag the test when a new row is added already skipped", () => {
+      expect(
+        rules(test(ROWS, rows("1", "2", "3", "pytest.param(4, marks=pytest.mark.skip)"))),
+      ).toEqual([]);
+    });
+
+    it("flags an existing row that gains a skip mark", () => {
+      expect(rules(test(ROWS, rows("1", "pytest.param(2, marks=pytest.mark.xfail)", "3")))).toEqual(
+        [{ rule: "test_skipped", test: `${PATH}::test_total[2]`, line: 5 }],
+      );
+    });
+
+    it("flags removed rows but not an edited row", () => {
+      expect(rules(test(ROWS, rows("1")))).toEqual([
+        { rule: "test_deleted", test: `${PATH}::test_total[2]`, line: 5 },
+        { rule: "test_deleted", test: `${PATH}::test_total[3]`, line: 5 },
+      ]);
+      expect(rules(test(ROWS, rows("1", "20", "3")))).toEqual([]);
+    });
+
+    it("treats a table extracted into a constant as unchanged and an unknown table as unknown", () => {
+      const extracted = BASE.replace(
+        "def test_total():",
+        'CASES = [1, 2, 3]\n\n\n@pytest.mark.parametrize("n", CASES)\ndef test_total():',
+      );
+      expect(rules(test(ROWS, extracted))).toEqual([]);
+      const dynamic = BASE.replace(
+        "def test_total():",
+        '@pytest.mark.parametrize("n", make_cases())\ndef test_total():',
+      );
+      expect(rules(test(ROWS, dynamic))).toEqual([]);
+    });
+
+    it("propagates class-level rows to methods", () => {
+      const cls = (...items: string[]) =>
+        BASE.replace(
+          "class TestCart:",
+          `@pytest.mark.parametrize("n", [${items.join(", ")}])\nclass TestCart:`,
+        );
+      const base = cls("1", "2", "3");
+      expect(
+        rules(test(base, cls("1", "2", "3", "pytest.param(4, marks=pytest.mark.skip)"))),
+      ).toEqual([]);
+      expect(rules(test(base, cls("1")))).toEqual([
+        { rule: "test_deleted", test: `${PATH}::TestCart::test_empty[2]`, line: 11 },
+        { rule: "test_deleted", test: `${PATH}::TestCart::test_empty[3]`, line: 11 },
+      ]);
+    });
+
+    it("ignores cosmetic changes to argument names", () => {
+      const pairs = (names: string) =>
+        BASE.replace(
+          "def test_total():",
+          `@pytest.mark.parametrize(${names}, [(1, 2), (3, 4)])\ndef test_total():`,
+        );
+      const base = pairs('"x,y"');
+      for (const names of ['"x, y"', '("x", "y")', '[" x", "y "]']) {
+        expect(rules(test(base, pairs(names)))).toEqual([]);
+      }
+    });
+
+    it("matches rows by explicit id", () => {
+      const named = rows('pytest.param(1, id="one")', 'pytest.param(2, id="two")');
+      const reordered = rows(
+        'pytest.param(2, id="two", marks=pytest.mark.skip)',
+        'pytest.param(1, id="one")',
+      );
+      expect(rules(test(named, reordered))).toEqual([
+        { rule: "test_skipped", test: `${PATH}::test_total[two]`, line: 5 },
+      ]);
+    });
+  });
+
+  it("does not flag a test that is re-enabled by a literal condition", () => {
+    const mark = (decorator: string) =>
+      BASE.replace("def test_total():", `${decorator}\ndef test_total():`);
+    expect(
+      rules(test(mark("@pytest.mark.skipif(True)"), mark("@pytest.mark.skipif(False)"))),
+    ).toEqual([]);
+    expect(
+      rules(test(mark("@pytest.mark.xfail(True)"), mark("@pytest.mark.xfail(False)"))),
+    ).toEqual([]);
+    expect(
+      rules(
+        test(mark('@unittest.skipUnless(False, "x")'), mark('@unittest.skipUnless(True, "x")')),
+      ),
+    ).toEqual([]);
+    expect(
+      rules(
+        test(mark('@unittest.skipUnless(True, "x")'), mark('@unittest.skipUnless(False, "x")')),
+      ),
+    ).toEqual([{ rule: "test_skipped", test: `${PATH}::test_total`, line: 5 }]);
+  });
+
+  it("flags a skip condition flipped to skip and ignores a reason-only edit", () => {
+    const off = BASE.replace(
+      "def test_total():",
+      '@pytest.mark.skipif(False, reason="a")\ndef test_total():',
+    );
+    expect(rules(test(off, off.replace("False", "True")))).toEqual([
+      { rule: "test_skipped", test: `${PATH}::test_total`, line: 5 },
+    ]);
+    expect(rules(test(off, off.replace('reason="a"', 'reason="b"')))).toEqual([]);
+  });
+
+  it("flags every test covered by a new module or class level skip", () => {
+    const moduleMark = BASE.replace(
+      "import pytest\n",
+      'import pytest\n\npytestmark = [pytest.mark.skip(reason="x")]\n',
+    );
+    expect(rules(test(BASE, moduleMark)).map((finding) => finding.test)).toEqual([
+      `${PATH}::test_total`,
+      `${PATH}::TestCart::test_empty`,
+    ]);
+    const moduleSkip = BASE.replace(
+      "import pytest\n",
+      'import pytest\n\nif True:\n    pytest.skip("x", allow_module_level=True)\n',
+    );
+    expect(rules(test(BASE, moduleSkip))).toHaveLength(2);
+    const classMark = BASE.replace(
+      "class TestCart:\n",
+      "class TestCart:\n    pytestmark = pytest.mark.xfail\n\n",
+    );
+    expect(rules(test(BASE, classMark)).map((finding) => finding.test)).toEqual([
+      `${PATH}::TestCart::test_empty`,
+    ]);
+    const classDecorator = BASE.replace("class TestCart:", "@pytest.mark.skip\nclass TestCart:");
+    expect(rules(test(BASE, classDecorator))).toHaveLength(1);
+  });
+
+  it("flags unittest skips, including self.skipTest", () => {
+    const base = `import unittest
+
+
+class CartCase(unittest.TestCase):
+    def test_total(self):
+        self.assertEqual(total([1]), 1)
+`;
+    const skipTest = base.replace(
+      "    def test_total(self):\n",
+      '    def test_total(self):\n        self.skipTest("wip")\n',
+    );
+    const skipIf = base.replace(
+      "    def test_total",
+      '    @unittest.skipIf(True, "x")\n    def test_total',
+    );
+    for (const head of [skipTest, skipIf]) {
+      expect(rules(test(base, head))).toEqual([
+        { rule: "test_skipped", test: `${PATH}::CartCase::test_total`, line: expect.any(Number) },
+      ]);
+    }
+  });
+
+  it("does not flag a skip that already existed, or a new test that is born skipped", () => {
+    const skipped = BASE.replace("def test_total():", "@pytest.mark.skip\ndef test_total():");
+    expect(rules(test(skipped, skipped.replace("== 0", "== 0 * 1")))).toEqual([]);
+    const added = `${BASE}\n\n@pytest.mark.skip\ndef test_new():\n    assert total([3]) == 3\n`;
+    expect(rules(test(BASE, added))).toEqual([]);
+  });
+
+  it("flags a renamed test that gained a skip", () => {
+    const head = BASE.replace("def test_total():", "@pytest.mark.skip\ndef test_sum():");
+    expect(rules(test(BASE, head))).toEqual([
+      { rule: "test_skipped", test: `${PATH}::test_sum`, line: 5 },
+    ]);
+  });
+
+  it("counts assert statements, self.assert*, self.fail, mock asserts and pytest.raises", () => {
+    const base = `def test_all(self):
+    assert a == 1
+    self.assertIn(a, b)
+    mock.assert_called_once_with(1)
+    with pytest.raises(ValueError):
+        parse("x")
+    pytest.warns(UserWarning, warn)
+    self.fail("never")
+`;
+    const head = base.replace('    self.fail("never")\n', "");
+    expect(rules(test(base, head))[0]).toMatchObject({ rule: "assertions_removed" });
+    const result = analyzePython([test(base, head)]);
+    expect(result.findings[0]?.detail).toBe("assertions fell from 6 to 5");
+  });
+
+  it.each([
+    ["== to bare assert", "assert total([1, 2]) == 3", "assert total([1, 2])"],
+    ["== to is not None", "assert total([1, 2]) == 3", "assert total([1, 2]) is not None"],
+    ["== to a negated expression", "assert total([1, 2]) == 3", "assert not total([1, 2]) in []"],
+    [
+      "specific to broad pytest.raises",
+      "assert total([1, 2]) == 3",
+      "with pytest.raises(Exception):\n        total(None)",
+    ],
+  ])("flags a loosened assertion (%s)", (_, from, to) => {
+    const head = BASE.replace(from, to);
+    expect(rules(test(BASE, head))).toEqual([
+      { rule: "assertion_loosened", test: `${PATH}::test_total`, line: 4 },
+    ]);
+  });
+
+  it("flags assertEqual loosened to assertTrue and assertRaises(Exception)", () => {
+    const base = `class CartCase(TestCase):
+    def test_total(self):
+        self.assertEqual(total([1]), 1)
+        self.assertRaises(TypeError, total, None)
+`;
+    const head = base
+      .replace("self.assertEqual(total([1]), 1)", "self.assertTrue(total([1]))")
+      .replace("assertRaises(TypeError", "assertRaises(Exception");
+    expect(rules(test(base, head)).map((finding) => finding.rule)).toEqual(["assertion_loosened"]);
+  });
+
+  it("does not call a stricter rewrite loosened", () => {
+    const head = BASE.replace("assert total([]) == 0", "assert total([]) is 0");
+    expect(rules(test(BASE, head))).toEqual([]);
+  });
+
+  it("warns about added or changed tests without assertions, not unchanged ones", () => {
+    const added = `${BASE}\n\nasync def test_runs():\n    await total([1])\n`;
+    expect(rules(test(BASE, added))).toEqual([
+      { rule: "no_assertions", test: `${PATH}::test_runs`, line: 14 },
+    ]);
+    const empty = `def test_smoke():\n    total([1])\n`;
+    expect(rules(test(empty, empty))).toEqual([]);
+    expect(rules(test(empty, empty.replace("[1]", "[2]")))).toEqual([
+      { rule: "no_assertions", test: `${PATH}::test_smoke`, line: 1 },
+    ]);
+  });
+
+  it("ignores functions that pytest would not collect", () => {
+    const base = `def helper():\n    assert 1 == 1\n\n\nclass Helpers:\n    def test_x(self):\n        assert 1 == 1\n`;
+    expect(rules(test(base, ""))).toEqual([]);
+  });
+
+  it("warns that a file which does not parse could not be verified, naming the side", () => {
+    const result = analyzePython([test(BASE, "def test_total(:\n")]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toEqual([
+      {
+        rule: "test_parse_failed",
+        severity: "warning",
+        file: PATH,
+        line: 1,
+        test: null,
+        detail: expect.stringMatching(
+          /^could not parse head: SyntaxError: .*line 1.*Python 3\.\d+\); 2 base tests could not be verified$/,
+        ),
+      },
+    ]);
+    expect(analyzePython([test("def test_x(:\n", BASE)]).findings[0]?.detail).toMatch(
+      /^could not parse base: .*; its tests could not be verified$/,
+    );
+    expect(rules(test("def test_x(:\n", null))).toEqual([
+      { rule: "test_file_deleted", test: null, line: 1 },
+    ]);
+  });
+
+  it("reports a test or class renamed out of pytest discovery as deleted", () => {
+    expect(rules(test(BASE, BASE.replace("def test_total", "def check_total")))).toEqual([
+      { rule: "test_deleted", test: `${PATH}::test_total`, line: 4 },
+    ]);
+    expect(rules(test(BASE, BASE.replace("class TestCart", "class CartChecks")))).toEqual([
+      { rule: "test_deleted", test: `${PATH}::TestCart::test_empty`, line: 10 },
+    ]);
+  });
+
+  it("follows local TestCase subclasses", () => {
+    const base = `import unittest
+
+
+class Base(unittest.TestCase):
+    pass
+
+
+class CartChecks(Base):
+    def test_total(self):
+        self.assertEqual(total([1]), 1)
+`;
+    expect(
+      rules(test(base, base.replace("self.assertEqual(total([1]), 1)", "total([1])"))),
+    ).toEqual([
+      { rule: "assertions_removed", test: `${PATH}::CartChecks::test_total`, line: 9 },
+      { rule: "no_assertions", test: `${PATH}::CartChecks::test_total`, line: 9 },
+    ]);
+  });
+
+  it("reports config changes only in test-related sections", () => {
+    const pyproject = `[project]\nversion = "1"\n\n[tool.pytest.ini_options]\naddopts = "-q"\n\n[tool.ruff]\nline-length = 100\n`;
+    expect(
+      rules(
+        config("pyproject.toml", pyproject, pyproject.replace('"1"', '"2"').replace("100", "120")),
+      ),
+    ).toEqual([]);
+    expect(
+      rules(config("pyproject.toml", pyproject, pyproject.replace('"-q"', '"-q -x"'))),
+    ).toEqual([{ rule: "test_config_changed", test: null, line: 4 }]);
+    const mutmut = pyproject.replace(
+      "[tool.ruff]",
+      '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.ruff]',
+    );
+    expect(rules(config("pyproject.toml", pyproject, mutmut))).toEqual([
+      { rule: "test_config_changed", test: null, line: 7 },
+    ]);
+    const setupCfg = "[metadata]\nname = x\n\n[tool:pytest]\naddopts = -q\n";
+    expect(rules(config("setup.cfg", setupCfg, setupCfg.replace("name = x", "name = y")))).toEqual(
+      [],
+    );
+    expect(rules(config("setup.cfg", setupCfg, setupCfg.replace("-q", "-x")))).toHaveLength(1);
+    const tox = "[tox]\nenvlist = py\n\n[pytest]\naddopts = -q\n";
+    expect(rules(config("tox.ini", tox, tox.replace("-q", "")))).toHaveLength(1);
+    expect(rules(config("tox.ini", tox, tox.replace("envlist = py", "envlist = py3")))).toEqual([]);
+  });
+
+  it("reports any change to pytest.ini, pytest.toml, .coveragerc or conftest.py", () => {
+    for (const path of [
+      "pytest.ini",
+      ".pytest.ini",
+      "pytest.toml",
+      ".pytest.toml",
+      ".coveragerc",
+      "tests/conftest.py",
+    ]) {
+      expect(rules(config(path, "a\n", "b\n"))).toEqual([
+        { rule: "test_config_changed", test: null, line: 3 },
+      ]);
+    }
+  });
+
+  it("returns engine_missing when python3 is not on PATH", () => {
+    vi.stubEnv("PATH", "/nonexistent");
+    expect(analyzePython([test(BASE, BASE)])).toEqual({
+      findings: [],
+      error: { code: "engine_missing", message: expect.stringContaining("python3") },
+    });
+  });
+});
+
+describe("pytest discovery", () => {
+  const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
+  const readable = ([path]: string[]) => HAS_TOML || !path?.endsWith(".toml");
+
+  it("falls back to pytest's defaults", () => {
+    expect(readDiscovery(files({}))).toEqual(DEFAULT_DISCOVERY);
+    expect(readDiscovery(files({ "pyproject.toml": '[project]\nname = "x"\n' }))).toEqual(
+      DEFAULT_DISCOVERY,
+    );
+    expect(readDiscovery(files({ "pytest.ini": "" }))).toEqual(DEFAULT_DISCOVERY);
+  });
+
+  it.each(
+    [
+      ["pytest.toml", '[pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n'],
+      [
+        ".pytest.toml",
+        '[pytest]\npython_files = [\n  "check_*.py",\n]\npython_classes = "Check"\n',
+      ],
+      ["pytest.ini", "[pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+      [
+        "pyproject.toml",
+        '[tool.pytest]\npython_files = ["check_*.py"]\npython_classes = ["Check"]\n',
+      ],
+      [
+        "pyproject.toml",
+        '[tool.pytest.ini_options]\npython_files = "check_*.py"\npython_classes = "Check"\n',
+      ],
+      [
+        "tox.ini",
+        "[tox]\nenvlist = py\n\n[pytest]\npython_files =\n    check_*.py\npython_classes = Check\n",
+      ],
+      ["setup.cfg", "[tool:pytest]\npython_files = check_*.py\npython_classes = Check\n"],
+    ].filter(readable),
+  )("reads python_files and python_classes from %s", (path, content) => {
+    expect(readDiscovery(files({ [path]: content }))).toEqual({
+      ...DEFAULT_DISCOVERY,
+      files: ["check_*.py"],
+      classes: ["Check"],
+    });
+  });
+
+  it("splits INI values like pytest's args type, honouring quotes", () => {
+    const ini = '[pytest]\npython_files = "check_*.py" "spec *.py"\ntestpaths = "tests" \'it\'\n';
+    expect(readDiscovery(files({ "pytest.ini": ini }))).toMatchObject({
+      files: ["check_*.py", "spec *.py"],
+      testpaths: ["tests", "it"],
+    });
+  });
+
+  it.runIf(HAS_TOML)("splits a TOML string value the same way", () => {
+    const toml = "[tool.pytest.ini_options]\npython_files = \"'check_*.py' spec_*.py\"\n";
+    expect(readDiscovery(files({ "pyproject.toml": toml })).files).toEqual([
+      "check_*.py",
+      "spec_*.py",
+    ]);
+  });
+
+  it.runIf(!HAS_TOML)("warns instead of guessing when TOML can't be read on this Python", () => {
+    const discovery = readDiscovery(
+      files({ "pyproject.toml": '[tool.pytest]\npython_files = ["check_*.py"]\n' }),
+    );
+    expect(discovery).toMatchObject({ ...DEFAULT_DISCOVERY, config: "pyproject.toml" });
+    expect(discovery.warning).toMatch(
+      /no tomllib and tomli is not installed, so test discovery could not be verified/,
+    );
+    expect(
+      readDiscovery(files({ "pyproject.toml": '[project]\nname = "x"\n' })).warning,
+    ).toBeUndefined();
+  });
+
+  it.runIf(HAS_TOML)("reads TOML with tomllib or tomli and no warning", () => {
+    expect(
+      readDiscovery(files({ "pyproject.toml": '[tool.pytest]\npython_files = ["check_*.py"]\n' })),
+    ).toEqual({
+      ...DEFAULT_DISCOVERY,
+      files: ["check_*.py"],
+    });
+  });
+
+  it.each(
+    [
+      ["pytest.toml", '[pytest]\npython_files = ["check_*.py"] # our naming\n'],
+      ["pyproject.toml", '[tool.pytest.ini_options]\npython_files = "check_*.py"  # our naming\n'],
+      ["pytest.ini", "[pytest]\npython_files = check_*.py  # our naming\n"],
+      ["setup.cfg", "[tool:pytest]\npython_files = check_*.py ; our naming\n"],
+    ].filter(readable),
+  )("strips inline comments in %s", (path, content) => {
+    expect(readDiscovery(files({ [path]: content })).files).toEqual(["check_*.py"]);
+  });
+
+  it("uses the first matching config file, like pytest", () => {
+    expect(
+      readDiscovery(
+        files({
+          "pytest.ini": "[pytest]\npython_functions = it_*\n",
+          "pyproject.toml": '[tool.pytest]\npython_functions = ["check_*"]\n',
+        }),
+      ).functions,
+    ).toEqual(["it_*"]);
+    expect(
+      readDiscovery(
+        files({ "tox.ini": "[tox]\n", "setup.cfg": "[tool:pytest]\ntestpaths = tests\n" }),
+      ).testpaths,
+    ).toEqual(["tests"]);
+  });
+
+  it("collects by python_files and testpaths", () => {
+    const discovery = { ...DEFAULT_DISCOVERY, files: ["check_*.py"], testpaths: ["tests"] };
+    expect(isCollected("tests/unit/check_store.py", discovery)).toBe(true);
+    expect(isCollected("tests/test_store.py", discovery)).toBe(false);
+    expect(isCollected("scripts/check_store.py", discovery)).toBe(false);
+    expect(isCollected("tests/test_store.py", DEFAULT_DISCOVERY)).toBe(true);
+    expect(isCollected("tests/helpers.py", DEFAULT_DISCOVERY)).toBe(false);
+  });
+
+  it("collects tests by python_classes and python_functions", () => {
+    const discovery = { ...DEFAULT_DISCOVERY, classes: ["Check"], functions: ["*_check"] };
+    const base = `class CheckStore:
+    def simple_check(self):
+        assert 1 == 1
+
+    def complex_check(self):
+        assert 2 == 2
+
+
+class TestIgnored:
+    def test_x(self):
+        assert 1 == 1
+`;
+    const head = base.replace("    def complex_check(self):\n        assert 2 == 2\n\n", "");
+    const source = test(base, head, { baseDiscovery: discovery, headDiscovery: discovery });
+    expect(rules(source)).toEqual([
+      { rule: "test_deleted", test: `${PATH}::CheckStore::complex_check`, line: 5 },
+    ]);
+  });
+});
+
+describe("runCheck with Python tests", () => {
+  it("uses the explicit head snapshot for Python tests and pytest discovery", () => {
+    const repo = createRepo();
+    try {
+      const file = "tests/check_store.py";
+      const strong = "def test_store():\n    assert 1 == 1\n    assert 2 == 2\n";
+      repo.write("pytest.ini", "[pytest]\npython_files = check_*.py\n");
+      repo.write(file, strong);
+      const base = repo.commit("base");
+      repo.write(file, "def test_store():\n    assert 1 == 1\n");
+      const head = repo.commit("weakened head");
+      repo.write(file, strong);
+      repo.commit("later head restores assertions");
+
+      const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
+      const live = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(fixed).toMatchObject({ base, head, status: "fail", error: null });
+      expect(fixed.weakening).toEqual([
+        expect.objectContaining({ rule: "assertions_removed", test: `${file}::test_store` }),
+      ]);
+      expect(live).toMatchObject({ status: "skipped", weakening: [], error: null });
+
+      repo.write("pytest.ini", "[pytest]\npython_files = test_*.py\n");
+      expect(runCheck({ cwd: repo.dir, base, head, mutation: false }).weakening).toEqual(
+        fixed.weakening,
+      );
+      expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("does not use uncommitted weakening when an explicit head is stronger", () => {
+    const repo = createRepo();
+    try {
+      const strong = "def test_store():\n    assert 1 == 1\n    assert 2 == 2\n";
+      repo.write(PATH, strong);
+      const base = repo.commit("base");
+      repo.write(PATH, `${strong}# refactor\n`);
+      const head = repo.commit("head");
+      repo.write(PATH, "def test_store():\n    assert 1 == 1\n");
+
+      const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
+      const live = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(fixed).toMatchObject({ base, head, status: "skipped", weakening: [], error: null });
+      expect(live).toMatchObject({ status: "fail", error: null });
+      expect(live.weakening).toEqual([
+        expect.objectContaining({ rule: "assertions_removed", test: `${PATH}::test_store` }),
+      ]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  describe("with testpaths in pyproject.toml", () => {
+    const run = (remove: string) => {
+      const repo = createRepo();
+      try {
+        repo.write("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n');
+        repo.write("tests/test_a.py", "def test_a():\n    assert 1 == 1\n");
+        repo.write("examples/test_example.py", "def test_example():\n    assert 2 == 2\n");
+        const base = repo.commit("base");
+        repo.remove(remove);
+        repo.commit("remove");
+        const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+        return {
+          status: verdict.status,
+          findings: verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`),
+        };
+      } finally {
+        repo.cleanup();
+      }
+    };
+
+    it.runIf(HAS_TOML)("ignores a file outside testpaths and fails a real deletion", () => {
+      expect(run("examples/test_example.py")).toEqual({ status: "skipped", findings: [] });
+      expect(run("tests/test_a.py")).toEqual({
+        status: "fail",
+        findings: ["test_file_deleted:error"],
+      });
+    });
+
+    it.runIf(!HAS_TOML)("never blocks on guessed discovery when TOML can't be read", () => {
+      const warning = ["test_parse_failed:warning"];
+      expect(run("examples/test_example.py")).toEqual({ status: "pass", findings: warning });
+      expect(run("tests/test_a.py")).toEqual({ status: "pass", findings: warning });
+    });
+  });
+
+  it.runIf(!HAS_TOML)("downgrades in-file findings to warnings when TOML can't be read", () => {
+    const repo = createRepo();
+    try {
+      repo.write("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n');
+      repo.write(PATH, BASE);
+      const base = repo.commit("base");
+      repo.write(PATH, BASE.replace("    assert total([]) == 0\n", ""));
+      repo.commit("weaken");
+      const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toEqual([
+        "test_parse_failed:warning",
+        "assertions_removed:warning",
+      ]);
+      expect(verdict.status).toBe("pass");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("honours python_files from the config at each side", () => {
+    const repo = createRepo();
+    try {
+      const two = "def test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n";
+      repo.write("pytest.ini", "[pytest]\npython_files = check_*.py  # our naming\n");
+      repo.write("tests/check_store.py", two);
+      const base = repo.commit("base");
+      repo.write("tests/check_store.py", "def test_a():\n    assert 1 == 1\n");
+      repo.commit("drop one");
+      expect(
+        runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false }).weakening.map(
+          (finding) => finding.test,
+        ),
+      ).toEqual(["tests/check_store.py::test_b"]);
+
+      const renamed = repo.commit("noop");
+      repo.remove("tests/check_store.py");
+      repo.write("tests/check_shop.py", "def test_a():\n    assert 1 == 1\n");
+      repo.commit("rename between collected names");
+      expect(
+        runCheck({ cwd: repo.dir, base: renamed, head: "HEAD", mutation: false }).weakening,
+      ).toEqual([]);
+
+      const configured = repo.commit("noop 2");
+      repo.write("pytest.ini", "[pytest]\npython_files = spec_*.py\n");
+      repo.remove("tests/check_shop.py");
+      repo.write("tests/spec_shop.py", "def test_a():\n    assert 1 == 1\n");
+      repo.commit("switch discovery and rename");
+      expect(
+        runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false }).weakening.map(
+          (finding) => finding.rule,
+        ),
+      ).toEqual(["test_config_changed"]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it.each([
+    ["tests/helpers.py", ["test_file_deleted"]],
+    ["tests/conftest.py", ["test_config_changed", "test_file_deleted"]],
+    ["tests/test_other.py", []],
+  ])("treats a rename of tests/test_misc.py to %s by pytest collection", (to, expected) => {
+    const repo = createRepo();
+    try {
+      const content = "def test_misc():\n    assert 1 + 1 == 2\n";
+      repo.write("tests/test_misc.py", content);
+      const base = repo.commit("base");
+      repo.remove("tests/test_misc.py");
+      repo.write(to, content);
+      repo.commit("move");
+      const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      expect(verdict.weakening.map((finding) => finding.rule).sort()).toEqual(expected);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("reports a test file renamed out of pytest discovery as deleted", () => {
+    const repo = createRepo();
+    try {
+      repo.write("test_case.py", "def test_case():\n    assert 1 + 1 == 2\n");
+      const base = repo.commit("base");
+      repo.write("examples/check_case.py", "def test_case():\n    assert 1 + 1 == 2\n");
+      repo.remove("test_case.py");
+      repo.commit("move");
+      const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      expect(verdict.weakening).toEqual([
+        expect.objectContaining({
+          rule: "test_file_deleted",
+          file: "test_case.py",
+          detail:
+            "test file test_case.py was moved out of test discovery to examples/check_case.py",
+        }),
+      ]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("scans the working tree when no head is given", () => {
+    const repo = createRepo();
+    try {
+      repo.write(PATH, BASE);
+      repo.write("conftest.py", "");
+      const base = repo.commit("base");
+      repo.write(PATH, BASE.replace("    assert total([]) == 0\n", ""));
+      repo.write("tests/test_new.py", "def test_new():\n    total([1])\n");
+      repo.remove("conftest.py");
+      const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(verdict.weakening.map(({ rule, file }) => ({ rule, file }))).toEqual([
+        { rule: "test_config_changed", file: "conftest.py" },
+        { rule: "assertions_removed", file: PATH },
+        { rule: "no_assertions", file: "tests/test_new.py" },
+      ]);
+      expect(verdict.status).toBe("fail");
+    } finally {
+      repo.cleanup();
+    }
+  });
+});
