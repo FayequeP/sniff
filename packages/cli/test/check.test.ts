@@ -35,7 +35,7 @@ describe("runCheck", () => {
   });
 
   it("is skipped when only tests and non-code files changed", () => {
-    repo.write("src/a.test.ts", "it('x', () => {});\n");
+    repo.write("src/a.test.ts", "it('x', () => { expect(1).toBe(1); });\n");
     repo.write("README.md", "hi\n");
     expect(runCheck({ cwd: repo.dir, base }).status).toBe("skipped");
   });

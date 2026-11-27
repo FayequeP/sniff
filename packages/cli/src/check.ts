@@ -8,6 +8,7 @@ import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { rememberSourceTitles } from "./source-titles.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
+import { jsWeakening } from "./weakening/js.js";
 import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
 
@@ -76,6 +77,7 @@ export function runCheck(options: CheckOptions): Verdict {
   let stryker: ReturnType<typeof runStryker> | undefined;
   let mutmut: ReturnType<typeof runMutmut> | undefined;
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
+  let jsFindings: ReturnType<typeof jsWeakening> = [];
   let budgetError: Verdict["error"] | undefined;
   try {
     budget?.check();
@@ -119,6 +121,7 @@ export function runCheck(options: CheckOptions): Verdict {
         budget,
       );
     }
+    jsFindings = jsWeakening(diff, classify, options.head === undefined, budget);
     budget?.check();
   } catch (error) {
     if (error instanceof BudgetExceeded)
@@ -155,8 +158,8 @@ export function runCheck(options: CheckOptions): Verdict {
       excluded: total("excluded"),
     },
     mutants: results.flatMap((result) => result.mutants),
+    weakening: [...(weakening?.findings ?? []), ...jsFindings],
     skipped: results.flatMap((result) => result.skipped),
-    weakening: weakening?.findings,
     error: budgetError ?? weakening?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
   };
