@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, join, posix, relative, sep } from "node:path";
 import { type ParserPlugin, parse } from "@babel/parser";
 import type { CallExpression, Node, OptionalCallExpression, TemplateLiteral } from "@babel/types";
 import type { Classification } from "../classify.js";
@@ -10,7 +10,14 @@ export interface TestFileVersions {
   path: string;
   base: string | null;
   head: string | null;
+  basePath?: string;
 }
+
+type ModuleLookup = (
+  from: string,
+  specifier: string,
+  side: "base" | "head",
+) => { path: string; source: string } | null;
 
 interface Block {
   id: string;
@@ -59,6 +66,8 @@ interface Suite {
   blocks: Block[];
   tests: TestCase[];
   wrapperLine: number | null;
+  generatedLine: number | null;
+  unresolvedRunnerLine: number | null;
   unknownRegistrations: boolean;
 }
 
@@ -199,9 +208,59 @@ export function jsWeakening(
         : git(diff.root, ["show", `${diff.head}:${headPath}`]);
     }
     const path = head !== null ? headPath : basePath;
-    if (path !== undefined && (base !== null || head !== null)) files.push({ path, base, head });
+    if (path !== undefined && (base !== null || head !== null)) {
+      files.push({ path, base, head, basePath });
+    }
   }
-  return [...analyzeJsTests(files), ...configFindings(diff.files)].sort(
+  const moduleCache = new Map<string, string | null>();
+  const readModule: ModuleLookup = (from, specifier, side) => {
+    if (!specifier.startsWith(".") || specifier.includes("\0")) return null;
+    const target = posix.normalize(posix.join(posix.dirname(from), specifier));
+    if (target === ".." || target.startsWith("../") || posix.isAbsolute(target)) return null;
+    const extension = posix.extname(target);
+    const candidates = extension
+      ? [
+          target,
+          ...(extension === ".js"
+            ? [target.slice(0, -3) + ".ts", target.slice(0, -3) + ".tsx"]
+            : []),
+        ]
+      : [
+          target,
+          ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}${suffix}`),
+          ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}/index${suffix}`),
+        ];
+    const found: { path: string; source: string }[] = [];
+    for (const candidate of candidates) {
+      const key = `${side}:${candidate}`;
+      if (!moduleCache.has(key)) {
+        let source: string | null = null;
+        try {
+          if (side === "head" && workingTree) {
+            const root = realpathSync(diff.root);
+            const actual = realpathSync(join(root, candidate));
+            const within = relative(root, actual);
+            if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
+              source = readFileSync(actual, "utf8");
+            }
+          } else {
+            source = git(diff.root, [
+              "show",
+              `${side === "base" ? diff.base : diff.head}:${candidate}`,
+            ]);
+          }
+        } catch {
+          source = null;
+        }
+        moduleCache.set(key, source);
+      }
+      const source = moduleCache.get(key);
+      if (source !== null && source !== undefined) found.push({ path: candidate, source });
+      if (candidate === target && found.length) return found[0] ?? null;
+    }
+    return found.length === 1 ? (found[0] ?? null) : null;
+  };
+  return [...analyzeJsTests(files, readModule), ...configFindings(diff.files)].sort(
     (a, b) =>
       (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) ||
       a.line - b.line ||
@@ -209,7 +268,10 @@ export function jsWeakening(
   );
 }
 
-export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFinding[] {
+export function analyzeJsTests(
+  files: readonly TestFileVersions[],
+  readModule?: ModuleLookup,
+): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const report = (
     file: string,
@@ -245,8 +307,23 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
     blocks: Map<Block, Block>;
   }[] = [];
   for (const file of files) {
-    const base = file.base === null ? null : scan(file.base, file.path);
-    const head = file.head === null ? null : scan(file.head, file.path);
+    const basePath = file.basePath ?? file.path;
+    const base =
+      file.base === null
+        ? null
+        : scan(
+            file.base,
+            basePath,
+            (specifier) => readModule?.(basePath, specifier, "base") ?? null,
+          );
+    const head =
+      file.head === null
+        ? null
+        : scan(
+            file.head,
+            file.path,
+            (specifier) => readModule?.(file.path, specifier, "head") ?? null,
+          );
     if (head === null && (base === null || "error" in base || base.suite.tests.length === 0)) {
       const why =
         base !== null && "error" in base ? "could not be parsed" : "has no recognizable tests";
@@ -294,6 +371,14 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
     const wrapperLine = head?.wrapperLine ?? base?.wrapperLine;
     if (wrapperLine !== null && wrapperLine !== undefined) {
       warn(path, wrapperLine, null, "test registration wrapper");
+    }
+    const generatedLine = head?.generatedLine ?? base?.generatedLine;
+    if (generatedLine !== null && generatedLine !== undefined) {
+      warn(path, generatedLine, null, "generated test registrations");
+    }
+    const unresolvedRunnerLine = head?.unresolvedRunnerLine ?? base?.unresolvedRunnerLine;
+    if (unresolvedRunnerLine !== null && unresolvedRunnerLine !== undefined) {
+      warn(path, unresolvedRunnerLine, null, "local test runner binding");
     }
     const baseTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
     const headByBase = new Map([...blocks].map(([next, old]) => [old, next]));
@@ -349,7 +434,11 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
     const gone = lost.get(path) ?? [];
     for (const test of gone) {
       if (test.counts === null) warn(path, test.line, test.id, "test callback");
-      for (const part of test.counts?.unverified ?? []) warn(path, test.line, test.id, part);
+      for (const part of test.counts?.unverified ?? []) {
+        if (part !== "imported assertion helper" && part !== "imported value helper") {
+          warn(path, test.line, test.id, part);
+        }
+      }
       if (
         test.chain.some(
           (block) => block.each && (block.each.rows === null || block.each.signature === null),
@@ -477,6 +566,25 @@ export function analyzeJsTests(files: readonly TestFileVersions[]): WeakeningFin
         ...(test.counts?.unverified ?? []),
         ...(previous?.counts?.unverified ?? []),
       ]) {
+        if (
+          (part === "imported assertion helper" || part === "imported value helper") &&
+          test.body !== null &&
+          test.body === previous?.body
+        )
+          continue;
+        if (part === "imported value helper") {
+          const now = test.counts;
+          const before = previous?.counts;
+          const removed = before?.unverified.has(part) && !now?.unverified.has(part);
+          if (
+            !removed &&
+            now &&
+            now.assertions > 0 &&
+            (!before || now.assertions >= before.assertions)
+          ) {
+            continue;
+          }
+        }
         warn(path, test.line, test.id, part);
       }
       if (test.counts === null || previous?.counts === null) continue;
@@ -645,7 +753,178 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function scan(source: string, path: string): Scan {
+function localModuleInfo(module: { path: string; source: string }): {
+  runners: Map<string, string>;
+  nonAsserting: Set<string>;
+} {
+  const runners = new Map<string, string>();
+  const nonAsserting = new Set<string>();
+  const aliases = new Map<string, string>();
+  const mutable = new Set<string>();
+  let program: ReturnType<typeof parse>["program"];
+  try {
+    const plugins: ParserPlugin[] = /\.[cm]?tsx?$/.test(module.path) ? ["typescript"] : [];
+    if (/\.(?:[cm]?jsx?|tsx)$/.test(module.path)) plugins.push("jsx");
+    plugins.push("decorators");
+    const parsed = parse(module.source, {
+      sourceType: "unambiguous",
+      errorRecovery: true,
+      plugins,
+    });
+    if (parsed.errors?.length) return { runners, nonAsserting };
+    program = parsed.program;
+  } catch {
+    return { runners, nonAsserting };
+  }
+  const collectWrites = (node: Node) => {
+    if (node.type === "AssignmentExpression") {
+      for (const name of parameterNames(node.left)) mutable.add(name);
+    } else if (node.type === "UpdateExpression") {
+      for (const name of parameterNames(node.argument)) mutable.add(name);
+    } else if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+      for (const name of parameterNames(node.left)) mutable.add(name);
+    }
+    for (const child of children(node)) collectWrites(child);
+  };
+  collectWrites(program);
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || !RUNNERS.has(statement.source.value)) continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportSpecifier") {
+        const name =
+          specifier.imported.type === "Identifier"
+            ? specifier.imported.name
+            : specifier.imported.value;
+        if (isApiName(name)) aliases.set(specifier.local.name, name);
+      } else if (
+        specifier.type === "ImportDefaultSpecifier" &&
+        statement.source.value === "node:test"
+      ) {
+        aliases.set(specifier.local.name, "test");
+      }
+    }
+  }
+  const runnerValue = (node: Node): string | undefined => {
+    if (node.type === "Identifier") return aliases.get(node.name);
+    if (
+      node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "ParenthesizedExpression"
+    ) {
+      return runnerValue(node.expression);
+    }
+    if (
+      node.type === "CallExpression" &&
+      node.callee.type === "MemberExpression" &&
+      !node.callee.computed &&
+      node.callee.property.type === "Identifier" &&
+      node.callee.property.name === "extend"
+    ) {
+      return runnerValue(node.callee.object);
+    }
+    return undefined;
+  };
+  const pureFunctions = new Set<string>();
+  const noAssertions = (node: Node, parameters: ReadonlySet<string>): boolean => {
+    if (node.type === "Identifier") return parameters.has(node.name);
+    if (
+      node.type !== "BlockStatement" &&
+      node.type !== "ReturnStatement" &&
+      node.type !== "IfStatement" &&
+      node.type !== "ExpressionStatement" &&
+      node.type !== "EmptyStatement" &&
+      node.type !== "BinaryExpression" &&
+      node.type !== "LogicalExpression" &&
+      node.type !== "ConditionalExpression" &&
+      node.type !== "UnaryExpression" &&
+      node.type !== "ParenthesizedExpression" &&
+      node.type !== "NumericLiteral" &&
+      node.type !== "StringLiteral" &&
+      node.type !== "BooleanLiteral" &&
+      node.type !== "BigIntLiteral" &&
+      node.type !== "NullLiteral"
+    )
+      return false;
+    if (node.type === "UnaryExpression" && node.operator === "delete") return false;
+    return [...children(node)].every((child) => noAssertions(child, parameters));
+  };
+  const pureFunction = (fn: Fn) =>
+    fn.params.every((param) => param.type === "Identifier") &&
+    noAssertions(fn.body, new Set(fn.params.flatMap(parameterNames)));
+  for (const statement of program.body) {
+    const declaration =
+      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (
+      declaration?.type === "FunctionDeclaration" &&
+      declaration.id &&
+      !mutable.has(declaration.id.name) &&
+      pureFunction(declaration)
+    ) {
+      pureFunctions.add(declaration.id.name);
+    }
+    if (declaration?.type !== "VariableDeclaration" || declaration.kind === "var") continue;
+    for (const binding of declaration.declarations) {
+      if (binding.id.type !== "Identifier" || !binding.init || mutable.has(binding.id.name))
+        continue;
+      if (
+        (binding.init.type === "ArrowFunctionExpression" ||
+          binding.init.type === "FunctionExpression") &&
+        pureFunction(binding.init)
+      ) {
+        pureFunctions.add(binding.id.name);
+      }
+      const name = runnerValue(binding.init);
+      if (name) aliases.set(binding.id.name, name);
+    }
+  }
+  for (const statement of program.body) {
+    if (statement.type === "ExportAllDeclaration" && RUNNERS.has(statement.source.value)) {
+      for (const name of [...TEST_FUNCTIONS, ...SUITE_FUNCTIONS]) runners.set(name, name);
+    } else if (statement.type === "ExportDefaultDeclaration") {
+      const name = runnerValue(statement.declaration);
+      if (name) runners.set("default", name);
+    } else if (statement.type === "ExportNamedDeclaration") {
+      if (
+        statement.declaration?.type === "FunctionDeclaration" &&
+        statement.declaration.id &&
+        pureFunctions.has(statement.declaration.id.name)
+      ) {
+        nonAsserting.add(statement.declaration.id.name);
+      }
+      if (statement.declaration?.type === "VariableDeclaration") {
+        for (const binding of statement.declaration.declarations) {
+          if (binding.id.type !== "Identifier") continue;
+          const name = aliases.get(binding.id.name);
+          if (name) runners.set(binding.id.name, name);
+          if (pureFunctions.has(binding.id.name)) nonAsserting.add(binding.id.name);
+        }
+      }
+      for (const specifier of statement.specifiers) {
+        if (specifier.type !== "ExportSpecifier") continue;
+        const local =
+          specifier.local.type === "Identifier" ? specifier.local.name : specifier.local.value;
+        const exported =
+          specifier.exported.type === "Identifier"
+            ? specifier.exported.name
+            : specifier.exported.value;
+        const name = statement.source
+          ? RUNNERS.has(statement.source.value) && isApiName(local)
+            ? local
+            : undefined
+          : aliases.get(local);
+        if (name) runners.set(exported, name);
+        if (!statement.source && pureFunctions.has(local)) nonAsserting.add(exported);
+      }
+    }
+  }
+  return { runners, nonAsserting };
+}
+
+function scan(
+  source: string,
+  path: string,
+  readModule: (specifier: string) => { path: string; source: string } | null,
+): Scan {
   const plugins: ParserPlugin[] = /\.[cm]?tsx?$/.test(path) ? ["typescript"] : [];
   if (/\.(?:[cm]?jsx?|tsx)$/.test(path)) plugins.push("jsx");
   plugins.push("decorators");
@@ -681,10 +960,67 @@ function scan(source: string, path: string): Scan {
       : [],
   );
   const moduleBindings = new Map<string, { scope: Node; runner: boolean }[]>();
+  const importedHelpers = new Set<string>();
+  const pureHelpers = new Set<string>();
+  const localModuleCache = new Map<string, ReturnType<typeof localModuleInfo>>();
+  const inspectLocal = (module: { path: string; source: string }) => {
+    if (!localModuleCache.has(module.path))
+      localModuleCache.set(module.path, localModuleInfo(module));
+    return localModuleCache.get(module.path);
+  };
+  const localNamespaces = new Map<string, Map<string, string>>();
+  const registrationNames = new Set<string>();
+  const runnerUses = new Set<string>();
+  const collectRegistrationNames = (node: Node) => {
+    if (
+      node.type === "CallExpression" ||
+      node.type === "OptionalCallExpression" ||
+      node.type === "NewExpression"
+    ) {
+      const root = memberPath(node.callee)?.[0];
+      if (root) runnerUses.add(root);
+      for (const argument of node.arguments) {
+        const name = memberPath(argument)?.[0];
+        if (name) runnerUses.add(name);
+        if (argument.type === "SpreadElement" && argument.argument.type === "ArrayExpression") {
+          for (const element of argument.argument.elements) {
+            const spread = element && memberPath(element)?.[0];
+            if (spread) runnerUses.add(spread);
+          }
+        }
+      }
+    }
+    if (
+      node.type === "CallExpression" &&
+      (node.arguments[0]?.type === "StringLiteral" ||
+        node.arguments[0]?.type === "TemplateLiteral") &&
+      node.arguments
+        .slice(1)
+        .some(
+          (argument) =>
+            argument.type === "ArrowFunctionExpression" ||
+            argument.type === "FunctionExpression" ||
+            argument.type === "Identifier",
+        )
+    ) {
+      let callee: Node = node.callee;
+      while (callee.type === "CallExpression") callee = callee.callee;
+      const root = memberPath(callee)?.[0];
+      if (root) registrationNames.add(root);
+    }
+    for (const child of children(node)) collectRegistrationNames(child);
+  };
+  collectRegistrationNames(program);
+  let unresolvedRunnerLine: number | null = null;
+  const unresolvedRunnerBindings: { name: string; owner: Fn | null }[] = [];
+  const markUnresolvedRunner = (node: Node, name: string, owner: Fn | null) => {
+    unresolvedRunnerLine ??= node.loc?.start.line ?? 1;
+    unresolvedRunnerBindings.push({ name, owner });
+  };
   const addModuleBinding = (name: string, scope: Node, runner: boolean) => {
     moduleBindings.set(name, [...(moduleBindings.get(name) ?? []), { scope, runner }]);
   };
-  const collectModuleBindings = (node: Node, scope: Node = program) => {
+  const collectModuleBindings = (node: Node, scope: Node = program, owner: Fn | null = null) => {
     const lexicalScope =
       node.type === "Program" ||
       node.type === "BlockStatement" ||
@@ -695,16 +1031,70 @@ function scan(source: string, path: string): Scan {
       node.type === "SwitchStatement"
         ? node
         : scope;
+    const enclosing =
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression"
+        ? node
+        : owner;
     if (node.type === "ImportDeclaration") {
+      const runnerLike = node.specifiers.some((specifier) => {
+        if (specifier.type === "ImportNamespaceSpecifier") return true;
+        if (isApiName(specifier.local.name) || registrationNames.has(specifier.local.name))
+          return true;
+        if (specifier.type !== "ImportSpecifier") return false;
+        const name =
+          specifier.imported.type === "Identifier"
+            ? specifier.imported.name
+            : specifier.imported.value;
+        return isApiName(name);
+      });
+      const helperLike = node.specifiers.some((specifier) => runnerUses.has(specifier.local.name));
+      const local =
+        node.source.value.startsWith(".") && (runnerLike || helperLike)
+          ? readModule(node.source.value)
+          : null;
+      const info = local ? inspectLocal(local) : undefined;
+      const localExports = info?.runners ?? new Map<string, string>();
       for (const specifier of node.specifiers) {
+        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT.has(node.source.value)) {
+          importedHelpers.add(specifier.local.name);
+        }
         const imported = specifier.type === "ImportSpecifier" ? specifier.imported : null;
         const name = imported?.type === "Identifier" ? imported.name : imported?.value;
+        const exported = specifier.type === "ImportDefaultSpecifier" ? "default" : name;
+        if (exported && info?.nonAsserting.has(exported)) pureHelpers.add(specifier.local.name);
+        const localRunner = exported ? localExports.get(exported) : undefined;
+        const localNamespace =
+          node.source.value.startsWith(".") && specifier.type === "ImportNamespaceSpecifier";
+        if (localNamespace) {
+          localNamespaces.set(specifier.local.name, localExports);
+          if (localExports.size > 0) {
+            namespaces.add(specifier.local.name);
+            aliases.set(`${specifier.local.name}.*`, "local namespace");
+            for (const [name, runner] of localExports) {
+              aliases.set(`${specifier.local.name}.${name}`, runner);
+            }
+          }
+        }
         const runner =
-          RUNNERS.has(node.source.value) &&
-          (specifier.type === "ImportNamespaceSpecifier" ||
-            (specifier.type === "ImportDefaultSpecifier" && node.source.value === "node:test") ||
-            (name !== undefined && isApiName(name)));
+          Boolean(localRunner) ||
+          (localNamespace && localExports.size > 0) ||
+          (RUNNERS.has(node.source.value) &&
+            (specifier.type === "ImportNamespaceSpecifier" ||
+              (specifier.type === "ImportDefaultSpecifier" && node.source.value === "node:test") ||
+              (name !== undefined && isApiName(name))));
         addModuleBinding(specifier.local.name, program, runner);
+        if (localRunner) aliases.set(specifier.local.name, localRunner);
+        if (
+          !runner &&
+          node.source.value.startsWith(".") &&
+          ((name !== undefined && isApiName(name)) ||
+            isApiName(specifier.local.name) ||
+            registrationNames.has(specifier.local.name))
+        ) {
+          markUnresolvedRunner(node, specifier.local.name, enclosing);
+        }
         if (runner && specifier.type === "ImportDefaultSpecifier") {
           aliases.set(specifier.local.name, "test");
         }
@@ -732,27 +1122,57 @@ function scan(source: string, path: string): Scan {
                   : property.key.type === "StringLiteral"
                     ? property.key.value
                     : undefined;
-            const runner =
-              source !== null && RUNNERS.has(source) && name !== undefined && isApiName(name);
             const target = property.type === "RestElement" ? property.argument : property.value;
             for (const local of parameterNames(target)) {
+              const localModule =
+                source?.startsWith(".") && ((name && isApiName(name)) || isApiName(local))
+                  ? readModule(source)
+                  : null;
+              const localRunner =
+                localModule && name ? inspectLocal(localModule)?.runners.get(name) : undefined;
+              const runner =
+                Boolean(localRunner) ||
+                (source !== null && RUNNERS.has(source) && name !== undefined && isApiName(name));
               addModuleBinding(local, lexicalScope, runner);
-              if (runner && name) aliases.set(local, name);
+              if (runner && (localRunner || name))
+                aliases.set(local, localRunner ?? name ?? "test");
+              if (
+                !runner &&
+                source?.startsWith(".") &&
+                ((name && isApiName(name)) || isApiName(local))
+              ) {
+                markUnresolvedRunner(node, local, enclosing);
+              }
             }
           }
         } else {
-          const runner =
-            source !== null &&
-            RUNNERS.has(source) &&
-            (member !== undefined ? isApiName(member) : source === "node:test");
           for (const local of parameterNames(node.id)) {
+            const localModule =
+              source?.startsWith(".") && ((member && isApiName(member)) || isApiName(local))
+                ? readModule(source)
+                : null;
+            const localRunner = localModule
+              ? inspectLocal(localModule)?.runners.get(member ?? "default")
+              : undefined;
+            const runner =
+              Boolean(localRunner) ||
+              (source !== null &&
+                RUNNERS.has(source) &&
+                (member !== undefined ? isApiName(member) : source === "node:test"));
             addModuleBinding(local, lexicalScope, runner);
-            if (runner) aliases.set(local, member ?? "test");
+            if (runner) aliases.set(local, localRunner ?? member ?? "test");
+            if (
+              !runner &&
+              source?.startsWith(".") &&
+              ((member && isApiName(member)) || isApiName(local))
+            ) {
+              markUnresolvedRunner(node, local, enclosing);
+            }
           }
         }
       }
     }
-    for (const child of children(node)) collectModuleBindings(child, lexicalScope);
+    for (const child of children(node)) collectModuleBindings(child, lexicalScope, enclosing);
   };
   collectModuleBindings(program);
   const recordMutation = (
@@ -1054,6 +1474,14 @@ function scan(source: string, path: string): Scan {
     if (node.type === "Identifier") {
       references.set(node.name, (references.get(node.name) ?? 0) + 1);
     }
+    if (node.type === "MemberExpression") {
+      const path = memberPath(node);
+      const root = path?.[0];
+      const local = root && localNamespaces.get(root);
+      if (root && local && path?.[1] && isApiName(path[1]) && !local.has(path[1])) {
+        markUnresolvedRunner(node, root, null);
+      }
+    }
     if (
       (node.type === "CallExpression" ||
         node.type === "OptionalCallExpression" ||
@@ -1197,11 +1625,34 @@ function scan(source: string, path: string): Scan {
     blocks: [],
     tests: [],
     wrapperLine: wrappers[0]?.call.loc?.start.line ?? (wrappers.length ? 1 : null),
-    unknownRegistrations,
+    generatedLine: null,
+    unresolvedRunnerLine,
+    unknownRegistrations:
+      unknownRegistrations ||
+      unresolvedRunnerBindings.some(
+        ({ name, owner }) =>
+          runnerUses.has(name) &&
+          (!owner ||
+            owner.type !== "FunctionDeclaration" ||
+            !owner.id ||
+            program.type !== "Program" ||
+            !program.body.includes(owner) ||
+            (references.get(owner.id.name) ?? 0) > 1),
+      ),
   };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
 
-  const visit = (node: Node, chain: Block[]) => {
+  const visit = (node: Node, chain: Block[], generated = false) => {
+    if (
+      node.type === "ForStatement" ||
+      node.type === "ForOfStatement" ||
+      node.type === "ForInStatement" ||
+      node.type === "WhileStatement" ||
+      node.type === "DoWhileStatement"
+    ) {
+      for (const child of children(node)) if (!registered.has(child)) visit(child, chain, true);
+      return;
+    }
     const api =
       node.type === "CallExpression"
         ? resolveApi(
@@ -1218,7 +1669,20 @@ function scan(source: string, path: string): Scan {
         : undefined;
     const title = node.type === "CallExpression" ? node.arguments[0] : undefined;
     if (node.type !== "CallExpression" || !api || !title) {
-      for (const child of children(node)) if (!registered.has(child)) visit(child, chain);
+      const iteration =
+        node.type === "CallExpression" &&
+        node.callee.type === "MemberExpression" &&
+        !node.callee.computed &&
+        node.callee.property.type === "Identifier" &&
+        CALLBACK_METHODS.has(node.callee.property.name);
+      for (const child of children(node)) {
+        if (!registered.has(child)) visit(child, chain, generated || iteration);
+      }
+      return;
+    }
+    if (generated) {
+      suite.generatedLine ??= node.loc?.start.line ?? 1;
+      suite.unknownRegistrations = true;
       return;
     }
     const name = titleText(title, text);
@@ -1266,6 +1730,9 @@ function scan(source: string, path: string): Scan {
       block.unverified = ["test options"];
     }
     if (options) {
+      let skipOption: boolean | undefined;
+      let todoOption: boolean | undefined;
+      let onlyOption: boolean | undefined;
       if (
         options.properties.some(
           (property) => property.type === "SpreadElement" || property.computed,
@@ -1277,31 +1744,49 @@ function scan(source: string, path: string): Scan {
         if (
           property.type === "ObjectProperty" &&
           !property.computed &&
-          ((property.key.type === "Identifier" && property.key.name === "skip") ||
-            (property.key.type === "StringLiteral" && property.key.value === "skip"))
+          (property.key.type === "Identifier" || property.key.type === "StringLiteral")
         ) {
-          if (property.value.type === "BooleanLiteral" && !property.value.value) {
-            if (!api.suite) {
-              block.skip = null;
-              block.skipMayRun = false;
+          const key = property.key.type === "Identifier" ? property.key.name : property.key.value;
+          if (key !== "skip" && key !== "todo" && key !== "only") continue;
+          if (property.value.type !== "BooleanLiteral") {
+            block.unverified = ["test options"];
+            if (key !== "only") {
+              block.skip ??= `${key} option`;
+              block.skipMayRun = true;
             }
-          } else {
-            block.skip ??= "skip option";
-            block.skipMayRun = property.value.type !== "BooleanLiteral";
-          }
+          } else if (key === "skip") skipOption = property.value.value;
+          else if (key === "todo") todoOption = property.value.value;
+          else onlyOption = property.value.value;
         }
       }
+      if (!api.suite && skipOption === false && !block.skip?.endsWith(".todo")) {
+        block.skip = null;
+        block.skipMayRun = false;
+      }
+      if (!api.suite && todoOption === false && block.skip?.endsWith(".todo")) {
+        block.skip = null;
+        block.skipMayRun = false;
+      }
+      if (skipOption || todoOption) {
+        block.skip = todoOption ? "todo option" : "skip option";
+        block.skipMayRun = false;
+      }
+      if (onlyOption) block.only ??= "only option";
+      else if (onlyOption === false && !api.suite) block.only = null;
     }
     if (!api.suite && block.skip && block.unverified) block.skipMayRun = true;
+    if (block.only && block.unverified) block.only = null;
     if (api.suite) {
       if (callback === null) block.callbackUnknown = true;
-      if (callback) visit(callback.body, [...chain, block]);
+      if (callback) visit(callback.body, [...chain, block], generated);
       return;
     }
     if (callback === undefined) block.skip ??= "test without callback";
-    const context = callback?.params[0]?.type === "Identifier" ? callback.params[0].name : null;
+    const contextIndex = api.each?.label.endsWith(".for") ? 1 : 0;
+    const contextParam = callback?.params[contextIndex];
+    const context = contextParam?.type === "Identifier" ? contextParam.name : null;
     if (callback && !block.skip) {
-      const skip = runtimeSkip(callback, context);
+      const skip = runtimeSkip(callback, context, contextIndex);
       if (skip) {
         block.skip = skip.label;
         block.skipMayRun = skip.mayRun;
@@ -1320,7 +1805,10 @@ function scan(source: string, path: string): Scan {
                 callback.body,
                 context,
                 callback.params,
+                contextIndex,
                 bindings,
+                importedHelpers,
+                pureHelpers,
                 functions,
                 constants,
                 mutations,
@@ -1458,8 +1946,12 @@ function resolveValue(
   return { kind: "unknown" };
 }
 
-function runtimeSkip(fn: Fn, context: string | null): { label: string; mayRun: boolean } | null {
-  const param = fn.params[0];
+function runtimeSkip(
+  fn: Fn,
+  context: string | null,
+  contextIndex: number,
+): { label: string; mayRun: boolean } | null {
+  const param = fn.params[contextIndex];
   let skipName: string | undefined;
   if (param?.type === "ObjectPattern") {
     for (const property of param.properties) {
@@ -1558,11 +2050,14 @@ function resolveApi(
   if (node.type !== "Identifier") return undefined;
   if (shadowed.has(node.name) && !wrapperApi) return undefined;
   const namespaceName = namespaces.has(node.name) ? modifiers.shift()?.name : undefined;
+  const localNamespace = aliases.has(`${node.name}.*`);
   const name =
     wrapperApi ??
-    (namespaceName && isApiName(namespaceName)
-      ? namespaceName
-      : (aliases.get(node.name) ?? (isApiName(node.name) ? node.name : undefined)));
+    (namespaceName && localNamespace
+      ? aliases.get(`${node.name}.${namespaceName}`)
+      : namespaceName && isApiName(namespaceName)
+        ? namespaceName
+        : (aliases.get(node.name) ?? (isApiName(node.name) ? node.name : undefined)));
   if (name === undefined) return undefined;
   if (!modifiers.every((modifier) => MODIFIERS.has(modifier.name))) return undefined;
 
@@ -1772,7 +2267,10 @@ function measure(
   body: Node,
   context: string | null,
   parameters: readonly Node[],
+  contextIndex: number,
   fileBindings: AssertionBindings,
+  importedHelpers: ReadonlySet<string>,
+  pureHelpers: ReadonlySet<string>,
   functions: Map<string, Fn | null>,
   constants: Map<string, Node | null>,
   mutations: Map<string, TableMutation[]>,
@@ -1784,7 +2282,7 @@ function measure(
     assert: fileBindings.assert,
     assertFunctions: fileBindings.assertFunctions,
   };
-  const parameter = parameters[0];
+  const parameter = parameters[contextIndex];
   if (context) bindings.expect.add(`${context}.expect`);
   if (parameter?.type === "ObjectPattern") {
     for (const property of parameter.properties) {
@@ -1800,6 +2298,15 @@ function measure(
   }
   const active = new Set<Fn>();
   const shadowed = new Set(parameters.flatMap(parameterNames));
+  const primitive = (argument: Node): boolean =>
+    argument.type === "StringLiteral" ||
+    argument.type === "NumericLiteral" ||
+    argument.type === "BooleanLiteral" ||
+    argument.type === "BigIntLiteral" ||
+    argument.type === "NullLiteral" ||
+    (argument.type === "UnaryExpression" &&
+      (argument.operator === "+" || argument.operator === "-") &&
+      (argument.argument.type === "NumericLiteral" || argument.argument.type === "BigIntLiteral"));
   const visitFunction = (fn: Fn) => {
     if (active.has(fn)) {
       counts.unverified.add("recursive callback");
@@ -1808,13 +2315,32 @@ function measure(
     active.add(fn);
     const added = fn.params.flatMap(parameterNames).filter((name) => !shadowed.has(name));
     for (const name of added) shadowed.add(name);
-    visit(fn.body);
+    visit(fn.body, fn);
     for (const name of added) shadowed.delete(name);
     active.delete(fn);
   };
-  const visit = (node: Node) => {
+  const visit = (node: Node, parent?: Node) => {
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, bindings, counts);
+      const root = memberPath(node.callee)?.[0];
+      if (
+        root &&
+        importedHelpers.has(root) &&
+        !(
+          node.callee.type === "Identifier" &&
+          pureHelpers.has(root) &&
+          !shadowed.has(root) &&
+          node.arguments.every(primitive)
+        )
+      ) {
+        counts.unverified.add(
+          node === body ||
+            parent?.type === "ExpressionStatement" ||
+            parent?.type === "AwaitExpression"
+            ? "imported assertion helper"
+            : "imported value helper",
+        );
+      }
       if (node.callee.type === "Identifier") {
         const name = node.callee.name;
         if (functions.has(name) || constants.has(name)) {
@@ -1883,7 +2409,7 @@ function measure(
         node.type === "ArrowFunctionExpression")
     )
       return;
-    for (const child of children(node)) visit(child);
+    for (const child of children(node)) visit(child, node);
   };
   visit(body);
   return counts;
