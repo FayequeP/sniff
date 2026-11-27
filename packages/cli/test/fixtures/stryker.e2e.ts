@@ -46,7 +46,7 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
 
   it("matches the pinned survivors, status and score", { timeout: 300_000 }, () => {
     const { repo, base, expected } = fixture;
-    installFixtureDependencies(repo.dir);
+    installFixtureDependencies(repo.dir, join(FIXTURES_DIR, name, "base", "package-lock.json"));
     const started = performance.now();
     const run = runSniff(repo.dir, ["--base", base, "--head", "HEAD"]);
     const wallMs = Math.round(performance.now() - started);

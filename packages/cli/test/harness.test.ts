@@ -41,35 +41,48 @@ describe("buildFixtureRepo deletions", () => {
   });
 });
 
-it.skipIf(process.platform === "win32")("reports safe npm stderr diagnostics", () => {
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  const npm = join(bin, "npm");
-  writeFileSync(
-    npm,
-    `#!${process.execPath}
-process.stderr.write('npm error code ETARGET\\nnpm error notarget No matching version found for @babel/helper-module-transforms@^8.1.4.\\nnpm error fetch https://user:private-test-password@registry.example/\\n');
+it.skipIf(process.platform === "win32")(
+  "reports only pre-read lockfile pins on npm failure",
+  () => {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const lockfile = join(root, "package-lock.json");
+    writeFileSync(
+      lockfile,
+      JSON.stringify({
+        packages: {
+          "": { devDependencies: { "@stryker-mutator/core": "10.1.1", vitest: "5.1.2" } },
+        },
+      }),
+    );
+    const npm = join(bin, "npm");
+    writeFileSync(
+      npm,
+      `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(lockfile)}, JSON.stringify({ packages: { '': { devDependencies: { STOLEN_SECRET: '1.2.3' } } } }));
+process.stderr.write('npm error code PRIVATE_TEST_SECRET\\nnpm error notarget No matching version found for @private-test-secret/token@1.2.3.\\nnpm error fetch https://user:private-test-password@registry.example/\\n');
 process.exitCode = 1;
 `,
-  );
-  chmodSync(npm, 0o755);
-  const path = process.env.PATH;
-  process.env.PATH = `${bin}:${path ?? ""}`;
-  try {
-    let message = "";
-    try {
-      installFixtureDependencies(root);
-    } catch (error) {
-      message = (error as Error).message;
-    }
-    expect(message).toContain("npm error code ETARGET");
-    expect(message).toContain(
-      "No matching version found for @babel/helper-module-transforms@^8.1.4",
     );
-    expect(message).not.toContain("private-test-password");
-    expect(message).not.toContain("registry.example");
-  } finally {
-    if (path === undefined) delete process.env.PATH;
-    else process.env.PATH = path;
-  }
-});
+    chmodSync(npm, 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path ?? ""}`;
+    try {
+      let message = "";
+      try {
+        installFixtureDependencies(root, lockfile);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(
+        "npm ci failed with exit status 1; pinned fixture dependencies: @stryker-mutator/core@10.1.1, vitest@5.1.2",
+      );
+      expect(() => installFixtureDependencies(root, join(root, "missing-lock.json"))).toThrow(
+        "npm ci failed with exit status 1",
+      );
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+    }
+  },
+);
