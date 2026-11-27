@@ -37,6 +37,31 @@ export function listFixtures(): string[] {
     .sort();
 }
 
+export function installFixtureDependencies(cwd: string, lockfile: string): void {
+  let pins: string[] = [];
+  try {
+    const data = JSON.parse(readFileSync(lockfile, "utf8")) as {
+      packages?: Record<
+        string,
+        { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+      >;
+    };
+    const root = data.packages?.[""];
+    pins = Object.entries({ ...root?.dependencies, ...root?.devDependencies })
+      .filter(([, version]) => typeof version === "string")
+      .map(([name, version]) => `${name}@${version}`);
+  } catch {}
+  const result = spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
+    cwd,
+    encoding: "utf8",
+    stdio: "ignore",
+  });
+  if (result.status === 0) return;
+  throw new Error(
+    `npm ci failed with exit status ${result.status ?? "unknown"}${pins.length ? `; pinned fixture dependencies: ${pins.join(", ")}` : ""}`,
+  );
+}
+
 export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): FixtureRepo {
   const dir = join(fixturesDir, name);
   const repo = createRepo();
