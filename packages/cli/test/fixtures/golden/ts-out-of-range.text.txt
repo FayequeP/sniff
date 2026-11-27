@@ -1,4 +1,4 @@
-Sniff: skipped
+Sniff: pass
 Kill rate: n/a (threshold 80.0%)
 Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
 
@@ -9,4 +9,5 @@ Weakening errors
 - None reported.
 
 Verify
-- None reported.
+- src/classify.test.ts:15 — weakening_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
+  Test: src/classify.test.ts (dynamic test name)
