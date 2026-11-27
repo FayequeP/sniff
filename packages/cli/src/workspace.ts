@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -14,6 +18,77 @@ import { GitError, git } from "./diff.js";
 export interface Workspace {
   root: string;
   cwd: string;
+}
+
+export function withCensusWorkspace<T>(
+  root: string,
+  cwd: string,
+  head: string,
+  workingTree: boolean,
+  run: (workspace: Workspace) => T,
+): T {
+  return withWorkspace(root, cwd, head, (workspace) => {
+    if (workingTree) overlayWorkingTree(root, workspace.root, head);
+    return run(workspace);
+  });
+}
+
+function overlayWorkingTree(root: string, tree: string, head: string): void {
+  const patch = spawnSync(
+    "git",
+    ["-C", root, "diff", "--binary", "--no-ext-diff", "--no-textconv", head, "--"],
+    {
+      maxBuffer: 1 << 28,
+    },
+  );
+  if (patch.status !== 0) {
+    throw new GitError(
+      `Cannot snapshot working-tree changes: ${String(patch.stderr || patch.error)}`,
+    );
+  }
+  if (patch.stdout.length > 0) {
+    const applied = spawnSync(
+      "git",
+      ["-C", tree, "apply", "--binary", "--whitespace=nowarn", "-"],
+      {
+        input: patch.stdout,
+        maxBuffer: 1 << 28,
+      },
+    );
+    if (applied.status !== 0) {
+      throw new GitError(
+        `Cannot snapshot working-tree changes: ${String(applied.stderr || applied.error)}`,
+      );
+    }
+  }
+  try {
+    const paths = git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+      .split("\0")
+      .filter((path) => path && !path.split("/").includes("node_modules"));
+    for (const path of paths) {
+      const parts = path.split("/");
+      let parent = tree;
+      for (const part of parts.slice(0, -1)) {
+        if (!part || part === "." || part === "..") throw new Error(`Unsafe path: ${path}`);
+        parent = join(parent, part);
+        const stat = lstatSync(parent, { throwIfNoEntry: false });
+        if (!stat) mkdirSync(parent);
+        else if (!stat.isDirectory()) throw new Error(`Unsafe parent in path: ${path}`);
+      }
+      const source = join(root, path);
+      const target = join(tree, path);
+      if (lstatSync(target, { throwIfNoEntry: false }))
+        throw new Error(`Path already exists: ${path}`);
+      const stat = lstatSync(source);
+      if (stat.isSymbolicLink()) symlinkSync(readlinkSync(source), target);
+      else if (stat.isFile()) {
+        copyFileSync(source, target);
+        chmodSync(target, stat.mode);
+      } else throw new Error(`Unsupported working-tree entry: ${path}`);
+    }
+  } catch (error) {
+    throw new GitError(`Cannot snapshot working-tree changes: ${(error as Error).message}`);
+  }
 }
 
 export function withWorkspace<T>(

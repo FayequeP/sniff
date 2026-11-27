@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { runCensus } from "./census/index.js";
 import { createClassifier } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
-import { buildVerdict, type Verdict } from "./verdict.js";
+import { ASSERTION_CONTRACT, buildVerdict, type Verdict } from "./verdict.js";
 import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
@@ -52,6 +53,46 @@ export function runCheck(options: CheckOptions): Verdict {
   const classify = createClassifier(
     options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined),
   );
+  const classifyBase = createClassifier(options.testGlobs ?? readTestGlobs(diff.root, diff.base));
+  let census: ReturnType<typeof runCensus>;
+  try {
+    census = runCensus({
+      root: diff.root,
+      cwd: options.cwd,
+      base: diff.base,
+      head: diff.head,
+      workingTree: !options.head,
+      files: diff.files,
+      classifyBase,
+      classifyHead: classify,
+    });
+  } catch (error) {
+    const message = `Test census could not be verified: ${(error as Error).message}`;
+    const missing = { tests: [], focused: [], state: "unverified" as const, reason: message };
+    const file = diff.files.find(
+      (entry) =>
+        classify(entry.path)?.role === "test" ||
+        classifyBase(entry.oldPath ?? entry.path)?.role === "test",
+    );
+    return buildVerdict({
+      ...common,
+      base: diff.base,
+      head: diff.head,
+      weakening: [
+        {
+          rule: "census_unverified",
+          severity: "warning",
+          file: file?.path ?? ".",
+          line: 1,
+          test: null,
+          detail: message,
+        },
+      ],
+      census: { assertionContract: ASSERTION_CONTRACT, base: missing, head: missing },
+      error: { code: error instanceof GitError ? "git" : "census_unverified", message },
+      durationMs: elapsed(),
+    });
+  }
   const sources = diff.files.filter(
     (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
   );
@@ -102,7 +143,9 @@ export function runCheck(options: CheckOptions): Verdict {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
-    error: results.find((result) => result.error)?.error ?? null,
+    weakening: census?.findings,
+    census: census?.census,
+    error: census?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
   });
 }

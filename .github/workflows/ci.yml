@@ -29,13 +29,31 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r fixtures/census-pytest/base/requirements-dev.txt
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Check dist/ and schema/ are up to date
         run: node scripts/check-generated.mjs dist schema
       - run: pnpm lint
+      - name: Install Jest fixture dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/sniff-census-runners"
+          cp fixtures/census-jest/base/package.json "$RUNNER_TEMP/sniff-census-runners/package.json"
+          npm install --prefix "$RUNNER_TEMP/sniff-census-runners" --no-package-lock --no-audit --no-fund
       - run: pnpm test
+        env:
+          SNIFF_TEST_JEST: ${{ runner.temp }}/sniff-census-runners/node_modules/jest
+          SNIFF_TEST_POWER_ASSERT: ${{ runner.temp }}/sniff-census-runners/node_modules/power-assert
+          SNIFF_TEST_CHAI: ${{ runner.temp }}/sniff-census-runners/node_modules/chai
       - run: pnpm test:fixtures
+      - name: Verify pytest focus plugins
+        run: |
+          python -m venv "$RUNNER_TEMP/sniff-focus"
+          "$RUNNER_TEMP/sniff-focus/bin/python" -m pip install -r fixtures/census-pytest/requirements-focus.txt
+          PATH="$RUNNER_TEMP/sniff-focus/bin:$PATH" pnpm exec vitest run packages/cli/test/pytest-census.test.ts packages/cli/test/census-pytest-focus.test.ts -t focus
 
   mutmut:
     name: mutmut on Python ${{ matrix.python }} (${{ matrix.os }})

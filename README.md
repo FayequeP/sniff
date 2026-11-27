@@ -1,6 +1,16 @@
 # Sniff
 
-Sniff is a test-integrity gate for pull requests: it runs real mutation testing (StrykerJS for TypeScript and JavaScript, mutmut for Python) on only the lines a change touches, statically flags deleted, skipped, or weakened tests, and emits one versioned JSON verdict plus a fix prompt, which a GitHub Action posts as a check run and an MCP server and stop hook hand back to coding agents.
+Sniff is a test-integrity gate for pull requests: it runs real mutation testing (StrykerJS for TypeScript and JavaScript, mutmut for Python) on only the lines a change touches, compares runtime test censuses, and emits one versioned JSON verdict.
+
+## Runtime test census
+
+For changed, deleted, and renamed test files, Sniff runs the affected Vitest, Jest, or pytest tests at the merge base and at the selected head. It compares test identities, outcomes, and observed assertion counts; removed tests, newly skipped or todo tests, focus, and fewer observed assertions fail the gate. The optional `census` field in the verdict contains both sets of observations. A test title is part of its identity, and a renamed title is reported as a deletion. Files are paired across Git renames and unchanged test identities can also move between affected files; ambiguous duplicate-name moves are unverified instead of being guessed.
+
+The census uses the project's installed runner and dependencies. If either run cannot be verified, the verdict includes a `census_unverified` warning and an error status; a failing head test is reported as `test_failed`. The working-tree mode is snapshotted without changing the live checkout. Passing `--head` selects that commit instead of uncommitted edits. The census runs even with `--no-mutation`.
+
+Assertion counts are runner observations, not a universal definition of an assertion: Jest counts its own matchers, Vitest instruments its `expect` chains, and pytest counts rewritten `assert` statements. The verdict's `assertionContract` records these limits; a null count means unobservable, and assertion-loss findings require an observable, positive count on the base. Detected unsupported assertion APIs, such as Node's `assert`, Chai's `assert` and `should`, power-assert, and pytest's `raises`, make the affected count unobservable without discarding test identity or outcome checks. Unknown custom assertions are considered only by the static advisory layer and may still be missed. A change only to a helper or source file does not reliably select the unchanged tests that use it.
+
+JavaScript counts are also unobservable on Node 22.12–22.14, which lack the loader hooks used to detect unsupported assertions. The current adapters accept Vitest 5 and Jest 30; other major versions are unverified. pytest has no built-in focus modifier; Sniff recognizes active `pytest-only` and `pytest-autofocus` plugins, while other selection hooks may make the census unverified. pytest runs using xdist, asynchronous tests, or spawned threads or subprocesses are also unverified. A changed `conftest.py`, or a selected file with no observed tests on either side, is unverified because it can affect unchanged tests outside the census scope.
 
 ## Development
 

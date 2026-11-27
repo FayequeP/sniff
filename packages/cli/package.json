@@ -19,7 +19,8 @@
   },
   "files": [
     "dist",
-    "py"
+    "py",
+    "census"
   ],
   "engines": {
     "node": ">=22.12"

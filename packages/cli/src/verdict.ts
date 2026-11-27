@@ -6,16 +6,25 @@ const lineNumber = z.int().positive();
 const rate = z.number().min(0).max(1);
 
 export const STATUSES = ["pass", "fail", "skipped", "error"] as const;
-export const ERROR_CODES = ["engine_missing", "engine_failed", "budget_exceeded", "git"] as const;
+export const ERROR_CODES = [
+  "engine_missing",
+  "engine_failed",
+  "budget_exceeded",
+  "git",
+  "census_unverified",
+  "test_failed",
+] as const;
 export const RULES = [
   "test_file_deleted",
   "test_deleted",
   "test_skipped",
+  "test_todo",
   "test_focused",
   "assertions_removed",
   "assertion_loosened",
   "no_assertions",
   "test_config_changed",
+  "census_unverified",
 ] as const;
 
 export const Score = z.object({
@@ -57,6 +66,52 @@ export const VerdictError = z.object({
   message: z.string(),
 });
 
+const CensusTest = z.object({
+  file: z.string(),
+  name: z.string(),
+  runner: z.enum(["vitest", "jest", "pytest"]).optional(),
+  status: z.enum(["passed", "failed", "skipped", "todo"]),
+  assertions: count.nullable(),
+  line: lineNumber.nullable(),
+});
+
+const CensusRun = z.object({
+  tests: z.array(CensusTest),
+  focused: z.array(
+    z.object({
+      file: z.string(),
+      name: z.string().nullable(),
+      runner: z.enum(["vitest", "jest", "pytest"]).optional(),
+      line: lineNumber.nullable(),
+    }),
+  ),
+  state: z.enum(["ok", "failed", "unverified"]),
+  reason: z.string().nullable(),
+  unverified: z.array(z.string()).optional(),
+});
+
+export const ASSERTION_CONTRACT = {
+  vitest: "expect",
+  jest: "expect",
+  pytest: "rewritten_assert",
+  otherAssertions: "advisory_only",
+  nullCount: "unobservable",
+  comparison: "positive_base_only",
+} as const;
+
+export const Census = z.object({
+  assertionContract: z.object({
+    vitest: z.literal(ASSERTION_CONTRACT.vitest),
+    jest: z.literal(ASSERTION_CONTRACT.jest),
+    pytest: z.literal(ASSERTION_CONTRACT.pytest),
+    otherAssertions: z.literal(ASSERTION_CONTRACT.otherAssertions),
+    nullCount: z.literal(ASSERTION_CONTRACT.nullCount),
+    comparison: z.literal(ASSERTION_CONTRACT.comparison),
+  }),
+  base: CensusRun,
+  head: CensusRun,
+});
+
 export const Verdict = z.object({
   schema: z.literal("sniff.verdict/v1"),
   tool: z.object({
@@ -71,6 +126,7 @@ export const Verdict = z.object({
   score: Score,
   mutants: z.array(Mutant),
   weakening: z.array(WeakeningFinding),
+  census: Census.optional(),
   skipped: z.array(Skipped),
   error: VerdictError.nullable(),
   durationMs: count,
@@ -81,6 +137,7 @@ export type Mutant = z.infer<typeof Mutant>;
 export type WeakeningFinding = z.infer<typeof WeakeningFinding>;
 export type Skipped = z.infer<typeof Skipped>;
 export type VerdictError = z.infer<typeof VerdictError>;
+export type Census = z.infer<typeof Census>;
 export type Verdict = z.infer<typeof Verdict>;
 export type Status = Verdict["status"];
 
@@ -104,6 +161,7 @@ export interface StatusInput {
   error: VerdictError | null;
   threshold: number;
   failOnWeakening: boolean;
+  censusVerified?: boolean;
 }
 
 export function decideStatus({
@@ -112,10 +170,11 @@ export function decideStatus({
   error,
   threshold,
   failOnWeakening,
+  censusVerified,
 }: StatusInput): Status {
   if (error) return "error";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
-  if (score.killRate === null) return weakening.length > 0 ? "pass" : "skipped";
+  if (score.killRate === null) return weakening.length > 0 || censusVerified ? "pass" : "skipped";
   return score.killRate < threshold ? "fail" : "pass";
 }
 
@@ -128,6 +187,7 @@ export interface VerdictInput {
   counts?: MutantCounts;
   mutants?: Mutant[];
   weakening?: WeakeningFinding[];
+  census?: Census;
   skipped?: Skipped[];
   error?: VerdictError | null;
   durationMs: number;
@@ -151,11 +211,13 @@ export function buildVerdict(input: VerdictInput): Verdict {
       error,
       threshold,
       failOnWeakening: input.failOnWeakening ?? true,
+      censusVerified: input.census?.base.state === "ok" && input.census.head.state === "ok",
     }),
     threshold,
     score,
     mutants: input.mutants ?? [],
     weakening,
+    ...(input.census ? { census: input.census } : {}),
     skipped: input.skipped ?? [],
     error,
     durationMs: Math.max(0, Math.round(input.durationMs)),
