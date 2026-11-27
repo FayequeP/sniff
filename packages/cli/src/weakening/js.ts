@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, posix, relative, sep } from "node:path";
 import { format } from "node:util";
@@ -50,10 +51,18 @@ interface Counts {
   unverified: Set<string>;
   imports: Map<string, string>;
   indirect: boolean;
-  opaqueMatchers: { target: string; signature: string; independent: boolean }[];
+  opaqueMatchers: {
+    target: string;
+    signature: string;
+    binding: string | null;
+    unstableBinding: boolean;
+    independent: boolean;
+  }[];
   matchers: {
     target: string;
     signature: string;
+    binding: string | null;
+    unstableBinding: boolean;
     name: string;
     arguments: number;
     expected: string | null;
@@ -113,6 +122,8 @@ interface GeneratedRow {
 
 interface LocalBinding {
   scope: Node;
+  scopePath: string;
+  kind: string;
   initializer: Node | null;
   source: string[] | null;
 }
@@ -1135,7 +1146,7 @@ export function analyzeJsTests(
       }
       const loosening =
         then && now.unverified.size === 0 && then.unverified.size === 0
-          ? matcherLoosening(then, now, !test.virtual && !previous?.virtual)
+          ? matcherLoosening(then, now, !test.virtual && !previous?.virtual, !sameBody)
           : null;
       const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
       if (
@@ -1648,16 +1659,34 @@ function matcherLoosening(
   before: Counts,
   after: Counts,
   warnUnmatched: boolean,
+  changedBody: boolean,
 ): "proven" | "possible" | "retained" | null {
   const remaining = [...after.matchers];
   const opaque = [...after.opaqueMatchers];
+  let possible = false;
   for (const previous of before.opaqueMatchers) {
     const index = opaque.findIndex((next) => next.signature === previous.signature);
-    if (index >= 0) opaque.splice(index, 1);
+    if (index >= 0) {
+      const next = opaque[index];
+      if (
+        next &&
+        (previous.binding !== next.binding ||
+          (changedBody && (previous.unstableBinding || next.unstableBinding)))
+      )
+        possible = true;
+      opaque.splice(index, 1);
+    }
   }
   const removed = before.matchers.flatMap((matcher, position) => {
     const index = remaining.findIndex((next) => next.signature === matcher.signature);
     if (index < 0) return [{ matcher, position }];
+    const next = remaining[index];
+    if (
+      next &&
+      (matcher.binding !== next.binding ||
+        (changedBody && (matcher.unstableBinding || next.unstableBinding)))
+    )
+      possible = true;
     remaining.splice(index, 1);
     return [];
   });
@@ -1665,6 +1694,8 @@ function matcherLoosening(
     after.matchers.find(
       (next) =>
         old.target === next.target &&
+        old.binding !== null &&
+        old.binding === next.binding &&
         (old.signature === next.signature ||
           (old.arguments === 1 &&
             next.arguments === 1 &&
@@ -1675,7 +1706,6 @@ function matcherLoosening(
             ((old.literal !== null && next.literal !== null) ||
               (old.name === "toEqual" && next.name === "toStrictEqual")))),
     );
-  let possible = false;
   for (const { matcher: old, position } of removed) {
     const sameConstraint = retained(old);
     if (sameConstraint) {
@@ -1707,6 +1737,8 @@ function matcherLoosening(
       const ambiguous =
         !old.direct ||
         !next.direct ||
+        old.binding === null ||
+        old.binding !== next.binding ||
         removed.some(
           (other) =>
             other.matcher !== old &&
@@ -1773,11 +1805,14 @@ function plural(count: number, noun: string): string {
 function localModuleInfo(module: { path: string; source: string }): {
   runners: Map<string, string>;
   nonAsserting: Set<string>;
+  stableExports: Set<string>;
 } {
   const runners = new Map<string, string>();
   const nonAsserting = new Set<string>();
+  const stableExports = new Set<string>();
   const aliases = new Map<string, string>();
   const mutable = new Set<string>();
+  let dynamicModule = false;
   let program: ReturnType<typeof parse>["program"];
   try {
     const plugins: ParserPlugin[] = /\.[cm]?tsx?$/.test(module.path) ? ["typescript"] : [];
@@ -1788,12 +1823,18 @@ function localModuleInfo(module: { path: string; source: string }): {
       errorRecovery: true,
       plugins,
     });
-    if (parsed.errors?.length) return { runners, nonAsserting };
+    if (parsed.errors?.length) return { runners, nonAsserting, stableExports };
     program = parsed.program;
   } catch {
-    return { runners, nonAsserting };
+    return { runners, nonAsserting, stableExports };
   }
   const collectWrites = (node: Node) => {
+    if (
+      node.type === "CallExpression" &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === "eval"
+    )
+      dynamicModule = true;
     if (node.type === "AssignmentExpression") {
       for (const name of parameterNames(node.left)) mutable.add(name);
     } else if (node.type === "UpdateExpression") {
@@ -1900,6 +1941,11 @@ function localModuleInfo(module: { path: string; source: string }): {
     } else if (statement.type === "ExportDefaultDeclaration") {
       const name = runnerValue(statement.declaration);
       if (name) runners.set("default", name);
+      if (
+        statement.declaration.type === "FunctionDeclaration" &&
+        (!statement.declaration.id || !mutable.has(statement.declaration.id.name))
+      )
+        stableExports.add("default");
     } else if (statement.type === "ExportNamedDeclaration") {
       if (
         statement.declaration?.type === "FunctionDeclaration" &&
@@ -1908,9 +1954,21 @@ function localModuleInfo(module: { path: string; source: string }): {
       ) {
         nonAsserting.add(statement.declaration.id.name);
       }
+      if (
+        statement.declaration?.type === "FunctionDeclaration" &&
+        statement.declaration.id &&
+        !mutable.has(statement.declaration.id.name)
+      )
+        stableExports.add(statement.declaration.id.name);
       if (statement.declaration?.type === "VariableDeclaration") {
         for (const binding of statement.declaration.declarations) {
           if (binding.id.type !== "Identifier") continue;
+          if (
+            (statement.declaration.kind === "const" || statement.declaration.kind === "let") &&
+            binding.init &&
+            !mutable.has(binding.id.name)
+          )
+            stableExports.add(binding.id.name);
           const name = aliases.get(binding.id.name);
           if (name) runners.set(binding.id.name, name);
           if (pureFunctions.has(binding.id.name)) nonAsserting.add(binding.id.name);
@@ -1934,7 +1992,8 @@ function localModuleInfo(module: { path: string; source: string }): {
       }
     }
   }
-  return { runners, nonAsserting };
+  if (dynamicModule) stableExports.clear();
+  return { runners, nonAsserting, stableExports };
 }
 
 function scan(
@@ -1963,6 +2022,7 @@ function scan(
   const scopeAt = new WeakMap<Node, ReadonlySet<string>>();
   const valueScopes = new WeakMap<Node, Node>();
   const mutable = new Set<string>();
+  let dynamicFile = false;
   const topLevel = new Set<Node>(
     program.type === "Program"
       ? program.body.flatMap((statement) => {
@@ -1991,6 +2051,8 @@ function scan(
   const potentialAliases = new Map<string, Set<string>>();
   const potentialAliasLines = new Map<string, number>();
   const localBindings = new Map<string, LocalBinding[]>();
+  const subjectImports = new Map<string, string | null>();
+  const scopePaths = new WeakMap<Node, string>();
   const recordPotentialAlias = (
     name: string,
     initializer: Node | null | undefined,
@@ -2288,7 +2350,17 @@ function scan(
     node: Node,
     inherited: ReadonlySet<string> = new Set(),
     scope: Node = program,
+    path = "root",
+    scopePath = "root",
+    functionScope: Node = program,
   ) => {
+    if (
+      node.type === "WithStatement" ||
+      (node.type === "CallExpression" &&
+        node.callee.type === "Identifier" &&
+        node.callee.name === "eval")
+    )
+      dynamicFile = true;
     const parameterShadowed = new Set(inherited);
     const lexicalScope =
       node.type === "Program" ||
@@ -2300,13 +2372,37 @@ function scan(
       node.type === "SwitchStatement"
         ? node
         : scope;
+    const lexicalPath = lexicalScope === node ? path : scopePath;
+    if (lexicalScope === node) scopePaths.set(node, lexicalPath);
+    let enclosingFunction = functionScope;
     if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||
       node.type === "ArrowFunctionExpression"
     ) {
-      for (const param of node.params)
-        for (const name of parameterNames(param)) parameterShadowed.add(name);
+      enclosingFunction = node.body;
+      for (const param of node.params) {
+        for (const name of parameterNames(param)) {
+          parameterShadowed.add(name);
+          localBindings.set(name, [
+            ...(localBindings.get(name) ?? []),
+            {
+              scope: node.body,
+              scopePath: path,
+              kind: "parameter",
+              initializer: null,
+              source: null,
+            },
+          ]);
+        }
+      }
+    }
+    if (node.type === "CatchClause" && node.param) {
+      for (const name of parameterNames(node.param))
+        localBindings.set(name, [
+          ...(localBindings.get(name) ?? []),
+          { scope: node, scopePath: lexicalPath, kind: "catch", initializer: null, source: null },
+        ]);
     }
     const shadowed = new Set(parameterShadowed);
     for (const [name, bindings] of moduleBindings) {
@@ -2411,19 +2507,24 @@ function scan(
     }
     if (node.type === "VariableDeclaration") {
       for (const declaration of node.declarations) {
+        for (const name of parameterNames(declaration.id)) {
+          const simple = declaration.id.type === "Identifier";
+          localBindings.set(name, [
+            ...(localBindings.get(name) ?? []),
+            {
+              scope: node.kind === "var" ? enclosingFunction : lexicalScope,
+              scopePath: lexicalPath,
+              kind: node.kind,
+              initializer: simple ? (declaration.init ?? null) : null,
+              source:
+                simple && node.kind === "const" && declaration.init
+                  ? (memberPath(declaration.init) ?? null)
+                  : null,
+            },
+          ]);
+        }
         if (declaration.id.type !== "Identifier") continue;
         const name = declaration.id.name;
-        localBindings.set(name, [
-          ...(localBindings.get(name) ?? []),
-          {
-            scope: lexicalScope,
-            initializer: declaration.init ?? null,
-            source:
-              node.kind === "const" && declaration.init
-                ? (memberPath(declaration.init) ?? null)
-                : null,
-          },
-        ]);
         if (node.kind === "var") mutable.add(name);
         if (declaration.init) valueScopes.set(declaration.init, lexicalScope);
         constants.set(
@@ -2489,6 +2590,16 @@ function scan(
     } else if (node.type === "FunctionDeclaration" && node.id) {
       valueScopes.set(node, lexicalScope);
       define(functions, node.id.name, node);
+      localBindings.set(node.id.name, [
+        ...(localBindings.get(node.id.name) ?? []),
+        {
+          scope: lexicalScope,
+          scopePath: lexicalPath,
+          kind: "function",
+          initializer: node,
+          source: null,
+        },
+      ]);
     } else if (
       node.type === "VariableDeclarator" &&
       node.id.type === "Identifier" &&
@@ -2496,7 +2607,57 @@ function scan(
     ) {
       define(functions, node.id.name, node.init);
     }
-    for (const child of children(node)) collect(child, parameterShadowed, lexicalScope);
+    if (node.type === "ClassDeclaration" && node.id)
+      localBindings.set(node.id.name, [
+        ...(localBindings.get(node.id.name) ?? []),
+        {
+          scope: lexicalScope,
+          scopePath: lexicalPath,
+          kind: "class",
+          initializer: null,
+          source: null,
+        },
+      ]);
+    if (node.type === "ImportDeclaration") {
+      const resolved = isLocalSpecifier(node.source.value) ? readModule(node.source.value) : null;
+      const digest = resolved ? createHash("sha256").update(resolved.source).digest("hex") : null;
+      const stableExports = resolved ? inspectLocal(resolved)?.stableExports : undefined;
+      for (const specifier of node.specifiers)
+        subjectImports.set(
+          specifier.local.name,
+          resolved &&
+            digest &&
+            (specifier.type === "ImportDefaultSpecifier" || specifier.type === "ImportSpecifier") &&
+            stableExports?.has(
+              specifier.type === "ImportDefaultSpecifier"
+                ? "default"
+                : specifier.imported.type === "Identifier"
+                  ? specifier.imported.name
+                  : specifier.imported.value,
+            )
+            ? JSON.stringify([
+                specifier.type,
+                specifier.type === "ImportSpecifier"
+                  ? specifier.imported.type === "Identifier"
+                    ? specifier.imported.name
+                    : specifier.imported.value
+                  : null,
+                resolved.path,
+                digest,
+              ])
+            : null,
+        );
+    }
+    let index = 0;
+    for (const child of children(node))
+      collect(
+        child,
+        parameterShadowed,
+        lexicalScope,
+        `${path}/${index++}`,
+        lexicalPath,
+        enclosingFunction,
+      );
   };
   collect(program);
   for (const name of mutable) {
@@ -3092,7 +3253,12 @@ function scan(
               functions,
               constants,
               mutations,
+              mutable,
               valueScopes,
+              scopePaths,
+              subjectImports,
+              source,
+              dynamicFile,
               virtual,
             )
           : {
@@ -4123,7 +4289,12 @@ function measure(
   functions: Map<string, Fn | null>,
   constants: Map<string, Node | null>,
   mutations: Map<string, TableMutation[]>,
+  mutable: ReadonlySet<string>,
   scopes: WeakMap<Node, Node>,
+  scopePaths: WeakMap<Node, string>,
+  subjectImports: ReadonlyMap<string, string | null>,
+  source: string,
+  dynamicFile: boolean,
   virtual = false,
 ): Counts {
   const counts: Counts = {
@@ -4148,9 +4319,133 @@ function measure(
   const expectArguments = (node: CallExpression | OptionalCallExpression) =>
     node.arguments.length === 1 ||
     (node.arguments.length === 2 && literalMessage(node.arguments[1]));
+  const written = new Set<string>();
+  let dynamicScope = false;
+  const collectWrites = (node: Node) => {
+    if (
+      node.type === "WithStatement" ||
+      (node.type === "CallExpression" &&
+        node.callee.type === "Identifier" &&
+        node.callee.name === "eval")
+    )
+      dynamicScope = true;
+    if (node.type === "AssignmentExpression") {
+      for (const name of parameterNames(node.left)) written.add(name);
+    } else if (node.type === "UpdateExpression") {
+      for (const name of parameterNames(node.argument)) written.add(name);
+    } else if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+      if (node.left.type === "VariableDeclaration") {
+        for (const declaration of node.left.declarations)
+          for (const name of parameterNames(declaration.id)) written.add(name);
+      } else {
+        for (const name of parameterNames(node.left)) written.add(name);
+      }
+    }
+    for (const child of children(node)) collectWrites(child);
+  };
+  collectWrites(body);
   const subjectIdentity = (target: Node) => {
-    const initial = target.type === "Identifier" ? constants.get(target.name) : null;
+    const localTarget = target.type === "Identifier" ? nearestBinding(target.name, target) : null;
+    const initial =
+      target.type === "Identifier"
+        ? localTarget
+          ? localTarget.initializer
+          : constants.get(target.name)
+        : null;
+    const names = new Set<string>();
+    const members = new Set<string>();
+    let unknown = false;
+    const references = (node: Node) => {
+      if (node.type === "Identifier") {
+        names.add(node.name);
+      } else if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
+        let root = node.object;
+        while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
+          root = root.object;
+        if (root.type === "Identifier") members.add(root.name);
+        references(node.object);
+        if (node.computed) references(node.property);
+      } else if (node.type === "ObjectProperty") {
+        if (node.computed) references(node.key);
+        references(node.value);
+      } else if (
+        node.type === "ThisExpression" ||
+        node.type === "Super" ||
+        node.type === "MetaProperty" ||
+        ((node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
+          node.params.length > 0)
+      ) {
+        unknown = true;
+      } else {
+        for (const child of children(node)) references(child);
+      }
+    };
+    references(target);
+    let unstableBinding = dynamicScope && names.size > 0;
+    if (unstableBinding) unknown = true;
+    const signatures: string[] = [];
+    for (const name of names) {
+      const local = nearestBinding(name, target);
+      const outsideTest =
+        !local ||
+        local.scope.start == null ||
+        local.scope.end == null ||
+        body.start == null ||
+        body.end == null ||
+        local.scope.start < body.start ||
+        local.scope.end > body.end;
+      if (
+        written.has(name) ||
+        (outsideTest && mutable.has(name)) ||
+        (outsideTest && dynamicFile) ||
+        (members.has(name) && mutations.has(name))
+      ) {
+        unstableBinding = true;
+        unknown = true;
+        break;
+      }
+      if (shadowed.has(name)) {
+        unknown = true;
+        break;
+      }
+      if (local) {
+        const { initializer, kind, scopePath } = local;
+        if (
+          !initializer ||
+          kind === "var" ||
+          (localBindings.get(name) ?? []).filter((other) => other.scope === local.scope).length !==
+            1 ||
+          initializer.start == null ||
+          initializer.end == null
+        ) {
+          unknown = true;
+          break;
+        }
+        signatures.push(
+          JSON.stringify([name, kind, scopePath, source.slice(initializer.start, initializer.end)]),
+        );
+        continue;
+      }
+      const imported = subjectImports.get(name);
+      if (imported) {
+        signatures.push(JSON.stringify([name, "import", imported]));
+        continue;
+      }
+      const fn = functions.get(name);
+      const scope = fn && scopes.get(fn);
+      const scopePath = scope && scopePaths.get(scope);
+      if (fn && scopePath && inScope(fn, target, scopes) && fn.start != null && fn.end != null) {
+        signatures.push(
+          JSON.stringify([name, "function", scopePath, source.slice(fn.start, fn.end)]),
+        );
+        continue;
+      }
+      unknown = true;
+      break;
+    }
     return {
+      binding: unknown ? null : JSON.stringify(signatures),
+      unstableBinding,
       direct:
         target.type === "Identifier"
           ? initial?.type !== "Identifier"
@@ -4350,7 +4645,7 @@ function measure(
             counts.opaqueMatchers.push({
               target: canonical(target),
               signature: canonical(node, root),
-              independent: subjectIdentity(target).independent,
+              ...subjectIdentity(target),
             });
         }
       }
@@ -4371,7 +4666,7 @@ function measure(
         counts.opaqueMatchers.push({
           target: canonical(node.arguments[0]),
           signature: canonical(node),
-          independent: subjectIdentity(node.arguments[0]).independent,
+          ...subjectIdentity(node.arguments[0]),
         });
       }
       const root = memberPath(node.callee)?.[0];

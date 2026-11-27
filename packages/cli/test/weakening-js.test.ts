@@ -5,8 +5,13 @@ import { analyzeJsTests } from "../src/weakening/js.js";
 const rules = (base: string | null, head: string | null, path = "src/a.test.ts") =>
   analyzeJsTests([{ path, base, head }]).map((finding) => finding.rule);
 
-const check = (base: string | null, head: string | null, path = "src/a.test.ts") => {
-  const weakening = analyzeJsTests([{ path, base, head }]);
+const check = (
+  base: string | null,
+  head: string | null,
+  path = "src/a.test.ts",
+  readModule?: Parameters<typeof analyzeJsTests>[1],
+) => {
+  const weakening = analyzeJsTests([{ path, base, head }], readModule);
   return {
     status: buildVerdict({ base: null, head: null, weakening, durationMs: 0 }).status,
     findings: weakening.map(({ rule, severity }) => `${rule}:${severity}`),
@@ -23,6 +28,11 @@ const BASE = `describe("math", () => {
   });
 });
 `;
+const mathModule = () => ({
+  path: "src/math.ts",
+  source:
+    "export const add=(a,b)=>a+b;export const div=(a,b)=>{if(b===0)throw new Error('zero');return a/b;};",
+});
 
 describe("analyzeJsTests", () => {
   it("fires nothing when a test file is unchanged", () => {
@@ -173,21 +183,29 @@ describe("analyzeJsTests", () => {
     ["toBe(3)", "toSatisfy(expect.any(Number))"],
     ["toBe(3)", "not.toBeFalsy()"],
   ])("reports %s loosened to %s", (strict, loose) => {
-    const head = BASE.replace(`expect(add(1, 2)).${strict}`, `expect(add(1, 2)).${loose}`);
+    const base = `import {add,div} from './math';\n${BASE}`;
+    const head = base.replace(`expect(add(1, 2)).${strict}`, `expect(add(1, 2)).${loose}`);
     const severity = loose === "toBeDefined()" || loose === "toBeTruthy()" ? "error" : "warning";
     const status = severity === "error" ? "fail" : "pass";
-    expect(check(BASE, head)).toEqual({ status, findings: [`assertion_loosened:${severity}`] });
+    expect(check(base, head, undefined, mathModule)).toEqual({
+      status,
+      findings: [`assertion_loosened:${severity}`],
+    });
   });
 
   it("reports toThrow(message) loosened to toThrow()", () => {
-    const head = BASE.replace('toThrow("zero")', "toThrow()");
-    const [finding] = analyzeJsTests([{ path: "src/a.test.ts", base: BASE, head }]);
+    const base = `import {add,div} from './math';\n${BASE}`;
+    const head = base.replace('toThrow("zero")', "toThrow()");
+    const [finding] = analyzeJsTests([{ path: "src/a.test.ts", base, head }], mathModule);
     expect(finding).toMatchObject({
       rule: "assertion_loosened",
       severity: "error",
       detail: "strict matchers fell from 1 to 0 while loose ones rose from 0 to 1",
     });
-    expect(check(BASE, head)).toEqual({ status: "fail", findings: ["assertion_loosened:error"] });
+    expect(check(base, head, undefined, mathModule)).toEqual({
+      status: "fail",
+      findings: ["assertion_loosened:error"],
+    });
   });
 
   it("does not call a swap between strict matchers loosening", () => {
