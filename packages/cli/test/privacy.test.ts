@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { renderFixPrompt } from "../src/prompt.js";
+import { renderMarkdown, renderText } from "../src/render.js";
 import { rememberSourceTitles } from "../src/source-titles.js";
 import { buildVerdict, type Verdict } from "../src/verdict.js";
 import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
@@ -167,6 +168,179 @@ fs.writeFileSync(config.jsonReporter.fileName, report);
     expect(output).toContain("src/a.test.ts:1 (dynamic test name)");
     expect(output).toContain("src/untracked.test.ts:1 (dynamic test name)");
     expect(output).not.toContain(runtimeTitle);
+  } finally {
+    repo.cleanup();
+  }
+}, 30_000);
+
+it("does not guess locations for duplicate test titles", () => {
+  const repo = createRepo();
+  try {
+    repo.write(
+      "tests/invoice.test.js",
+      [
+        'describe("cash", () => {',
+        '  it("rounds price", () => {});',
+        "});",
+        'describe("card", () => {',
+        '  it("rounds price", () => {});',
+        '  it("unique card", () => {});',
+        '  it("same-line", () => {}); it("same-line", () => {});',
+        '  it("prefix > suffix", () => {});',
+        '  it("suffix", () => {});',
+        "});",
+      ].join("\n"),
+    );
+    repo.write(
+      "tests/price.py",
+      [
+        "class TestCash:",
+        "    def test_round(self):",
+        "        pass",
+        "class TestCard:",
+        "    def test_round(self):",
+        "        pass",
+        "    def test_unique(self):",
+        "        pass",
+      ].join("\n"),
+    );
+    const head = repo.commit("tracked tests");
+    const mutant = {
+      file: "src/price.js",
+      line: 1,
+      endLine: 1,
+      status: "survived" as const,
+      mutator: "NumberLiteral",
+      original: "1",
+      replacement: "0",
+      tests: [
+        "tests/invoice.test.js › card > rounds price",
+        "tests/invoice.test.js › unique card",
+        "tests/invoice.test.js › card > unique card",
+        "tests/invoice.test.js › card > same-line",
+        "tests/invoice.test.js › card > prefix > suffix",
+      ],
+    };
+    const finding = {
+      rule: "test_skipped" as const,
+      severity: "error" as const,
+      file: "tests/price.py",
+      line: 5,
+      test: "tests/price.py::TestCard::test_round",
+      detail: "The test was skipped.",
+    };
+    const verdict = buildVerdict({
+      base: head,
+      head,
+      durationMs: 1,
+      mutants: [mutant],
+      weakening: [finding, { ...finding, line: 7, test: "tests/price.py::TestCard::test_unique" }],
+    });
+    rememberSourceTitles(verdict, repo.dir, repo.dir, head);
+    for (const render of [renderFixPrompt, renderText, renderMarkdown]) {
+      const output = render(verdict).replaceAll("\\_", "_");
+      expect(output).toContain("tests/invoice.test.js (dynamic test name)");
+      expect(output).toContain("tests/price.py (dynamic test name)");
+      expect(output).not.toContain("tests/invoice.test.js:2 — rounds price");
+      expect(output).not.toContain("tests/invoice.test.js:7 — same-line");
+      expect(output).not.toContain("tests/invoice.test.js:9 — suffix");
+      expect(output.match(/tests\/invoice\.test\.js \(dynamic test name\)/g)).toHaveLength(
+        render === renderMarkdown ? 8 : 4,
+      );
+      expect(output).not.toContain("Test: tests/price.py:2 — test_round");
+      expect(output).toContain("tests/invoice.test.js:6 — unique card");
+      expect(output).toContain("tests/price.py:7 — test_unique");
+    }
+  } finally {
+    repo.cleanup();
+  }
+});
+
+it("does not treat commented or quoted examples as test declarations", () => {
+  const repo = createRepo();
+  try {
+    repo.write(
+      "tests/commented.js",
+      '// it("comment-only", () => {});\nit(process.env.TEST_NAME, () => {});\n',
+    );
+    repo.write("tests/block.js", '/*\nit("block-only", () => {});\n*/\n');
+    repo.write("tests/template.js", 'const example = `\nit("template-only", () => {});\n`;\n');
+    repo.write("tests/docs.py", '"""\ndef test_in_docs():\n    pass\n"""\n');
+    const head = repo.commit("examples");
+    const verdict = buildVerdict({
+      base: head,
+      head,
+      durationMs: 1,
+      mutants: [
+        {
+          file: "src/price.js",
+          line: 1,
+          endLine: 1,
+          status: "survived",
+          mutator: "NumberLiteral",
+          original: "1",
+          replacement: "0",
+          tests: [
+            "tests/commented.js › comment-only",
+            "tests/block.js › block-only",
+            "tests/template.js › template-only",
+          ],
+        },
+      ],
+      weakening: [
+        {
+          rule: "test_skipped",
+          severity: "error",
+          file: "tests/docs.py",
+          line: 2,
+          test: "tests/docs.py::test_in_docs",
+          detail: "The test was skipped.",
+        },
+      ],
+    });
+    rememberSourceTitles(verdict, repo.dir, repo.dir, head);
+    const output = renderFixPrompt(verdict);
+    expect(output).toContain("src/price.js:1 (dynamic test name)");
+    expect(output).toContain("tests/block.js (dynamic test name)");
+    expect(output).toContain("tests/template.js (dynamic test name)");
+    expect(output).toContain("tests/docs.py (dynamic test name)");
+    expect(output).not.toContain("tests/commented.js:1 — comment-only");
+    expect(output).not.toContain("tests/block.js:2 — block-only");
+    expect(output).not.toContain("tests/template.js:2 — template-only");
+    expect(output).not.toContain("tests/docs.py:2 — test_in_docs");
+  } finally {
+    repo.cleanup();
+  }
+});
+
+it("keeps Python parse diagnostics in JSON and out of human CLI output", () => {
+  const repo = createRepo();
+  try {
+    repo.write("tests/test_price.py", "def test_price():\n    assert True\n");
+    const base = repo.commit("valid test");
+    repo.write("tests/test_price.py", "def test_price(:\n    assert True\n");
+    const run = (format: string) =>
+      spawnSync(
+        process.execPath,
+        [bin, "check", "--base", base, "--no-mutation", "--format", format],
+        { cwd: repo.dir, encoding: "utf8" },
+      );
+    const json = run("json");
+    expect(json.status, json.stderr).toBe(0);
+    const verdict = JSON.parse(json.stdout) as Verdict;
+    const finding = verdict.weakening.find((item) => item.rule === "test_parse_failed");
+    expect(finding?.detail).toContain("SyntaxError");
+    expect(finding?.detail).toContain("parsed with Python");
+    for (const format of ["text", "markdown", "prompt"]) {
+      const result = run(format);
+      expect(result.status, result.stderr).toBe(0);
+      const output = result.stdout.replaceAll("\\_", "_");
+      expect(output).toContain("test_parse_failed");
+      expect(output).toContain("tests/test_price.py:1");
+      expect(output).toContain("Test source could not be parsed or verified");
+      expect(output).not.toContain("SyntaxError");
+      expect(output).not.toContain("parsed with Python");
+    }
   } finally {
     repo.cleanup();
   }
