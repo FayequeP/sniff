@@ -32,10 +32,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_BASE: ${{ github.event.pull_request.base.ref }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          metadata=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.draft, .merge_commit_sha] | @tsv' 2>/dev/null || true)
-          IFS=$'\t' read -r draft merge_sha <<< "$metadata"
-          if [[ -n "$merge_sha" && "$merge_sha" == "$GITHUB_SHA" ]]; then
+          for attempt in 1 2 3; do
+            metadata=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[(.draft | tostring), (.base.ref // "missing"), (.head.sha // "missing"), (if .mergeable == null then "pending" else (.mergeable | tostring) end), (.merge_commit_sha // "missing")] | @tsv' 2>/dev/null || true)
+            IFS=$'\t' read -r draft base head mergeable merge_sha <<< "$metadata"
+            if [[ -n "$mergeable" && "$mergeable" != pending ]]; then
+              break
+            fi
+            if [[ "$attempt" != 3 ]]; then sleep 2; fi
+          done
+          if [[ "$mergeable" == true && "$base" == "$EVENT_BASE" && "$head" == "$EVENT_HEAD" && "$merge_sha" == "$GITHUB_SHA" ]]; then
             echo 'snapshot_verified=true' >> "$GITHUB_OUTPUT"
           else
             echo 'snapshot_verified=false' >> "$GITHUB_OUTPUT"
@@ -65,7 +73,7 @@ jobs:
       - name: Verify PR snapshot
         if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' }}
         run: |
-          echo '::error::The PR merge snapshot changed or could not be verified; run the latest PR workflow again.'
+          echo '::error::The PR merge snapshot changed or could not be verified; update the PR to start a fresh run.'
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
