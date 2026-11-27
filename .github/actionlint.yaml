@@ -3,3 +3,5 @@ self-hosted-runner:
     - namespace-profile-default
     - namespace-profile-sniff-macos
     - nscloud-cache-allow-commit-from-main
+    - nscloud-cache-allow-commit-from-default
+    - nscloud-cache-exp-do-not-commit
