@@ -135,6 +135,15 @@ describe("round-twenty-two assertion changes", () => {
     );
   });
 
+  it("does not assume a renamed assert binding retains a changed local input", () => {
+    const before = `import assert from 'node:assert/strict';${test("const price=Number(process.env.PRICE);assert.strictEqual(price,2)")}`;
+    const after = `import {strictEqual} from 'node:assert/strict';${test("const price=2;strictEqual(price,2)")}`;
+    const result = analyzeJsTests([{ path: "invoice.test.mjs", base: before, head: after }]);
+    expect(result).toContainEqual(
+      expect.objectContaining({ rule: "weakening_unverified", severity: "warning" }),
+    );
+  });
+
   it("warns when an asynchronous assertion is no longer awaited", () => {
     const body = (assertion: string) => `test('invoice',async()=>{${assertion};});`;
     const result = analyzeJsTests([
@@ -161,6 +170,16 @@ describe("round-twenty-two assertion changes", () => {
   it("warns when an implicitly returned polling assertion is dropped", () => {
     const base = "test('invoice',()=>expect.poll(()=>price).toBe(2));";
     const head = "test('invoice',()=>{expect.poll(()=>price).toBe(2)});";
+    const result = analyzeJsTests([{ path: "invoice.test.mjs", base, head }]);
+    expect(result).toContainEqual(
+      expect.objectContaining({ rule: "weakening_unverified", severity: "warning" }),
+    );
+  });
+
+  it("warns when a customized async matcher is no longer returned", () => {
+    const setup = "expect.extend({toBe:async()=>({pass:true,message:()=>''})});";
+    const base = `${setup}test('invoice',()=>expect(price).toBe(2));`;
+    const head = `${setup}test('invoice',()=>{expect(price).toBe(2)});`;
     const result = analyzeJsTests([{ path: "invoice.test.mjs", base, head }]);
     expect(result).toContainEqual(
       expect.objectContaining({ rule: "weakening_unverified", severity: "warning" }),
