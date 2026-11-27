@@ -76,20 +76,26 @@ it("shows only test titles verified in tracked source", () => {
   const repo = createRepo();
   try {
     repo.write("src/a.ts", "export const a = 1;\n");
-    repo.write("src/a.test.ts", 'it("literal test", () => {});\n');
+    const tracked = [
+      'it("literal test", () => {});',
+      'it("multiline duplicate", () => {});',
+      "it(",
+      '  "multiline duplicate",',
+      "  () => {}",
+      ");",
+      "",
+    ].join("\n");
+    repo.write("src/a.test.ts", tracked);
     const base = repo.commit("base");
     repo.write("src/a.ts", "export const a = 2;\n");
-    repo.write(
-      "src/a.test.ts",
-      'it("literal test", () => {});\nit("uncommitted title", () => {});\n',
-    );
+    repo.write("src/a.test.ts", `${tracked}it("uncommitted title", () => {});\n`);
     repo.write("src/untracked.test.ts", 'it("untracked title", () => {});\n');
     installFakeStryker(repo.dir);
     const report = JSON.parse(
       cannedReport(
         "src/a.ts",
         "export const a = 2;\n",
-        ["0", "1", "2", "3"].map((id) => ({
+        ["0", "1", "2", "3", "4"].map((id) => ({
           mutatorName: "NumberLiteral",
           replacement: id,
           status: "Survived",
@@ -105,6 +111,7 @@ it("shows only test titles verified in tracked source", () => {
           { id: "0", name: "literal test" },
           { id: "1", name: "$DYNAMIC_TITLE" },
           { id: "3", name: "uncommitted title" },
+          { id: "4", name: "multiline duplicate" },
         ],
       },
       "src/untracked.test.ts": { tests: [{ id: "2", name: "untracked title" }] },
@@ -130,7 +137,9 @@ fs.writeFileSync(config.jsonReporter.fileName, report);
       const result = run(format);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toContain("src/a.test.ts:1 — literal test");
-      expect(result.stdout).toContain("src/a.ts:1 (dynamic test name)");
+      expect(result.stdout).toContain("src/a.ts (dynamic test name)");
+      expect(result.stdout).toContain("src/a.test.ts (dynamic test name)");
+      expect(result.stdout).not.toContain("src/a.test.ts:2 — multiline duplicate");
       expect(result.stdout).not.toContain(runtimeTitle);
       expect(result.stdout).not.toContain("untracked title");
       expect(result.stdout).not.toContain("uncommitted title");
@@ -141,6 +150,7 @@ fs.writeFileSync(config.jsonReporter.fileName, report);
     expect(JSON.stringify(verdict)).toContain(runtimeTitle);
     expect(JSON.stringify(verdict)).toContain("untracked title");
     expect(JSON.stringify(verdict)).toContain("uncommitted title");
+    expect(JSON.stringify(verdict)).toContain("multiline duplicate");
     expect(renderFixPrompt(verdict)).not.toContain("literal test");
     expect(renderFixPrompt(verdict)).toContain("(dynamic test name)");
 
@@ -165,8 +175,8 @@ fs.writeFileSync(config.jsonReporter.fileName, report);
     rememberSourceTitles(findings, repo.dir, repo.dir, base);
     const output = renderFixPrompt(findings);
     expect(output).toContain("src/a.test.ts:1 — literal test");
-    expect(output).toContain("src/a.test.ts:1 (dynamic test name)");
-    expect(output).toContain("src/untracked.test.ts:1 (dynamic test name)");
+    expect(output).toContain("src/a.test.ts (dynamic test name)");
+    expect(output).toContain("src/untracked.test.ts (dynamic test name)");
     expect(output).not.toContain(runtimeTitle);
   } finally {
     repo.cleanup();
@@ -256,6 +266,104 @@ it("does not guess locations for duplicate test titles", () => {
   }
 });
 
+it("does not infer unique locations from incomplete literal scans", () => {
+  const repo = createRepo();
+  try {
+    repo.write(
+      "tests/multiline.js",
+      [
+        'test("rounds price", () => {});',
+        "test(",
+        '  "rounds price",',
+        "  () => {}",
+        ");",
+        'test("unique title", () => {});',
+        'test("aliased title", () => {});',
+        'check("aliased title", () => {});',
+        "test(",
+        '  "unique multiline",',
+        "  () => {}",
+        ");",
+        'test("suite > nested", () => {});',
+        "test(",
+        '  "nested",',
+        "  () => {}",
+        ");",
+      ].join("\n"),
+    );
+    repo.write(
+      "tests/escaped.js",
+      'test("escaped title", () => {});\ntest("escaped\\x20title", () => {});\n',
+    );
+    repo.write(
+      "tests/dynamic.js",
+      'test("dynamic collision", () => {});\ntest(process.env.TEST_NAME, () => {});\n',
+    );
+    repo.write(
+      "tests/inline.js",
+      `test("real title", () => console.log('test("decoy title", () => {})'));\n`,
+    );
+    repo.write(
+      "tests/aliased-dynamic.js",
+      'const spec = test;\ntest("possible collision", () => {});\nspec(process.env.TEST_NAME, () => {});\n',
+    );
+    repo.write("tests/normalized.py", "def test_K():\n    pass\ndef test_K():\n    pass\n");
+    const head = repo.commit("test declarations");
+    const verdict = buildVerdict({
+      base: head,
+      head,
+      durationMs: 1,
+      mutants: [
+        "tests/multiline.js › rounds price",
+        "tests/multiline.js › unique title",
+        "tests/multiline.js › aliased title",
+        "tests/multiline.js › unique multiline",
+        "tests/multiline.js › suite > nested",
+        "tests/escaped.js › escaped title",
+        "tests/dynamic.js › dynamic collision",
+        "tests/inline.js › decoy title",
+        "tests/aliased-dynamic.js › possible collision",
+        "tests/normalized.py::test_K",
+      ].map((test) => ({
+        file: "src/price.js",
+        line: 1,
+        endLine: 1,
+        status: "survived" as const,
+        mutator: "NumberLiteral",
+        original: "1",
+        replacement: "0",
+        tests: [test],
+      })),
+    });
+    rememberSourceTitles(verdict, repo.dir, repo.dir, head);
+    for (const render of [renderFixPrompt, renderText, renderMarkdown]) {
+      const output = render(verdict);
+      expect(output).toContain("tests/multiline.js:6 — unique title");
+      expect(output).not.toContain("tests/multiline.js:1 — rounds price");
+      expect(output).not.toContain("tests/multiline.js:7 — aliased title");
+      expect(output).not.toContain("tests/multiline.js:9 — unique multiline");
+      expect(output).not.toContain("tests/multiline.js:13 — suite > nested");
+      expect(output).not.toContain("tests/escaped.js:1 — escaped title");
+      expect(output).not.toContain("tests/dynamic.js:1 — dynamic collision");
+      expect(output).not.toContain("tests/inline.js:1 — decoy title");
+      expect(output).not.toContain("tests/aliased-dynamic.js:2 — possible collision");
+      expect(output).not.toContain("tests/normalized.py:1 — test_K");
+      for (const file of [
+        "multiline.js",
+        "escaped.js",
+        "dynamic.js",
+        "inline.js",
+        "aliased-dynamic.js",
+        "normalized.py",
+      ]) {
+        expect(output).toContain(`tests/${file} (dynamic test name)`);
+      }
+    }
+  } finally {
+    repo.cleanup();
+  }
+});
+
 it("does not treat commented or quoted examples as test declarations", () => {
   const repo = createRepo();
   try {
@@ -300,7 +408,7 @@ it("does not treat commented or quoted examples as test declarations", () => {
     });
     rememberSourceTitles(verdict, repo.dir, repo.dir, head);
     const output = renderFixPrompt(verdict);
-    expect(output).toContain("src/price.js:1 (dynamic test name)");
+    expect(output).toContain("tests/commented.js (dynamic test name)");
     expect(output).toContain("tests/block.js (dynamic test name)");
     expect(output).toContain("tests/template.js (dynamic test name)");
     expect(output).toContain("tests/docs.py (dynamic test name)");
@@ -345,3 +453,67 @@ it("keeps Python parse diagnostics in JSON and out of human CLI output", () => {
     repo.cleanup();
   }
 }, 30_000);
+
+it.skipIf(process.platform === "win32")(
+  "masks and bounds scanner details in actual JSON CLI output",
+  () => {
+    const repo = createRepo();
+    const fakeBin = mkdtempSync(join(tmpdir(), "sniff-scanner-privacy-"));
+    try {
+      const realPython = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
+      const fakePython = join(fakeBin, "python3");
+      writeFileSync(
+        fakePython,
+        `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const input = fs.readFileSync(0, 'utf8');
+const request = JSON.parse(input);
+if (request.configs) {
+  const result = spawnSync(${JSON.stringify(realPython)}, process.argv.slice(2), { input, encoding: 'utf8' });
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exitCode = result.status ?? 1;
+} else {
+  const error = 'SyntaxError: password=example-secret-value ' + '🐕'.repeat(2100);
+  console.log(JSON.stringify({ files: request.files.map(({ key }) => ({ key, error })) }));
+}
+`,
+      );
+      chmodSync(fakePython, 0o755);
+      repo.write("tests/test_price.py", "def test_price():\n    assert True\n");
+      const base = repo.commit("base");
+      repo.write("tests/test_price.py", "def test_price():\n    assert False\n");
+      const run = (format: string) =>
+        spawnSync(
+          process.execPath,
+          [bin, "check", "--base", base, "--no-mutation", "--format", format],
+          {
+            cwd: repo.dir,
+            encoding: "utf8",
+            env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+          },
+        );
+      const json = run("json");
+      expect(json.status, json.stderr).toBe(0);
+      const verdict = JSON.parse(json.stdout) as Verdict;
+      expect(verdict.error).toBeNull();
+      const detail = verdict.weakening.find((item) => item.rule === "test_parse_failed")?.detail;
+      expect(detail).toContain("SyntaxError: password=[redacted]");
+      expect(detail).not.toContain("example-secret-value");
+      expect(Array.from(detail ?? "")).toHaveLength(2_000);
+      expect(detail).toMatch(/…\[truncated\]$/);
+      for (const format of ["text", "markdown", "prompt"]) {
+        const result = run(format);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain("Test source could not be parsed or verified");
+        expect(result.stdout).not.toContain("example-secret-value");
+        expect(result.stdout).not.toContain("SyntaxError");
+      }
+    } finally {
+      repo.cleanup();
+      rmSync(fakeBin, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);

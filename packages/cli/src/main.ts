@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { runCheck } from "./check.js";
 import { renderFixPrompt } from "./prompt.js";
 import { renderMarkdown, renderText } from "./render.js";
+import { serializeVerdict } from "./verdict.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `Usage:
@@ -90,7 +91,7 @@ function check(argv: string[]): number {
         ? renderMarkdown(verdict)
         : values.format === "prompt"
           ? renderFixPrompt(verdict)
-          : JSON.stringify(verdict, null, 2);
+          : serializeVerdict(verdict, 2);
   process.stdout.write(`${output}\n`);
   return EXIT_CODES[verdict.status];
 }

@@ -8,7 +8,7 @@ Surviving or uncovered mutants — add a test that kills each one:
 
 Weakening errors — restore the test or justify the change:
 - tests/test_calc.py:8 assertions_removed: assertions fell from 2 to 1
-  Test: tests/test_calc.py:8 (dynamic test name)
+  Test: tests/test_calc.py (dynamic test name)
 
 Verify warnings and informational findings:
 - None reported.

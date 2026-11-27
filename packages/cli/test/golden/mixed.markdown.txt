@@ -26,15 +26,15 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "&lt;"
   Mutated: "&lt;="
   Hint: Assert boundary and equality cases.
-  Covered by: src/pricing.ts:42 (dynamic test name)
+  Covered by: src/pricing.ts (dynamic test name)
 
 Weakening errors — restore the test or justify the change:
 - tests/pricing.test.ts:7 assertions_removed: assertions fell from 3 to 1
-  Test: tests/pricing.test.ts:7 (dynamic test name)
+  Test: tests/pricing.test.ts (dynamic test name)
 
 Verify warnings and informational findings:
 - tests/pricing.test.ts:7 census_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
-  Test: tests/pricing.test.ts:7 (dynamic test name)
+  Test: tests/pricing.test.ts (dynamic test name)
 - src/config.py: outside_function (not checked).
 
 Run Sniff again after the changes. Done means status "pass".</pre>
@@ -51,15 +51,15 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - Line 42 — EqualityOperator (survived)
   - Original: "\<"
   - Mutated: "\<="
-  - Covered by: src/pricing.ts:42 (dynamic test name)
+  - Covered by: src/pricing.ts (dynamic test name)
 
 ## Weakening errors
 - tests/pricing.test.ts:7 — assertions\_removed (error): assertions fell from 3 to 1
-  - Test: tests/pricing.test.ts:7 (dynamic test name)
+  - Test: tests/pricing.test.ts (dynamic test name)
 
 ## Verify
 - tests/pricing.test.ts:7 — census\_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
-  - Test: tests/pricing.test.ts:7 (dynamic test name)
+  - Test: tests/pricing.test.ts (dynamic test name)
 
 ## Not checked
 - src/config.py — outside\_function

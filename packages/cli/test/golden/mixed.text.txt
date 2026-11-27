@@ -9,15 +9,15 @@ Surviving and uncovered mutants
 - src/pricing.ts:42 — EqualityOperator (survived)
   Original: "<"
   Mutated: "<="
-  Covered by: src/pricing.ts:42 (dynamic test name)
+  Covered by: src/pricing.ts (dynamic test name)
 
 Weakening errors
 - tests/pricing.test.ts:7 — assertions_removed (error): assertions fell from 3 to 1
-  Test: tests/pricing.test.ts:7 (dynamic test name)
+  Test: tests/pricing.test.ts (dynamic test name)
 
 Verify
 - tests/pricing.test.ts:7 — census_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
-  Test: tests/pricing.test.ts:7 (dynamic test name)
+  Test: tests/pricing.test.ts (dynamic test name)
 
 Not checked
 - src/config.py — outside_function
