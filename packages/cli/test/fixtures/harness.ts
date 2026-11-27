@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,7 +67,7 @@ export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): Fixt
   if (name === "weakening-js-assertion-loosened") {
     const vitest = dirname(createRequire(import.meta.url).resolve("vitest/package.json"));
     mkdirSync(join(repo.dir, "node_modules"), { recursive: true });
-    symlinkSync(vitest, join(repo.dir, "node_modules", "vitest"), "dir");
+    cpSync(vitest, join(repo.dir, "node_modules", "vitest"), { recursive: true });
   }
   const expected = JSON.parse(readFileSync(join(dir, "expected.json"), "utf8")) as Expected;
   return { repo, base, head, deleted, expected };
