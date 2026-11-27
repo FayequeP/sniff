@@ -176,7 +176,26 @@ describe("round-twenty unchanged-context proof", () => {
     }
   });
 
-  it.each(["changed object", "changed alias", "single loss"])(
+  it("warns when CommonJS or dynamic loading prevents a module proof", () => {
+    for (const loader of [
+      "require('./checked.cjs')",
+      "module.require('./checked.cjs')",
+      "module['require']('./checked.cjs')",
+      "require(moduleName)",
+      "import('./checked.cjs')",
+    ]) {
+      warning(
+        `const checked=${loader};${test("expect(checked).toEqual(2);")}`,
+        `const checked=${loader};${test("expect(checked).toBeTruthy();")}`,
+      );
+    }
+    error(
+      `require('vitest');${test("expect(2).toEqual(2);")}`,
+      `require('vitest');${test("expect(2).toBeTruthy();")}`,
+    );
+  });
+
+  it.each(["changed object", "changed alias", "changed commonjs", "single loss"])(
     "checks %s in live and fixed-head repositories",
     (scenario) => {
       const repo = createRepo();
@@ -186,13 +205,19 @@ describe("round-twenty unchanged-context proof", () => {
         if (scenario === "changed alias") {
           before = `${price}let checked;checked=price;expect(checked).toEqual(2);`;
           after = `${price}let checked;checked=price===2;expect(checked).toBeTruthy();`;
+        } else if (scenario === "changed commonjs") {
+          before = "const checked=require('./checked.cjs').checked;expect(checked).toEqual(2);";
+          after = "const checked=require('./checked.cjs').checked;expect(checked).toBeTruthy();";
+          repo.write("checked.cjs", "exports.checked=2;");
         } else if (scenario === "single loss") {
           before = `${price}expect(price).toEqual(2);`;
           after = `${price}expect(price).toBeDefined();`;
         }
-        repo.write("invoice.test.mjs", test(before));
+        const file = scenario === "changed commonjs" ? "invoice.test.cjs" : "invoice.test.mjs";
+        repo.write(file, test(before));
         const base = repo.commit("base");
-        repo.write("invoice.test.mjs", test(after));
+        repo.write(file, test(after));
+        if (scenario === "changed commonjs") repo.write("checked.cjs", "exports.checked=true;");
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
           const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
