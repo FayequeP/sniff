@@ -384,6 +384,9 @@ describe("round-twenty-four module configuration proof", () => {
       outer.write("project/tests/invoice.test.mjs", test("toEqual(2)", false));
       outer.git("init", "-q", "-b", "main", "project");
       const inner = (...args: string[]) => outer.git("-C", "project", ...args);
+      inner("config", "user.name", "Sniff Test");
+      inner("config", "user.email", "test@sniff.invalid");
+      inner("config", "commit.gpgsign", "false");
       inner("add", "-A");
       inner("commit", "-qm", "base");
       const base = inner("rev-parse", "HEAD").trim();
