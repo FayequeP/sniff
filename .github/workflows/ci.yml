@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && format('{0}-{1}', github.ref, github.event.pull_request.base.ref) || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -24,8 +24,27 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.paths.outputs.run }}
-      draft: ${{ steps.draft.outputs.draft }}
+      draft: ${{ steps.pr.outputs.draft }}
+      snapshot_verified: ${{ steps.pr.outputs.snapshot_verified }}
     steps:
+      - id: pr
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.draft, .merge_commit_sha] | @tsv' 2>/dev/null || true)
+          IFS=$'\t' read -r draft merge_sha <<< "$metadata"
+          if [[ -n "$merge_sha" && "$merge_sha" == "$GITHUB_SHA" ]]; then
+            echo 'snapshot_verified=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'snapshot_verified=false' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$draft" != true && "$draft" != false ]]; then
+            echo '::warning::Could not determine the PR draft status; treating the PR as ready for review.'
+            draft=false
+          fi
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -34,18 +53,6 @@ jobs:
         env:
           DIFF_BASE: ${{ github.event.before }}
         run: bash .github/scripts/ci-paths.sh
-      - id: draft
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.draft' 2>/dev/null || true)
-          if [[ "$draft" != true && "$draft" != false ]]; then
-            echo '::warning::Could not determine the PR draft status; treating the PR as ready for review.'
-            draft=false
-          fi
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
 
   node_22:
     name: Node 22
@@ -55,6 +62,11 @@ jobs:
     env:
       NODE_VERSION: "22"
     steps: &node_steps
+      - name: Verify PR snapshot
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' }}
+        run: |
+          echo '::error::The PR merge snapshot changed or could not be verified; run the latest PR workflow again.'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -95,11 +107,16 @@ jobs:
   mutmut_311:
     name: mutmut on Python 3.11 (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.11"
     steps: &mutmut_steps
+      - name: Verify PR snapshot
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' }}
+        run: |
+          echo '::error::The PR merge snapshot changed or could not be verified; run the latest PR workflow again.'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -112,6 +129,14 @@ jobs:
         continue-on-error: true
         with:
           cache: pnpm
+      - name: Discard incomplete macOS Python cache
+        if: runner.os == 'macOS'
+        run: |
+          for candidate in /Users/runner/hostedtoolcache/Python/"$PYTHON_VERSION".*/arm64; do
+            if [[ -f "$candidate.complete" && ! -x "$candidate/bin/python" ]]; then
+              rm -rf "$candidate" "$candidate.complete"
+            fi
+          done
       - id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -133,7 +158,7 @@ jobs:
   mutmut_313:
     name: mutmut on Python 3.13 (ubuntu-latest)
     needs: changes
-    if: &run_full ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.draft != 'true') }}
+    if: &run_full ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.snapshot_verified != 'true' || needs.changes.outputs.draft != 'true') }}
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.13"
