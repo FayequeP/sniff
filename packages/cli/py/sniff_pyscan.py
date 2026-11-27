@@ -49,6 +49,7 @@ STRICT_METHODS = {
 LOOSE_METHODS = {"assertTrue", "assertFalse", "assertIsNotNone"}
 RAISES = {"pytest.raises", "pytest.warns", "pytest.deprecated_call"}
 BROAD_EXCEPTIONS = {"Exception", "BaseException"}
+PURE_BUILTINS = {"int", "float", "str", "bool", "bytes", "len", "abs", "round", "sum", "min", "max", "all", "any"}
 
 
 def dotted(node):
@@ -314,7 +315,451 @@ class AssertionSlot(ast.stmt):
         self.subject = subject
 
 
-def matcher_evidence(fn):
+def module_evidence(tree, tests):
+    dynamic = any(
+        isinstance(node, (ast.Global, ast.Nonlocal))
+        or (isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names))
+        or (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"exec", "eval", "globals", "locals", "vars", "setattr", "delattr"}
+        )
+        for node in ast.walk(tree)
+    )
+
+    bindings = {}
+    owners = {}
+    method_writes = set()
+
+    def bind(name, node):
+        bindings.setdefault(name, []).append(node)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bind(node.id, node)
+        elif isinstance(node, ast.arg):
+            bind(node.arg, node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bind(node.name, node)
+            if isinstance(node, ast.ClassDef):
+                owners.update(
+                    {
+                        id(stmt): node
+                        for stmt in node.body
+                        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    }
+                )
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name != "*":
+                    bind(alias.asname or alias.name.split(".")[0], node)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bind(node.name, node)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bind(node.rest, node)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            method_writes.add(node.attr)
+
+    constants = set()
+    constant_names = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant):
+            constants.update(id(target) for target in stmt.targets if isinstance(target, ast.Name))
+            constant_names.update(
+                target.id for target in stmt.targets if isinstance(target, ast.Name)
+            )
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.value, ast.Constant):
+            constants.add(id(stmt.target))
+    independent = all(
+        (
+            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not stmt.decorator_list
+            and not stmt.args.defaults
+            and not any(stmt.args.kw_defaults)
+            and stmt.returns is None
+            and not any(
+                isinstance(node, ast.arg) and node.annotation for node in ast.walk(stmt.args)
+            )
+        )
+        or (isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant))
+        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        for stmt in tree.body
+    )
+    module_nodes = {id(stmt) for stmt in tree.body}
+    inert = {id(node) for node in tests if id(node) in module_nodes and inert_test(node)}
+    impure_tests = {id(node) for node in tests if id(node) not in inert}
+    setup_names = {
+        "setup_module",
+        "teardown_module",
+        "setup_function",
+        "teardown_function",
+        "setup_class",
+        "teardown_class",
+        "setup_method",
+        "teardown_method",
+        "setUpModule",
+        "tearDownModule",
+        "setUp",
+        "tearDown",
+        "setUpClass",
+        "tearDownClass",
+    }
+    ambient = False
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            ambient |= any(alias.name not in {"os", "pytest", "unittest"} for alias in stmt.names)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            ambient |= stmt.name in setup_names or any(
+                not isinstance(decorator, ast.Attribute) or dotted(decorator) != "pytest.fixture"
+                for decorator in stmt.decorator_list
+            )
+        elif isinstance(stmt, ast.ClassDef):
+            ambient |= bool(stmt.decorator_list) or any(
+                isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and child.name in setup_names
+                or isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and any(
+                    isinstance(decorator, ast.Call) and dotted(decorator) == "pytest.fixture"
+                    for decorator in child.decorator_list
+                )
+                for child in stmt.body
+            )
+        elif isinstance(stmt, ast.Assign):
+            ambient |= not isinstance(stmt.value, ast.Constant) or any(
+                isinstance(target, ast.Name) and target.id == "pytest_plugins"
+                for target in stmt.targets
+            )
+        elif not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)):
+            ambient = True
+    return {
+        "dynamic": dynamic,
+        "ambient": ambient,
+        "bindings": bindings,
+        "constants": constants,
+        "constant_names": constant_names,
+        "independent": independent,
+        "inert": inert,
+        "impure_tests": impure_tests,
+        "module_nodes": module_nodes,
+        "owners": owners,
+        "method_writes": method_writes,
+        "method_cache": {},
+    }
+
+
+def subject_dependencies(subject, fn, tree, evidence):
+    names = {
+        node.id
+        for node in ast.walk(subject)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+    if not names:
+        return True
+    impure = evidence["impure_tests"]
+    if (evidence["ambient"] or len(impure) > (1 if id(fn) in impure else 0)) and not local_subject(
+        subject, fn
+    ):
+        return False
+    bindings = evidence["bindings"]
+    if evidence["dynamic"]:
+        return False
+    constants = set(evidence["constants"])
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant):
+            constants.update(id(target) for target in stmt.targets if isinstance(target, ast.Name))
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.value, ast.Constant):
+            constants.add(id(stmt.target))
+
+    def safe_helper(helper, fixture=False):
+        if (
+            isinstance(helper, ast.AsyncFunctionDef)
+            or (helper.decorator_list and not fixture)
+            or helper.args.defaults
+            or any(helper.args.kw_defaults)
+        ):
+            return False
+        if any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+            for stmt in helper.body
+            for node in ast.walk(stmt)
+        ):
+            return False
+        local = {arg.arg for arg in ast.walk(helper.args) if isinstance(arg, ast.arg)}
+        local.update(
+            node.id
+            for node in ast.walk(helper)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+        )
+        for node in (node for stmt in helper.body for node in ast.walk(stmt)):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                return False
+            if (
+                not isinstance(node, ast.Name)
+                or not isinstance(node.ctx, ast.Load)
+                or node.id in local
+            ):
+                continue
+            found = bindings.get(node.id, [])
+            if not found and node.id in PURE_BUILTINS:
+                continue
+            if len(found) != 1:
+                return False
+            binding = found[0]
+            if id(binding) in evidence["constants"]:
+                continue
+            if (
+                isinstance(binding, ast.Import)
+                and binding in tree.body
+                and any(
+                    (alias.asname or alias.name.split(".")[0]) == node.id and alias.name == "os"
+                    for alias in binding.names
+                )
+                and environment_only(helper, node.id)
+            ):
+                continue
+            return False
+        return True
+
+    for name in names:
+        found = bindings.get(name, [])
+        if len(found) == 2:
+            args = [
+                node for node in found if isinstance(node, ast.arg) and node in ast.walk(fn.args)
+            ]
+            fixtures = [
+                node for node in found if isinstance(node, ast.FunctionDef) and node in tree.body
+            ]
+            pytest_binding = bindings.get("pytest", [])
+            if (
+                len(args) == len(fixtures) == 1
+                and len(pytest_binding) == 1
+                and isinstance(pytest_binding[0], ast.Import)
+                and any(
+                    alias.name == "pytest" and alias.asname is None
+                    for alias in pytest_binding[0].names
+                )
+                and len(fixtures[0].decorator_list) == 1
+                and isinstance(fixtures[0].decorator_list[0], ast.Attribute)
+                and dotted(fixtures[0].decorator_list[0]) == "pytest.fixture"
+                and not list(ast.walk(fixtures[0].args))[1:]
+                and safe_helper(fixtures[0], fixture=True)
+            ):
+                continue
+        if len(found) != 1:
+            return False
+        binding = found[0]
+        if id(binding) in constants:
+            continue
+        if (
+            isinstance(binding, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and id(binding) in evidence["module_nodes"]
+            and safe_helper(binding)
+        ):
+            continue
+        return False
+    return True
+
+
+def independent_subject(subject, fn, tree, evidence):
+    if (
+        id(fn) not in evidence["module_nodes"]
+        or fn.args.posonlyargs
+        or fn.args.args
+        or fn.args.kwonlyargs
+    ):
+        return False
+    if fn.args.vararg or fn.args.kwarg:
+        return False
+    impure = evidence["impure_tests"]
+    if not evidence["independent"] or len(impure) > (1 if id(fn) in impure else 0):
+        return False
+
+    constants = evidence["constant_names"] | {
+        target.id
+        for stmt in fn.body
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant)
+        for target in stmt.targets
+        if isinstance(target, ast.Name)
+    }
+    for node in ast.walk(subject):
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id not in constants
+        ):
+            helpers = [
+                stmt
+                for stmt in evidence["bindings"].get(node.id, [])
+                if isinstance(stmt, ast.FunctionDef) and id(stmt) in evidence["module_nodes"]
+            ]
+            if len(helpers) != 1:
+                return False
+            helper = helpers[0]
+            if (
+                helper.args.posonlyargs
+                or helper.args.args
+                or helper.args.kwonlyargs
+                or helper.args.vararg
+                or helper.args.kwarg
+                or len(helper.body) != 1
+                or not isinstance(helper.body[0], ast.Return)
+                or not isinstance(helper.body[0].value, ast.Constant)
+            ):
+                return False
+        elif isinstance(
+            node,
+            (
+                ast.Attribute,
+                ast.Subscript,
+                ast.Lambda,
+                ast.NamedExpr,
+                ast.Await,
+                ast.Yield,
+                ast.YieldFrom,
+            ),
+        ):
+            return False
+        elif isinstance(node, ast.Call) and (
+            not isinstance(node.func, ast.Name)
+            or node.args
+            or node.keywords
+            or node.func.id in constants
+        ):
+            return False
+    return True
+
+
+def local_subject(subject, fn):
+    constants = {
+        target.id
+        for stmt in fn.body
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant)
+        for target in stmt.targets
+        if isinstance(target, ast.Name)
+    }
+    return all(
+        (
+            node.id in constants
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+            else True
+        )
+        and not isinstance(
+            node,
+            (
+                ast.Call,
+                ast.Attribute,
+                ast.Subscript,
+                ast.Lambda,
+                ast.NamedExpr,
+                ast.Await,
+                ast.Yield,
+                ast.YieldFrom,
+            ),
+        )
+        for node in ast.walk(subject)
+    )
+
+
+def inert_test(fn):
+    if fn.decorator_list or any(isinstance(node, ast.arg) for node in ast.walk(fn.args)):
+        return False
+    pure = (
+        ast.Constant,
+        ast.Compare,
+        ast.UnaryOp,
+        ast.BinOp,
+        ast.BoolOp,
+        ast.operator,
+        ast.unaryop,
+        ast.boolop,
+        ast.cmpop,
+    )
+    return all(
+        isinstance(stmt, ast.Pass)
+        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        or (
+            isinstance(stmt, ast.Assert)
+            and all(isinstance(node, pure) for node in ast.walk(stmt.test))
+            and (stmt.msg is None or isinstance(stmt.msg, ast.Constant))
+        )
+        for stmt in fn.body
+    )
+
+
+def environment_only(helper, name):
+    parents = {child: node for node in ast.walk(helper) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(helper):
+        if not isinstance(node, ast.Name) or node.id != name or not isinstance(node.ctx, ast.Load):
+            continue
+        environment = parents.get(node)
+        if not isinstance(environment, ast.Attribute) or environment.attr != "environ":
+            return False
+        access = parents.get(environment)
+        if isinstance(access, ast.Subscript) and isinstance(access.ctx, ast.Load):
+            continue
+        if (
+            isinstance(access, ast.Attribute)
+            and access.attr == "get"
+            and isinstance(parents.get(access), ast.Call)
+            and parents[access].func is access
+        ):
+            continue
+        return False
+    return True
+
+
+def standard_assertion_method(fn, evidence):
+    owner = evidence["owners"].get(id(fn))
+    impure = evidence["impure_tests"]
+    if not owner or evidence["ambient"] or len(impure) > (1 if id(fn) in impure else 0):
+        return False
+    return cached_assertion_class(owner, evidence)
+
+
+def cached_assertion_class(owner, evidence):
+    cache = evidence["method_cache"]
+    if id(owner) not in cache:
+        cache[id(owner)] = standard_assertion_class(owner, evidence)
+    return cache[id(owner)]
+
+
+def standard_assertion_class(owner, evidence):
+    if evidence["dynamic"] or owner.decorator_list or owner.keywords or len(owner.bases) != 1:
+        return False
+    base = owner.bases[0]
+    if (
+        not isinstance(base, ast.Attribute)
+        or base.attr != "TestCase"
+        or not isinstance(base.value, ast.Name)
+    ):
+        return False
+    bindings = evidence["bindings"].get(base.value.id, [])
+    if not (
+        len(bindings) == 1
+        and isinstance(bindings[0], ast.Import)
+        and id(bindings[0]) in evidence["module_nodes"]
+        and any(
+            alias.name == "unittest" and (alias.asname or alias.name) == base.value.id
+            for alias in bindings[0].names
+        )
+    ):
+        return False
+    names = {"assertEqual", "assertTrue", "__getattribute__", "__getattr__", "__setattr__"}
+    if evidence["method_writes"] & names:
+        return False
+    return not any(
+        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and stmt.name in names
+        or isinstance(stmt, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in names for target in stmt.targets)
+        or isinstance(stmt, ast.AnnAssign)
+        and isinstance(stmt.target, ast.Name)
+        and stmt.target.id in names
+        for stmt in owner.body
+    )
+
+
+def matcher_evidence(fn, tree, evidence, module_context):
     direct = {}
     skeleton = []
     reachable = not fn.decorator_list
@@ -351,13 +796,19 @@ def matcher_evidence(fn):
 
     facts = []
 
-    def add(subject, kind, position=None):
+    def add(subject, kind, position=None, method=False):
         dump = ast.dump(subject, include_attributes=False)
-        facts.append({
-            "subject": hashlib.sha256(dump.encode()).hexdigest(),
-            "kind": kind,
-            "position": position,
-        })
+        facts.append(
+            {
+                "subject": hashlib.sha256(dump.encode()).hexdigest(),
+                "kind": kind,
+                "position": position,
+                "dependencies": subject_dependencies(subject, fn, tree, evidence)
+                and (not method or standard_assertion_method(fn, evidence)),
+                "independent": independent_subject(subject, fn, tree, evidence),
+                "local": not method and local_subject(subject, fn),
+            }
+        )
 
     for node in ast.walk(fn):
         if isinstance(node, ast.Assert):
@@ -369,13 +820,13 @@ def matcher_evidence(fn):
         elif isinstance(node, ast.Call):
             fact = method_matcher(node)
             if fact:
-                add(fact[0], fact[1], direct.get(id(node)))
+                add(fact[0], fact[1], direct.get(id(node)), method=True)
                 for arg in node.args:
                     for child in ast.walk(arg):
                         if isinstance(child, ast.Compare):
                             add(child.left, "other")
 
-    context = ast.dump(fn.args, include_attributes=False) + ast.dump(
+    context = module_context + ast.dump(
         ast.Module(body=skeleton, type_ignores=[]), include_attributes=False
     )
     return {"context": hashlib.sha256(context.encode()).hexdigest(), "facts": facts}
@@ -401,7 +852,7 @@ def matches(name, patterns):
     )
 
 
-def collect(body, prefix, inherited, params, tests, cases, names, scope, discovery):
+def collect(body, prefix, inherited, params, tests, cases, names, scope, discovery, tree):
     names = literal_names(body, names)
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and scope(stmt.name):
@@ -413,7 +864,7 @@ def collect(body, prefix, inherited, params, tests, cases, names, scope, discove
                 "assertions": total,
                 "strict": strict,
                 "loose": loose,
-                "matchers": matcher_evidence(stmt),
+                "_node": stmt,
                 "skips": sorted(inherited + skip_marks(stmt.decorator_list) + skip_calls(stmt.body)),
                 "params": params + param_groups(stmt.decorator_list, names),
             }
@@ -428,7 +879,7 @@ def collect(body, prefix, inherited, params, tests, cases, names, scope, discove
             marks = inherited + skip_marks(stmt.decorator_list) + module_level_marks(stmt.body)
             groups = params + param_groups(stmt.decorator_list, names)
             path = prefix + stmt.name + "::"
-            collect(stmt.body, path, marks, groups, tests, cases, names, methods, discovery)
+            collect(stmt.body, path, marks, groups, tests, cases, names, methods, discovery, tree)
 
 
 def scan(source, classes, functions):
@@ -439,7 +890,37 @@ def scan(source, classes, functions):
     )
     tests = {}
     discovery = {"classes": classes, "functions": lambda name: matches(name, functions)}
-    collect(tree.body, "", module_marks, [], tests, set(), {}, discovery["functions"], discovery)
+    collect(
+        tree.body, "", module_marks, [], tests, set(), {}, discovery["functions"], discovery, tree
+    )
+    entries = list(tests.values())
+    nodes = [test.pop("_node") for test in entries]
+    evidence = module_evidence(tree, nodes)
+    bodies = [node.body for node in nodes]
+    hashes = [
+        "inert"
+        if id(node) in evidence["inert"]
+        else hashlib.sha256(
+            ast.dump(ast.Module(body=body, type_ignores=[]), include_attributes=False).encode()
+        ).hexdigest()
+        for node, body in zip(nodes, bodies)
+    ]
+    try:
+        for node in nodes:
+            node.body = [ast.Pass()]
+        shell = hashlib.sha256(ast.dump(tree, include_attributes=False).encode()).hexdigest()
+    finally:
+        for node, body in zip(nodes, bodies):
+            node.body = body
+    prefix = [""]
+    for value in hashes:
+        prefix.append(hashlib.sha256((prefix[-1] + value).encode()).hexdigest())
+    suffix = [""] * (len(hashes) + 1)
+    for index in range(len(hashes) - 1, -1, -1):
+        suffix[index] = hashlib.sha256((hashes[index] + suffix[index + 1]).encode()).hexdigest()
+    for index, (test, node) in enumerate(zip(entries, nodes)):
+        context = shell + prefix[index] + suffix[index + 1]
+        test["matchers"] = matcher_evidence(node, tree, evidence, context)
     return list(tests.values())
 
 

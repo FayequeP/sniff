@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import picomatch from "picomatch";
-import { type ChangedFile, type FileStatus, git } from "../diff.js";
+import { type ChangedFile, computeDiff, type FileStatus, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
 
 const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
@@ -34,6 +34,7 @@ export interface PySource {
   base: string | null;
   head: string | null;
   firstLine: number;
+  otherChanges?: "python" | "environment" | "unknown";
 }
 
 export interface PythonWeakening {
@@ -46,6 +47,7 @@ export interface PythonWeakeningInput {
   base: string;
   head?: string;
   files: readonly ChangedFile[];
+  changedPaths?: readonly string[];
 }
 
 export interface Discovery {
@@ -104,6 +106,9 @@ interface MatcherFact {
   subject: string;
   kind: string;
   position: number | null;
+  dependencies: boolean;
+  independent: boolean;
+  local: boolean;
 }
 
 interface ParamGroup {
@@ -119,6 +124,7 @@ interface ParamRow {
 interface Located {
   file: string;
   test: PyTest;
+  otherChanges?: "python" | "environment" | "unknown";
 }
 
 type ScanResult = { key: string; tests: PyTest[] } | { key: string; error: string };
@@ -133,6 +139,7 @@ export function pythonWeakening({
   base,
   head,
   files,
+  changedPaths,
 }: PythonWeakeningInput): PythonWeakening {
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
   const sources: PySource[] = [];
@@ -152,16 +159,46 @@ export function pythonWeakening({
       }),
     );
   const python = files.some((file) => file.path.endsWith(".py") || file.oldPath?.endsWith(".py"));
+  const baseConfigs = python ? configs(optional((path) => show(base, path))) : {};
+  const headConfigs = python ? configs(optional(read)) : {};
   const discovered = python
     ? discover({
-        base: configs(optional((path) => show(base, path))),
-        head: configs(optional(read)),
+        base: baseConfigs,
+        head: headConfigs,
       })
     : {};
   if (isScannerError(discovered)) return { findings: [], error: discovered };
   const { base: baseDiscovery = DEFAULT_DISCOVERY, head: headDiscovery = DEFAULT_DISCOVERY } =
     discovered;
   const unverified = Boolean(baseDiscovery.warning || headDiscovery.warning);
+  const paths = changedPaths ?? computeDiff({ cwd: root, base, head }).changedPaths;
+  const represented = new Set(
+    files.flatMap((entry) => [entry.path, ...(entry.oldPath ? [entry.oldPath] : [])]),
+  );
+  const noConfig =
+    !hasPytestConfig(baseConfigs) &&
+    !hasPytestConfig(headConfigs) &&
+    !["PYTEST_PLUGINS", "PYTEST_ADDOPTS", "PYTHONPATH", "PYTHONHOME"].some(
+      (name) => process.env[name],
+    );
+  const isolatedDirectories = new Map<string, boolean>();
+  const isolated = (path: string) => {
+    const directories = path.split("/").slice(0, -1);
+    const directory = directories.join("/");
+    const cached = isolatedDirectories.get(directory);
+    if (cached !== undefined) return cached;
+    const setupFiles = ["conftest.py", "__init__.py", "sitecustomize.py", "usercustomize.py"];
+    for (let index = 0; index < directories.length; index++) {
+      const prefix = directories.slice(0, index + 1).join("/");
+      setupFiles.push(`${prefix}/conftest.py`, `${prefix}/__init__.py`);
+    }
+    const result = setupFiles.every(
+      (name) =>
+        optional((item) => show(base, item))(name) === null && optional(read)(name) === null,
+    );
+    isolatedDirectories.set(directory, result);
+    return result;
+  };
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -180,6 +217,22 @@ export function pythonWeakening({
     if (!wasTest && !nowTest) continue;
     if (unverified && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
+    const others = paths.filter((path) => path !== file.path);
+    const independentFiles =
+      others.length > 0 &&
+      noConfig &&
+      others.every(
+        (path) =>
+          path.endsWith(".py") &&
+          !isPythonConfig(path) &&
+          !["__init__.py", "sitecustomize.py", "usercustomize.py"].includes(basename(path)) &&
+          !basename(path).startsWith("pytest_") &&
+          !isCollected(path, baseDiscovery) &&
+          !isCollected(path, headDiscovery) &&
+          represented.has(path),
+      ) &&
+      isolated(file.path);
+    const environment = noConfig && isolated(file.path);
     sources.push({
       kind: "test",
       path: movedOut ? oldPath : file.path,
@@ -191,6 +244,16 @@ export function pythonWeakening({
       base: wasTest ? show(base, oldPath) : null,
       head: nowTest ? read(file.path) : null,
       firstLine,
+      otherChanges:
+        oldPath !== file.path
+          ? "unknown"
+          : others.length === 0
+            ? environment
+              ? undefined
+              : "environment"
+            : independentFiles
+              ? "python"
+              : "unknown",
     });
   }
   const warnings = new Map<string, WeakeningFinding>();
@@ -331,9 +394,9 @@ function testFindings(
     const before = new Map(baseTests.map((test) => [test.name, test]));
     for (const test of headTests) {
       const old = before.get(test.name);
-      const located = { file: source.path, test };
+      const located = { file: source.path, test, otherChanges: source.otherChanges };
       if (old) {
-        pairs.push([{ file: baseFile, test: old }, located]);
+        pairs.push([{ file: baseFile, test: old, otherChanges: source.otherChanges }, located]);
         before.delete(test.name);
       } else {
         added.set(test.hash, [...(added.get(test.hash) ?? []), located]);
@@ -401,17 +464,20 @@ function testFindings(
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
       });
     }
-    const directLoosening = isDirectLoosening(before.test, test);
+    const directLoosening = isDirectLoosening(before, after);
     if (directLoosening || (test.strict < before.test.strict && test.loose > before.test.loose)) {
       findings.push({
         rule: "assertion_loosened",
-        severity: directLoosening ? "error" : "warning",
+        severity: directLoosening === "proven" ? "error" : "warning",
         file,
         line: test.line,
         test: id,
-        detail: directLoosening
-          ? "an equality assertion was replaced by a weaker direct check of the same expression"
-          : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
+        detail:
+          directLoosening === "proven"
+            ? "an equality assertion was replaced by a weaker direct check of the same expression"
+            : directLoosening === "possible"
+              ? "an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified"
+              : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
       });
     }
     if (test.hash !== before.test.hash && test.assertions === 0) {
@@ -421,18 +487,17 @@ function testFindings(
   return findings;
 }
 
-function isDirectLoosening(before: PyTest, after: PyTest): boolean {
-  if (before.matchers.context !== after.matchers.context) return false;
-  if (
-    [before, after].some(
+function isDirectLoosening(before: Located, after: Located): "proven" | "possible" | null {
+  const tests = [before.test, after.test];
+  const certain =
+    before.test.matchers.context === after.test.matchers.context &&
+    !tests.some(
       (test) =>
         test.skips.length > 0 ||
         test.params.some(
           ({ rows }) => !rows || rows.length === 0 || rows.some((row) => row.skips.length > 0),
         ),
-    )
-  )
-    return false;
+    );
   const bySubject = (facts: MatcherFact[]) => {
     const groups = new Map<string, MatcherFact[]>();
     for (const fact of facts) {
@@ -442,24 +507,60 @@ function isDirectLoosening(before: PyTest, after: PyTest): boolean {
     }
     return groups;
   };
-  const old = bySubject(before.matchers.facts);
-  const current = bySubject(after.matchers.facts);
+  const old = bySubject(before.test.matchers.facts);
+  const current = bySubject(after.test.matchers.facts);
+  let possible = false;
+  const weaker = (first: MatcherFact, second: MatcherFact) =>
+    (first.kind === "equal_truthy" && ["truthy", "not_none"].includes(second.kind)) ||
+    (first.kind === "equal_value" && second.kind === "not_none") ||
+    (first.kind === "method_equal_truthy" && second.kind === "method_truthy");
   for (const [subject, previous] of old) {
     const next = current.get(subject);
-    if (previous.length !== 1 || next?.length !== 1) continue;
+    if (!next) continue;
+    if (previous.length !== 1 || next.length !== 1) {
+      if (
+        previous.some((first) =>
+          next.some(
+            (second) =>
+              weaker(first, second) &&
+              ((first.position !== null && first.position === second.position) ||
+                (previous.filter((fact) => fact.kind === first.kind).length >
+                  next.filter((fact) => fact.kind === first.kind).length &&
+                  previous.filter((fact) => fact.kind === second.kind).length <
+                    next.filter((fact) => fact.kind === second.kind).length)),
+          ),
+        )
+      )
+        possible = true;
+      continue;
+    }
     const first = previous[0];
     const second = next[0];
-    if (!first || !second || first.position === null || first.position !== second.position)
-      continue;
-    if (
-      (first.kind === "equal_truthy" && ["truthy", "not_none"].includes(second.kind)) ||
-      (first.kind === "equal_value" && second.kind === "not_none") ||
-      (first.kind === "method_equal_truthy" && second.kind === "method_truthy")
-    ) {
-      return true;
+    if (!first || !second) continue;
+    if (weaker(first, second)) {
+      if (
+        certain &&
+        before.otherChanges !== "unknown" &&
+        after.otherChanges !== "unknown" &&
+        ((!before.otherChanges && !after.otherChanges) ||
+          (before.otherChanges !== "environment" &&
+            after.otherChanges !== "environment" &&
+            first.independent &&
+            second.independent) ||
+          (before.otherChanges !== "python" &&
+            after.otherChanges !== "python" &&
+            first.local &&
+            second.local)) &&
+        first.dependencies &&
+        second.dependencies &&
+        first.position !== null &&
+        first.position === second.position
+      )
+        return "proven";
+      possible = true;
     }
   }
-  return false;
+  return possible ? "possible" : null;
 }
 
 function newItems(before: readonly string[], after: readonly string[]): string[] {

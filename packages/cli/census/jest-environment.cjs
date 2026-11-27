@@ -31,6 +31,12 @@ module.exports = class CensusEnvironment extends Base {
   constructor(config, context) {
     let setupObserved = false;
     let nativeAssertion = nativeBeforeEnvironment;
+    let activeTest;
+    const nativeAssertionTests = new Set();
+    const observeUnsupported = () => {
+      if (activeTest) nativeAssertionTests.add(activeTest);
+      else nativeAssertion = true;
+    };
     const nativeInstrumentation = typeof registerHooks === "function";
     const hooks = nativeInstrumentation
       ? registerHooks({
@@ -41,7 +47,7 @@ module.exports = class CensusEnvironment extends Base {
                 stack.includes("/node_modules/signal-exit/") &&
                 stack.includes("/node_modules/@jest/transform/");
               if (!stack.includes("Runtime.requireInternalModule") && !jestCacheImport)
-                nativeAssertion = true;
+                observeUnsupported();
             }
             return nextResolve(specifier, context);
           },
@@ -57,18 +63,34 @@ module.exports = class CensusEnvironment extends Base {
     const teardown = this.teardown.bind(this);
     const file = context.testPath;
     const previousFile = process.env.SNIFF_CENSUS_ACTIVE_FILE;
+    const observerKey = Symbol.for("sniff.census.observeUnsupported");
+    const previousObserver = globalThis[observerKey];
+    globalThis[observerKey] = observeUnsupported;
     process.env.SNIFF_CENSUS_ACTIVE_FILE = file;
     this.global.__sniffCensusObserveAssertions = () => {
       setupObserved = true;
     };
     this.teardown = (...args) => {
       hooks?.deregister();
+      if (previousObserver === undefined) delete globalThis[observerKey];
+      else globalThis[observerKey] = previousObserver;
       if (previousFile === undefined) delete process.env.SNIFF_CENSUS_ACTIVE_FILE;
       else process.env.SNIFF_CENSUS_ACTIVE_FILE = previousFile;
       return teardown(...args);
     };
     let observation;
     this.handleTestEvent = (event, state) => {
+      if (event.name === "test_fn_start") {
+        const names = [event.test.name];
+        let parent = event.test.parent;
+        while (parent && parent.name !== "ROOT_DESCRIBE_BLOCK") {
+          names.unshift(parent.name);
+          parent = parent.parent;
+        }
+        activeTest = JSON.stringify(names);
+      }
+      if (["test_fn_success", "test_fn_failure", "test_done"].includes(event.name))
+        activeTest = undefined;
       if (event.name === "run_start") {
         const focused = [];
         const cases = [];
@@ -138,6 +160,7 @@ module.exports = class CensusEnvironment extends Base {
       }
       if (event.name === "run_finish" && observation) {
         observation.nativeAssertion = nativeAssertion;
+        observation.nativeAssertionTests = [...nativeAssertionTests];
         observation.nativeInstrumentation = nativeInstrumentation && setupObserved;
         const name = `${createHash("sha256").update(file).digest("hex")}.json`;
         writeFileSync(join(process.env.SNIFF_CENSUS_OUTPUT, name), JSON.stringify(observation));

@@ -8,6 +8,11 @@ function observe(request) {
       request.replaceAll("\\", "/"),
     )
   ) {
+    const observer = globalThis[Symbol.for("sniff.census.observeUnsupported")];
+    if (typeof observer === "function") {
+      observer();
+      return;
+    }
     const file = process.env.SNIFF_CENSUS_ACTIVE_FILE;
     const key = file ? createHash("sha256").update(file).digest("hex") : "all";
     appendFileSync(join(process.env.SNIFF_CENSUS_OUTPUT, `unsupported-${key}`), "unsupported\n");

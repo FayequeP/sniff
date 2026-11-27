@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCheck } from "../src/check.js";
+import { computeDiff } from "../src/diff.js";
 import {
   analyzePython,
   DEFAULT_DISCOVERY,
@@ -8,6 +9,7 @@ import {
   discover,
   isCollected,
   type PySource,
+  pythonWeakening,
 } from "../src/weakening/py.js";
 
 function readDiscovery(files: (path: string) => string | null): Discovery {
@@ -356,7 +358,7 @@ class CartCase(unittest.TestCase):
     ["is not None", "assert value() == 2", "assert value() is not None"],
     ["unittest truthiness", "self.assertEqual(value(), 0.25)", "self.assertTrue(value())"],
   ])("reports a direct same-subject %s replacement as an error", (_, before, after) => {
-    const source = `class CartCase(TestCase):\n    def test_value(self):\n        ${before}\n`;
+    const source = `import unittest\n\ndef value():\n    return 2\n\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        ${before}\n`;
     const result = analyzePython([test(source, source.replace(before, after))]);
     expect(result.error).toBeNull();
     expect(result.findings).toContainEqual(
@@ -459,8 +461,9 @@ class CartCase(unittest.TestCase):
   });
 
   it("finds a direct replacement when aggregate matcher counts do not change", () => {
-    const before = "def test_value():\n    assert first() == 2\n    assert second()\n";
-    const after = "def test_value():\n    assert first()\n    assert second() == 2\n";
+    const context = "def first():\n    return 2\ndef second():\n    return 1\n";
+    const before = `${context}def test_value():\n    assert first() == 2\n    assert second()\n`;
+    const after = `${context}def test_value():\n    assert first()\n    assert second() == 2\n`;
     const result = analyzePython([test(before, after)]);
     expect(result.error).toBeNull();
     expect(result.findings).toContainEqual(
@@ -476,6 +479,222 @@ class CartCase(unittest.TestCase):
     expect(result.findings).toContainEqual(
       expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
     );
+  });
+
+  it("recognizes an unchanged same-module literal pytest fixture", () => {
+    const before =
+      "import pytest\n@pytest.fixture\ndef value():\n    return 2\ndef test_value(value):\n    assert value == 2\n";
+    const after = before.replace("assert value == 2", "assert value");
+    const result = analyzePython([test(before, after)]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("preserves a direct proof when another test only changes inert literals", () => {
+    const before =
+      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    assert 1 == 1\n";
+    const after = before
+      .replace("assert reading() == 2", "assert reading()")
+      .replace("1 == 1", "2 == 2");
+    const result = analyzePython([test(before, after)]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        rule: "assertion_loosened",
+        severity: "error",
+        test: `${PATH}::test_value`,
+      }),
+    );
+  });
+
+  it.each([
+    [
+      "changed same-module helper",
+      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n",
+      "def reading():\n    return True\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "changed module value",
+      "PRICE = 2\ndef test_value():\n    assert PRICE == 2\n",
+      "PRICE = True\ndef test_value():\n    assert PRICE\n",
+    ],
+    [
+      "changed other test-class helper",
+      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return 2\n    def test_value(self):\n        assert reading() == 2\n",
+      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return True\n    def test_value(self):\n        assert reading()\n",
+    ],
+    [
+      "changed self helper",
+      "class TestInvoice:\n    def reading(self):\n        return 2\n    def test_value(self):\n        assert self.reading() == 2\n",
+      "class TestInvoice:\n    def reading(self):\n        return True\n    def test_value(self):\n        assert self.reading()\n",
+    ],
+    [
+      "custom unittest assertion method",
+      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertEqual(2, 2)\n",
+      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertTrue(2)\n",
+    ],
+    [
+      "imported helper",
+      "from helpers import reading\ndef test_value():\n    assert reading() == 2\n",
+      "from helpers import reading\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "unresolved helper",
+      "def test_value():\n    assert reading() == 2\n",
+      "def test_value():\n    assert reading()\n",
+    ],
+    [
+      "fixture-supplied helper",
+      "def test_value(reading):\n    assert reading() == 2\n",
+      "def test_value(reading):\n    assert reading()\n",
+    ],
+    [
+      "ambiguous rebinding",
+      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert reading() == 2\n",
+      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "wildcard import",
+      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n",
+      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "transitively imported helper",
+      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert reading() == 2\n",
+      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "unknown file read",
+      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert reading() == 2\n",
+      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "unknown operating-system call",
+      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert reading() == 2\n",
+      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "changed sibling test with side effects",
+      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    update(1)\n",
+      "def reading():\n    return 2\ndef test_value():\n    assert reading()\ndef test_other():\n    update(2)\n",
+    ],
+  ])("keeps %s advisory", (_, before, after) => {
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("keeps a changed context advisory even when aggregate matcher counts are unchanged", () => {
+    const before =
+      "def first():\n    return 2\ndef second():\n    return 1\ndef test_value():\n    assert first() == 2\n    assert second()\n";
+    const after = before
+      .replace("return 2", "return True")
+      .replace("assert first() == 2", "assert first()")
+      .replace("assert second()", "assert second() == 2");
+    const result = analyzePython([test(before, after)]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    [
+      "assert reading() == 2\n    assert reading() == 2\n    assert other()",
+      "assert reading()\n    assert reading() == 2\n    assert other() == 2",
+    ],
+    ["assert reading() == 2\n    assert reading()", "assert reading()\n    assert reading() == 2"],
+  ])(
+    "keeps an ambiguous duplicate matcher advisory when aggregate counts are unchanged",
+    (old, current) => {
+      const before = `def test_value():\n    ${old}\n`;
+      const after = `def test_value():\n    ${current}\n`;
+      const result = analyzePython([test(before, after)]);
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+      );
+      expect(result.findings).not.toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      );
+    },
+  );
+
+  it.each([
+    ["unrelated Python source", "error"],
+    ["changed collected Python helper", "warning"],
+    ["changed binary data", "warning"],
+    ["untracked data", "warning"],
+    ["deleted data", "warning"],
+    ["renamed data", "warning"],
+    ["unchanged conftest with changed source", "warning"],
+    ["unchanged pytest config with changed source", "warning"],
+    ["unchanged package initializer with changed source", "warning"],
+    ["changed package initializer", "warning"],
+    ["changed Python startup hook", "warning"],
+    ["unchanged Python startup hook", "warning"],
+    ["unchanged Python startup hook with changed source", "warning"],
+    ["unchanged user startup hook with changed source", "warning"],
+    ["unknown read with changed source", "warning"],
+  ] as const)("uses the complete change inventory for %s", (scenario, severity) => {
+    const project = createRepo();
+    try {
+      const read =
+        scenario === "unknown read with changed source" ? "int(open('value.txt').read())" : "2";
+      const before = `def reading():\n    return ${read}\ndef test_value():\n    assert reading() == 2\n`;
+      project.write(PATH, before);
+      project.write("other.py", "VALUE = 2\n");
+      project.write("test_helpers.py", "VALUE = 2\n");
+      project.write("data.bin", Buffer.from([0, 2]));
+      project.write("data.txt", "2\n");
+      if (scenario === "unchanged conftest with changed source") project.write("conftest.py", "");
+      if (scenario === "unchanged pytest config with changed source")
+        project.write("pytest.ini", "[pytest]\n");
+      if (scenario.includes("package initializer"))
+        project.write("tests/__init__.py", "VALUE = 2\n");
+      if (scenario.includes("Python startup hook"))
+        project.write("sitecustomize.py", "VALUE = 2\n");
+      if (scenario === "unchanged user startup hook with changed source")
+        project.write("usercustomize.py", "VALUE = 2\n");
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      if (scenario === "changed collected Python helper")
+        project.write("test_helpers.py", "VALUE = 3\n");
+      else if (scenario === "changed binary data") project.write("data.bin", Buffer.from([0, 3]));
+      else if (scenario === "untracked data") project.write("new-data.txt", "3\n");
+      else if (scenario === "deleted data") project.remove("data.txt");
+      else if (scenario === "renamed data") project.git("mv", "data.txt", "renamed.txt");
+      else if (scenario === "changed package initializer")
+        project.write("tests/__init__.py", "VALUE = 3\n");
+      else if (scenario === "changed Python startup hook")
+        project.write("sitecustomize.py", "VALUE = 3\n");
+      else if (scenario !== "unchanged Python startup hook")
+        project.write("other.py", "VALUE = 3\n");
+      const diff = computeDiff({ cwd: project.dir, base });
+      if (scenario === "changed binary data") {
+        expect(diff.changedPaths).toContain("data.bin");
+        expect(diff.files.some((file) => file.path === "data.bin")).toBe(false);
+      }
+      const input = { root: project.dir, base, files: diff.files };
+      const explicit = pythonWeakening({ ...input, changedPaths: diff.changedPaths });
+      const discovered = pythonWeakening(input);
+      expect(discovered).toEqual(explicit);
+      expect(explicit.findings).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity,
+          test: `${PATH}::test_value`,
+        }),
+      );
+    } finally {
+      project.cleanup();
+    }
   });
 
   it.each([

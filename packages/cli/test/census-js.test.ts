@@ -564,7 +564,7 @@ describe("Vitest runtime census", () => {
       result.tests
         .filter((test) => test.file.endsWith("mixed.test.js"))
         .map((test) => test.assertions),
-    ).toEqual([null, null]);
+    ).toEqual([1, null]);
     expect(result.tests.find((test) => test.name === "clean")?.assertions).toBe(1);
   }, 30_000);
 
