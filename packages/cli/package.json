@@ -18,7 +18,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "py"
   ],
   "engines": {
     "node": ">=22.12"

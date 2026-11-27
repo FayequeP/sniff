@@ -1,4 +1,46 @@
 {
   "status": "fail",
+  "survivors": [
+    {
+      "file": "app/pricing.py",
+      "line": 9,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 9,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 10,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 10,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 11,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 15,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 16,
+      "mutator": "mutmut"
+    },
+    {
+      "file": "app/pricing.py",
+      "line": 17,
+      "mutator": "mutmut"
+    }
+  ],
   "rules": []
 }
