@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { basename, isAbsolute, join, posix, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
 import type { CallExpression, Node, OptionalCallExpression, TemplateLiteral } from "@babel/types";
@@ -25,6 +27,7 @@ type ProofLookup = (
   from: string,
   specifier: string,
   side: "base" | "head",
+  mode: "import" | "require",
 ) => { path: string; source: string } | "external" | null;
 
 interface Block {
@@ -510,7 +513,8 @@ export function jsWeakening(
     metadataCache.set(side, result);
     return result;
   };
-  const readProofModule: ProofLookup = (from, specifier, side) => {
+  const resolvedCache = new Map<string, string | null>();
+  const readProofModule: ProofLookup = (from, specifier, side, mode) => {
     if (specifier.includes("\0") || isAbsolute(specifier)) return null;
     const { manifests, aliases, uncertain, customResolver, relativeUncertain, paths } =
       metadata(side);
@@ -562,11 +566,36 @@ export function jsWeakening(
     const packageName = specifier.startsWith("@") ? pieces.slice(0, 2).join("/") : pieces[0];
     if (!packageName) return null;
     const resolved = () => {
+      const key = JSON.stringify([from, specifier, mode]);
+      if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null;
+      let result: string | null = null;
       try {
-        return realpathSync(createRequire(join(diff.root, from)).resolve(specifier));
+        const path = join(diff.root, from);
+        const target =
+          mode === "require"
+            ? createRequire(path).resolve(specifier)
+            : fileURLToPath(
+                execFileSync(
+                  process.execPath,
+                  [
+                    "--experimental-import-meta-resolve",
+                    "--input-type=module",
+                    "--eval",
+                    "process.stdout.write(import.meta.resolve(process.argv[1],process.argv[2]))",
+                    "--",
+                    specifier,
+                    pathToFileURL(path).href,
+                  ],
+                  { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 },
+                ),
+              );
+        result = realpathSync(target);
       } catch {
+        resolvedCache.set(key, null);
         return null;
       }
+      resolvedCache.set(key, result);
+      return result;
     };
     const local = manifests.filter(({ data }) => data.name === packageName);
     if (local.length > 1) return null;
@@ -694,9 +723,9 @@ export function analyzeJsTests(
             file.base,
             basePath,
             (specifier) => readModule?.(basePath, specifier, "base") ?? null,
-            (specifier) =>
+            (specifier, mode) =>
               readProofModule
-                ? readProofModule(basePath, specifier, "base")
+                ? readProofModule(basePath, specifier, "base", mode)
                 : isLocalSpecifier(specifier)
                   ? (readModule?.(basePath, specifier, "base") ?? null)
                   : null,
@@ -708,9 +737,9 @@ export function analyzeJsTests(
             file.head,
             file.path,
             (specifier) => readModule?.(file.path, specifier, "head") ?? null,
-            (specifier) =>
+            (specifier, mode) =>
               readProofModule
-                ? readProofModule(file.path, specifier, "head")
+                ? readProofModule(file.path, specifier, "head", mode)
                 : isLocalSpecifier(specifier)
                   ? (readModule?.(file.path, specifier, "head") ?? null)
                   : null,
@@ -2351,7 +2380,7 @@ function parseProof(
 function hasModuleDependency(
   node: Node,
   staticImports = true,
-  external?: (specifier: string) => boolean,
+  external?: (specifier: string, mode: "import" | "require") => boolean,
 ): boolean {
   if (
     staticImports &&
@@ -2361,8 +2390,11 @@ function hasModuleDependency(
   )
     return true;
   let source: Node | undefined;
-  if (node.type === "ImportExpression") source = node.source;
-  else if (node.type === "TSExternalModuleReference") source = node.expression;
+  let mode: "import" | "require" = "require";
+  if (node.type === "ImportExpression") {
+    source = node.source;
+    mode = "import";
+  } else if (node.type === "TSExternalModuleReference") source = node.expression;
   else if (
     node.type === "CallExpression" &&
     ((node.callee.type === "Identifier" && node.callee.name === "require") ||
@@ -2373,9 +2405,14 @@ function hasModuleDependency(
         ((node.callee.property.type === "Identifier" && node.callee.property.name === "require") ||
           (node.callee.property.type === "StringLiteral" &&
             node.callee.property.value === "require"))))
-  )
+  ) {
     source = node.arguments[0];
-  if (source && (staticImports || source.type !== "StringLiteral" || !external?.(source.value)))
+    if (node.callee.type === "Import") mode = "import";
+  }
+  if (
+    source &&
+    (staticImports || source.type !== "StringLiteral" || !external?.(source.value, mode))
+  )
     return true;
   return [...children(node)].some((child) => hasModuleDependency(child, staticImports, external));
 }
@@ -2397,7 +2434,10 @@ function scan(
   source: string,
   path: string,
   readModule: (specifier: string) => { path: string; source: string } | null,
-  readProofModule: (specifier: string) => { path: string; source: string } | "external" | null,
+  readProofModule: (
+    specifier: string,
+    mode: "import" | "require",
+  ) => { path: string; source: string } | "external" | null,
 ): Scan {
   const parsed = parseProof(source, path);
   if ("error" in parsed) return parsed;
@@ -3706,7 +3746,11 @@ function scan(
   let complete =
     ranges.length === excluded.size &&
     !hasCustomAssertions(program) &&
-    !hasModuleDependency(program, false, (specifier) => readProofModule(specifier) === "external");
+    !hasModuleDependency(
+      program,
+      false,
+      (specifier, mode) => readProofModule(specifier, mode) === "external",
+    );
   if (program.type === "Program") {
     for (const statement of program.body) {
       const source =
@@ -3716,7 +3760,7 @@ function scan(
             ? statement.source
             : null;
       if (!source) continue;
-      const module = readProofModule(source.value);
+      const module = readProofModule(source.value, "import");
       if (module === "external") continue;
       if (!module) {
         complete = false;
