@@ -96,7 +96,7 @@ describe("round-seven weakening regressions", () => {
       { path: "other.test.mjs", base: anchor, head: anchor + loop },
     ]);
     expect(rules(generated)).toContainEqual(warning);
-    expect(generated.some((finding) => finding.severity === "error")).toBe(false);
+    expect(rules(generated)).toContainEqual({ rule: "test_file_deleted", severity: "error" });
     expect(
       rules(analyzeJsTests([{ path: "old.test.mjs", base: literal, head: null }])),
     ).toContainEqual({ rule: "test_file_deleted", severity: "error" });

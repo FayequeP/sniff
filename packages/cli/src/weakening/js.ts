@@ -510,14 +510,7 @@ export function analyzeJsTests(
   }
 
   for (const { path, head, blocks } of pairs) {
-    let gone = lost.get(path) ?? [];
-    if (
-      gone.length > 0 &&
-      pairs.some((other) => other.path !== path && other.head?.generatedLine != null)
-    ) {
-      warn(path, 1, null, "test registrations generated in another file");
-      gone = [];
-    }
+    const gone = lost.get(path) ?? [];
     for (const test of gone) {
       if (test.counts === null) warn(path, test.line, test.id, "test callback");
       for (const part of test.counts?.unverified ?? []) {
@@ -2438,6 +2431,11 @@ function measure(
       const root = memberPath(node.callee)?.[0];
       const imported = root && !shadowed.has(root) ? importedHelpers.get(root) : undefined;
       if (root && imported) counts.imports.set(root, imported);
+      for (const argument of node.arguments) {
+        const name = memberPath(argument)?.[0];
+        const binding = name && !shadowed.has(name) ? importedHelpers.get(name) : undefined;
+        if (name && binding) counts.imports.set(name, binding);
+      }
       if (
         root &&
         importedHelpers.has(root) &&
