@@ -71,6 +71,9 @@ describe("round-eleven weakening regressions", () => {
     expect(
       errors(scan(anchor + each("[,5,8]", "i"), anchor + each("[,5,8]", "i", "test.skip"))),
     ).toEqual(["test_skipped:error", "test_skipped:error"]);
+    expect(
+      scan(anchor + each("[5,8]", "i"), anchor + each("[5,8]", "i", "test.skipIf(flag)")),
+    ).toEqual(["weakening_unverified:warning"]);
   });
 
   it("detects a removed known generated row without mistaking renames or moves", () => {

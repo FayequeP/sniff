@@ -718,7 +718,15 @@ export function analyzeJsTests(
       ) {
         warn(path, block.line, block.id, "parameterized table");
       }
-      if (old?.skipMayRun || block.skipMayRun) warn(path, block.line, block.id, "conditional skip");
+      if (old?.skipMayRun || block.skipMayRun) {
+        const test = head.tests.find((item) => item.chain.at(-1) === block);
+        warn(
+          path,
+          block.line,
+          test?.virtual ? (test.parameterized?.template ?? null) : block.id,
+          "conditional skip",
+        );
+      }
       if (block.skip && !block.skipMayRun && !uncertainPairing) {
         const stopped = head.tests.filter((test) => {
           const previous = before.get(test);
