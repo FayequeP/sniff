@@ -42,7 +42,7 @@ jobs:
         run: |
           draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.draft' 2>/dev/null || true)
           if [[ "$draft" != true && "$draft" != false ]]; then
-            echo '::warning::Could not determine the PR draft status; running the full matrix.'
+            echo '::warning::Could not determine the PR draft status; treating the PR as ready for review.'
             draft=false
           fi
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
