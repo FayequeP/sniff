@@ -44,6 +44,65 @@ describe("round-twenty-five change-set proof boundary", () => {
     }
   });
 
+  it.each([
+    ["binary change", (repo: Repo) => repo.write("data.bin", Buffer.from([0, 1, 2]))],
+    ["binary untracked addition", (repo: Repo) => repo.write("new.bin", Buffer.from([0, 9]))],
+    ["deleted non-module file", (repo: Repo) => repo.remove("settings.json")],
+    [
+      "module renamed to a non-module name",
+      (repo: Repo) => {
+        repo.remove("helper.js");
+        repo.write("helper.json", "export const value=1;");
+      },
+    ],
+    [
+      "non-module renamed to a module name",
+      (repo: Repo) => {
+        repo.remove("settings.json");
+        repo.write("settings.js", '{"price":2}');
+      },
+    ],
+    [
+      "near-module extension .mjsx",
+      (repo: Repo) => repo.write("helper.mjsx", "export const value=1;"),
+    ],
+    [
+      "near-module extension .ctsx",
+      (repo: Repo) => repo.write("helper.ctsx", "export const value=1;"),
+    ],
+  ])("warns for a change outside the module allowlist: %s", (_, change) => {
+    const repo = createRepo();
+    try {
+      repo.write("data.bin", Buffer.from([0, 1]));
+      repo.write("settings.json", '{"price":2}');
+      repo.write("helper.js", "export const value=1;");
+      repo.write("invoice.test.mjs", test("toEqual(2)"));
+      const base = repo.commit("base");
+      change(repo);
+      repo.write("invoice.test.mjs", test("toBeTruthy()"));
+      checkBoth(repo, base, "warning");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it.each(["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"])(
+    "keeps a loss blocking when only an unrelated .%s module changes",
+    (extension) => {
+      const repo = createRepo();
+      try {
+        repo.write(`other.${extension}`, "export const other=1;");
+        repo.write("invoice.test.mjs", test("toEqual(2)"));
+        const base = repo.commit("base");
+        repo.write(`other.${extension}`, "export const other=2;");
+        repo.write("invoice.test.mjs", test("toBeTruthy()"));
+        checkBoth(repo, base, "error");
+      } finally {
+        repo.cleanup();
+      }
+    },
+  );
+
   it("keeps a loss blocking when only an unrelated module file changes", () => {
     const repo = createRepo();
     try {
