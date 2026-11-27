@@ -1,0 +1,480 @@
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runPytestCensus } from "../src/census/pytest.js";
+
+const hasPytest = spawnSync("python3", ["-c", "import pytest"], { encoding: "utf8" }).status === 0;
+const hasFocusPlugins =
+  spawnSync("python3", ["-c", "import pytest_only.plugin, pytest_autofocus.plugin"], {
+    encoding: "utf8",
+  }).status === 0;
+let root: string;
+
+function projectFile(path: string, source: string): void {
+  const file = join(root, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, source);
+}
+
+function run(files = ["project/tests/test_example.py"]) {
+  return runPytestCensus({ root, cwd: join(root, "project"), files });
+}
+
+afterEach(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+});
+
+describe.skipIf(!hasPytest)("pytest census with the real runner", { timeout: 30_000 }, () => {
+  function setup(source: string): void {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    projectFile("project/tests/test_example.py", source);
+  }
+
+  it("counts rewritten assertions across setup, parametrized calls, teardown, and helpers", () => {
+    setup(`import pytest
+from helpers import check_value
+
+@pytest.fixture
+def data():
+    assert 1 == 1
+    yield 2
+    assert 3 == 3
+
+@pytest.mark.parametrize("value", [2, 3])
+def test_value(data, value):
+    check_value(value)
+    assert data == 2
+
+def test_no_assertions():
+    pass
+`);
+    projectFile("project/tests/helpers.py", "def check_value(value):\n    assert value > 0\n");
+    projectFile("project/tests/test_unrelated.py", "raise RuntimeError('must not run')\n");
+    const result = run();
+    expect(result).toMatchObject({ state: "ok", reason: null, focused: [] });
+    expect(result.tests).toEqual([
+      {
+        file: "project/tests/test_example.py",
+        name: "test_value[2]",
+        status: "passed",
+        assertions: 4,
+        line: 10,
+      },
+      {
+        file: "project/tests/test_example.py",
+        name: "test_value[3]",
+        status: "passed",
+        assertions: 4,
+        line: 10,
+      },
+      {
+        file: "project/tests/test_example.py",
+        name: "test_no_assertions",
+        status: "passed",
+        assertions: 0,
+        line: 15,
+      },
+    ]);
+  });
+
+  it("records skips and xfails without treating either as zero assertions", () => {
+    setup(`import pytest
+
+@pytest.mark.skip(reason="later")
+def test_skip():
+    assert False
+
+@pytest.mark.xfail(reason="known")
+def test_xfail():
+    assert False
+
+@pytest.mark.xfail(reason="known")
+def test_xpass():
+    assert True
+`);
+    const result = run();
+    expect(result.state).toBe("ok");
+    expect(
+      result.tests.map(({ name, status, assertions }) => ({ name, status, assertions })),
+    ).toEqual([
+      { name: "test_skip", status: "skipped", assertions: null },
+      { name: "test_xfail", status: "skipped", assertions: null },
+      { name: "test_xpass", status: "skipped", assertions: null },
+    ]);
+  });
+
+  it.each([
+    ["call", "def test_failure():\n    assert False\n"],
+    [
+      "setup",
+      "import pytest\n@pytest.fixture\ndef setup():\n    assert False\ndef test_failure(setup):\n    pass\n",
+    ],
+    [
+      "teardown",
+      "import pytest\n@pytest.fixture\ndef setup():\n    yield\n    assert False\ndef test_failure(setup):\n    pass\n",
+    ],
+  ])("reports a genuine %s failure", (_phase, source) => {
+    setup(source);
+    const result = run();
+    expect(result).toMatchObject({
+      state: "failed",
+      reason: expect.stringMatching(/failure/),
+      tests: [{ status: "failed" }],
+    });
+  });
+
+  it("fails closed when collection fails", () => {
+    setup("import missing_census_test_dependency\n\ndef test_never():\n    pass\n");
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/collection/),
+    });
+  });
+
+  it.each([
+    ["missing fixture", "def test_missing(not_an_installed_fixture):\n    pass\n"],
+    [
+      "missing runtime dependency",
+      "def test_missing():\n    import missing_census_runtime_dependency\n",
+    ],
+  ])("treats a %s as an infrastructure problem", (_kind, source) => {
+    setup(source);
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/dependency or pytest fixture/),
+    });
+  });
+
+  it("fails closed when configuration deselects a test", () => {
+    setup("def test_keep():\n    assert True\n\ndef test_remove():\n    assert True\n");
+    projectFile("project/pytest.ini", "[pytest]\naddopts = -k keep\n");
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/deselected|filtered/),
+    });
+  });
+
+  it("fails closed without inventing focus evidence for a custom selection hook", () => {
+    setup(
+      "import pytest\n@pytest.mark.focus\ndef test_focus():\n    assert True\ndef test_other():\n    assert True\n",
+    );
+    projectFile(
+      "project/pytest.ini",
+      "[pytest]\naddopts = -p no:only -p no:autofocus\nmarkers =\n    focus: selected by a custom hook\n",
+    );
+    projectFile(
+      "project/conftest.py",
+      `def pytest_collection_modifyitems(config, items):
+    selected = [item for item in items if item.get_closest_marker("focus")]
+    if selected:
+        config.hook.pytest_deselected(items=[item for item in items if item not in selected])
+        items[:] = selected
+`,
+    );
+    expect(run()).toMatchObject({
+      state: "unverified",
+      focused: [],
+      reason: expect.stringMatching(/focus markers cannot be verified/),
+    });
+  });
+
+  it.skipIf(!hasFocusPlugins)(
+    "reports focus observed through the installed pytest-only plugin",
+    () => {
+      setup("import pytest\n@pytest.mark.only\ndef test_focus():\n    assert True\n");
+      projectFile("project/pytest.ini", "[pytest]\naddopts = -p no:autofocus\n");
+      expect(run()).toMatchObject({
+        state: "ok",
+        focused: [{ file: "project/tests/test_example.py", name: "test_focus", line: 2 }],
+      });
+    },
+  );
+
+  it.skipIf(!hasFocusPlugins)(
+    "reports autofocus evidence while preserving incomplete collection",
+    () => {
+      setup(
+        "import pytest\n@pytest.mark.focus\ndef test_focus():\n    assert True\ndef test_other():\n    assert True\n",
+      );
+      projectFile("project/pytest.ini", "[pytest]\naddopts = -p no:only --auto-focus\n");
+      expect(run()).toMatchObject({
+        state: "unverified",
+        reason: expect.stringMatching(/deselected|filtered/),
+        focused: [{ file: "project/tests/test_example.py", name: "test_focus", line: 2 }],
+      });
+    },
+  );
+
+  it("fails closed when setup-only mode omits a test call", () => {
+    setup("def test_never():\n    assert True\n");
+    projectFile("project/pytest.ini", "[pytest]\naddopts = --setup-only\n");
+    expect(run()).toMatchObject({ state: "unverified", reason: expect.stringMatching(/phase/) });
+  });
+
+  it("accepts an empty file only when pytest actually collects it", () => {
+    setup("value = 1\n");
+    expect(run()).toEqual({ tests: [], focused: [], state: "ok", reason: null });
+  });
+
+  it("does not trust stale bytecode from an earlier ordinary pytest run", () => {
+    setup("def test_cached():\n    assert True\n    assert 2 == 2\n");
+    const cwd = join(root, "project");
+    const prior = spawnSync("python3", ["-m", "pytest", "-q", "tests/test_example.py"], {
+      cwd,
+      encoding: "utf8",
+    });
+    expect(prior.status).toBe(0);
+    expect(existsSync(join(cwd, "tests/__pycache__"))).toBe(true);
+    expect(run()).toMatchObject({ state: "ok", tests: [{ assertions: 2 }] });
+  });
+
+  it("rejects a Python interpreter that ignores the isolated bytecode cache", () => {
+    setup("def test_cached():\n    assert True\n");
+    const found = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
+      encoding: "utf8",
+    });
+    expect(found.status).toBe(0);
+    projectFile(
+      "project/.venv/bin/python",
+      `#!/bin/sh\nexec ${JSON.stringify(found.stdout.trim())} -E "$@"\n`,
+    );
+    chmodSync(join(root, "project/.venv/bin/python"), 0o755);
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/isolated assertion cache/),
+    });
+  });
+
+  it("rejects pytest releases that cannot isolate rewritten bytecode", () => {
+    setup("def test_cached():\n    assert True\n");
+    projectFile("project/pytest.py", '__version__ = "5.2.4"\n');
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/pytest 5\.3/),
+    });
+  });
+
+  it("marks unrewritten test modules and helper assertions as unverified", () => {
+    setup('"""PYTEST_DONT_REWRITE"""\ndef test_plain():\n    assert True\n');
+    expect(run()).toMatchObject({
+      state: "unverified",
+      tests: [{ assertions: null }],
+      reason: expect.stringMatching(/rewrit/),
+    });
+  });
+
+  it("does not count pytest.raises, unittest checks, or explicit AssertionError checks as zero", () => {
+    setup(`import pytest
+import unittest
+from functools import partial
+
+expect_error = partial(pytest.raises, ValueError)
+
+def test_raises():
+    with pytest.raises(ValueError):
+        raise ValueError()
+
+class TestUnittest(unittest.TestCase):
+    def test_equal(self):
+        self.assertEqual(1, 1)
+
+def test_explicit():
+    if False:
+        raise AssertionError()
+
+def test_indirect_raises():
+    with expect_error():
+        raise ValueError()
+
+def test_rewritten():
+    assert True
+`);
+    const result = run();
+    expect(result.state).toBe("ok");
+    expect(result.reason).toMatch(/not counted/);
+    expect(result.tests.map((test) => test.assertions)).toEqual([null, null, null, null, 1]);
+  });
+
+  it("keeps test identity while marking unrewritten helper counts unavailable", () => {
+    setup("from app.helper import check\n\ndef test_helper():\n    check()\n");
+    projectFile("project/app/helper.py", "def check():\n    assert True\n");
+    expect(run()).toMatchObject({
+      state: "ok",
+      tests: [{ assertions: null }],
+      reason: expect.stringMatching(/rewrit/),
+    });
+  });
+
+  it("still reports a genuine failing test when another assertion count is unavailable", () => {
+    setup(
+      "import pytest\n\ndef test_raises():\n    with pytest.raises(ValueError):\n        raise ValueError()\n\ndef test_failure():\n    assert False\n",
+    );
+    expect(run()).toMatchObject({
+      state: "failed",
+      tests: [
+        { name: "test_raises", status: "passed", assertions: null },
+        { name: "test_failure", status: "failed" },
+      ],
+    });
+  });
+
+  it("fails closed when test execution continues in another thread", () => {
+    setup(
+      "import threading\n\ndef test_thread():\n    worker = threading.Thread(target=lambda: None)\n    worker.start()\n    worker.join()\n",
+    );
+    expect(run()).toMatchObject({ state: "unverified", reason: expect.stringMatching(/thread/) });
+  });
+
+  it("fails closed when a test starts a subprocess", () => {
+    setup(
+      "import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, '-c', 'assert True'], check=True)\n",
+    );
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess/),
+    });
+  });
+
+  it("fails closed when asynchronous code runs inside a test", () => {
+    setup(
+      "import asyncio\n\nasync def check():\n    assert True\n\ndef test_async():\n    asyncio.run(check())\n",
+    );
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/asynchronous/),
+    });
+  });
+
+  it("does not disable an explicitly optimized Python environment", () => {
+    setup("def test_optimized():\n    assert True\n");
+    const original = process.env.PYTHONOPTIMIZE;
+    process.env.PYTHONOPTIMIZE = "1";
+    try {
+      expect(run()).toMatchObject({
+        state: "unverified",
+        reason: expect.stringMatching(/optimized Python/),
+      });
+    } finally {
+      if (original === undefined) delete process.env.PYTHONOPTIMIZE;
+      else process.env.PYTHONOPTIMIZE = original;
+    }
+  });
+
+  it("reuses the original project virtualenv but rejects editable code imported from the dirty checkout", (context) => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    const origin = join(root, "original");
+    const snapshot = join(root, "snapshot");
+    const originalProject = join(origin, "project");
+    const snapshotProject = join(snapshot, "project");
+    projectFile(
+      "original/project/setup.py",
+      'from setuptools import setup\nsetup(name="sniff-census-editable", version="0.0.1", packages=["census_editable"], package_dir={"": "src"})\n',
+    );
+    projectFile("original/project/src/census_editable/__init__.py", 'VALUE = "dirty"\n');
+    projectFile("snapshot/project/src/census_editable/__init__.py", 'VALUE = "snapshot"\n');
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      "def test_environment():\n    assert True\n",
+    );
+
+    const created = spawnSync(
+      "python3",
+      ["-m", "venv", "--system-site-packages", join(origin, ".venv")],
+      { encoding: "utf8" },
+    );
+    expect(created.status, created.stderr).toBe(0);
+    const python = join(origin, ".venv/bin/python");
+    const backend = spawnSync(python, ["-c", "import pip, setuptools, wheel"], {
+      encoding: "utf8",
+    });
+    if (backend.status !== 0) context.skip();
+    const probe = "import pathlib, pytest; print(pathlib.Path(pytest.__file__).parent.parent)";
+    const sourceSite = spawnSync("python3", ["-c", probe], { encoding: "utf8" });
+    const targetSite = spawnSync(python, ["-c", "import site; print(site.getsitepackages()[0])"], {
+      encoding: "utf8",
+    });
+    expect(sourceSite.status, sourceSite.stderr).toBe(0);
+    expect(targetSite.status, targetSite.stderr).toBe(0);
+    for (const entry of readdirSync(sourceSite.stdout.trim())) {
+      if (/^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments)(?:$|-)|^py\.py$/.test(entry)) {
+        cpSync(join(sourceSite.stdout.trim(), entry), join(targetSite.stdout.trim(), entry), {
+          recursive: true,
+        });
+      }
+    }
+    const installed = spawnSync(
+      python,
+      ["-m", "pip", "install", "--no-build-isolation", "--no-deps", "-e", originalProject],
+      { encoding: "utf8" },
+    );
+    expect(installed.status, installed.stderr).toBe(0);
+    const request = {
+      root: snapshot,
+      cwd: snapshotProject,
+      originRoot: origin,
+      files: ["project/tests/test_example.py"],
+    };
+    expect(runPytestCensus(request)).toMatchObject({ state: "ok", tests: [{ assertions: 1 }] });
+
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
+    );
+    expect(runPytestCensus(request)).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/original checkout/),
+    });
+    projectFile("original/project/.venv/bin/python", "#!/bin/sh\nexit 1\n");
+    chmodSync(join(originalProject, ".venv/bin/python"), 0o755);
+    expect(runPytestCensus(request)).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/Python environment/),
+    });
+  }, 60_000);
+});
+
+describe("pytest census input and environment validation", () => {
+  it("rejects missing, escaping, and non-POSIX selected paths", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    projectFile("project/tests/test_example.py", "def test_a():\n    pass\n");
+    for (const path of [
+      "../outside.py",
+      "project/tests/missing.py",
+      "project\\tests\\test_example.py",
+    ]) {
+      expect(run([path]).state).toBe("unverified");
+    }
+  });
+
+  it("does not fall back to another Python when the project environment cannot run pytest", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    projectFile("project/tests/test_example.py", "def test_a():\n    pass\n");
+    projectFile("project/.venv/bin/python", "#!/bin/sh\nexit 1\n");
+    chmodSync(join(root, "project/.venv/bin/python"), 0o755);
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/Python environment/),
+    });
+  });
+
+  it("does not fall back when a project virtualenv is present but has no interpreter", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    projectFile("project/tests/test_example.py", "def test_a():\n    pass\n");
+    mkdirSync(join(root, "project/.venv"));
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/no usable Python interpreter/),
+    });
+  });
+});

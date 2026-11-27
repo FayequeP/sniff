@@ -167,11 +167,13 @@
               "test_file_deleted",
               "test_deleted",
               "test_skipped",
+              "test_todo",
               "test_focused",
               "assertions_removed",
               "assertion_loosened",
               "no_assertions",
-              "test_config_changed"
+              "test_config_changed",
+              "census_unverified"
             ]
           },
           "severity": {
@@ -209,6 +211,323 @@
           "detail"
         ]
       }
+    },
+    "census": {
+      "type": "object",
+      "properties": {
+        "assertionContract": {
+          "type": "object",
+          "properties": {
+            "vitest": {
+              "type": "string",
+              "const": "expect"
+            },
+            "jest": {
+              "type": "string",
+              "const": "expect"
+            },
+            "pytest": {
+              "type": "string",
+              "const": "rewritten_assert"
+            },
+            "otherAssertions": {
+              "type": "string",
+              "const": "advisory_only"
+            },
+            "nullCount": {
+              "type": "string",
+              "const": "unobservable"
+            },
+            "comparison": {
+              "type": "string",
+              "const": "positive_base_only"
+            }
+          },
+          "required": [
+            "vitest",
+            "jest",
+            "pytest",
+            "otherAssertions",
+            "nullCount",
+            "comparison"
+          ]
+        },
+        "base": {
+          "type": "object",
+          "properties": {
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "skipped",
+                      "todo"
+                    ]
+                  },
+                  "assertions": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "status",
+                  "assertions",
+                  "line"
+                ]
+              }
+            },
+            "focused": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "line"
+                ]
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "failed",
+                "unverified"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unverified": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "tests",
+            "focused",
+            "state",
+            "reason"
+          ]
+        },
+        "head": {
+          "type": "object",
+          "properties": {
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "skipped",
+                      "todo"
+                    ]
+                  },
+                  "assertions": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "status",
+                  "assertions",
+                  "line"
+                ]
+              }
+            },
+            "focused": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "line"
+                ]
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "failed",
+                "unverified"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unverified": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "tests",
+            "focused",
+            "state",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "assertionContract",
+        "base",
+        "head"
+      ]
     },
     "skipped": {
       "type": "array",
@@ -248,7 +567,9 @@
                 "engine_missing",
                 "engine_failed",
                 "budget_exceeded",
-                "git"
+                "git",
+                "census_unverified",
+                "test_failed"
               ]
             },
             "message": {
