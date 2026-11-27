@@ -192,11 +192,16 @@ describe("round-fifteen advisory boundary", () => {
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
           const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
-          if (scenario === "loosened" || scenario === "direct skip")
-            expect(verdict.status).toBe("fail");
+          if (scenario === "direct skip") expect(verdict.status).toBe("fail");
           else {
             expect(verdict.status).not.toBe("fail");
             expect(verdict.weakening.some((item) => item.severity === "warning")).toBe(true);
+            if (scenario === "loosened") {
+              expect(verdict.weakening).toContainEqual(
+                expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+              );
+              expect(verdict.weakening.some((item) => item.severity === "error")).toBe(false);
+            }
           }
         }
       } finally {

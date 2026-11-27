@@ -15,6 +15,9 @@ const warn = (before: string, after: string) => {
   expect(result.some((item) => item.endsWith(":warning"))).toBe(true);
   expect(result.some((item) => item.endsWith(":error"))).toBe(false);
 };
+const error = (before: string, after: string) => {
+  expect(findings(before, after)).toContain("assertion_loosened:error");
+};
 
 describe("round-nineteen subject bindings", () => {
   it("warns when a late alias assignment changes to a predicate", () => {
@@ -24,9 +27,9 @@ describe("round-nineteen subject bindings", () => {
     );
   });
 
-  it("warns even for a real loss when a let subject is reassigned", () => {
+  it("blocks a real loss when the reassignment is unchanged", () => {
     const setup = `${price}let checked;checked=price;`;
-    warn(
+    error(
       test(`${setup}expect(checked).toEqual(2);`),
       test(`${setup}expect(checked).toBeTruthy();`),
     );
@@ -38,20 +41,20 @@ describe("round-nineteen subject bindings", () => {
     "checked++;",
     "[checked]=[price];",
     "({checked}={checked:price});",
-  ])("warns when an initialized subject is written: %s", (write) => {
+  ])("blocks a matcher loss when the subject write is unchanged: %s", (write) => {
     const setup = `${price}let checked=price;${write}`;
-    warn(
+    error(
       test(`${setup}expect(checked).toEqual(2);`),
       test(`${setup}expect(checked).toBeDefined();`),
     );
     const outside = "let checked=0;eval('checked=Number(process.env.PRICE)');";
-    warn(
+    error(
       `${outside}${test("expect(checked).toEqual(2);")}`,
       `${outside}${test("expect(checked).toBeDefined();")}`,
     );
   });
 
-  it("warns when a declaration initializer or kind changes", () => {
+  it("warns for changed initializers or declaration kinds but ignores whitespace", () => {
     warn(
       test(`${price}const checked=Number(process.env.PRICE);expect(checked).toEqual(2);`),
       test(`${price}const checked=Number(process.env.PRICE)===2;expect(checked).toBeTruthy();`),
@@ -60,7 +63,7 @@ describe("round-nineteen subject bindings", () => {
       test("const checked=Number(process.env.PRICE);expect(checked).toEqual(2);"),
       test("let checked=Number(process.env.PRICE);expect(checked).toBeDefined();"),
     );
-    warn(
+    error(
       test("const checked=Number(process.env.PRICE);expect(checked).toEqual(2);"),
       test("const checked=Number( process.env.PRICE );expect(checked).toBeDefined();"),
     );
@@ -116,14 +119,14 @@ describe("round-nineteen subject bindings", () => {
     },
   );
 
-  it("warns when a hook or direct eval may reassign the subject", () => {
+  it("blocks a matcher loss when a hook or direct eval is unchanged", () => {
     const outer = "let checked=0;beforeEach(()=>{checked=Number(process.env.PRICE);});";
-    warn(
+    error(
       `${outer}${test("expect(checked).toEqual(2);")}`,
       `${outer}${test("expect(checked).toBeDefined();")}`,
     );
     const setup = "let checked=Number(process.env.PRICE);eval('checked=2');";
-    warn(
+    error(
       test(`${setup}expect(checked).toEqual(2);`),
       test(`${setup}expect(checked).toBeDefined();`),
     );
@@ -135,30 +138,30 @@ describe("round-nineteen subject bindings", () => {
       test(`${price}let checked;checked=price===2?2:9;expect(checked+0).toBeDefined();`),
     );
     const object = "const object={value:Number(process.env.PRICE)};";
-    warn(
+    error(
       test(`${object}let key;key='value';expect(object[key]).toEqual(2);`),
       test(`${object}let key;key='value';expect(object[key]).toBeDefined();`),
     );
   });
 
-  it("warns when a member subject may have been mutated", () => {
+  it("blocks a matcher loss when member writes are unchanged", () => {
     const declaration = "const object={value:Number(process.env.PRICE)};";
-    warn(
+    error(
       test(`${declaration}object.value=2;expect(object.value).toEqual(2);`),
       test(`${declaration}object.value=2;expect(object.value).toBeDefined();`),
     );
     const computed = `${declaration}const key='value';object[key]=2;`;
-    warn(
+    error(
       test(`${computed}expect(object[key]).toEqual(2);`),
       test(`${computed}expect(object[key]).toBeDefined();`),
     );
   });
 
-  it("warns when a subject identifier has no known declaration", () => {
-    warn(test("expect(missing()).toEqual(2);"), test("expect(missing()).toBeDefined();"));
+  it("blocks a matcher loss on unchanged subject text without binding analysis", () => {
+    error(test("expect(missing()).toEqual(2);"), test("expect(missing()).toBeDefined();"));
   });
 
-  it("requires imported bindings to resolve to the same unchanged declaration", () => {
+  it("requires unchanged imported context but does not track binding writes", () => {
     const before = `import {checked} from './checked';${test("expect(checked).toEqual(2);")}`;
     const after = `import {checked} from './checked';${test("expect(checked).toBeTruthy();")}`;
     const versions = [{ path: "invoice.test.mjs", base: before, head: after }];
@@ -181,21 +184,25 @@ describe("round-nineteen subject bindings", () => {
       })),
     ).toContainEqual(expect.objectContaining({ rule: "assertion_loosened", severity: "error" }));
     expect(analyzeJsTests(versions).some((item) => item.severity === "error")).toBe(false);
-    for (const source of [
-      "export {checked} from './other';",
-      "export let checked=2;checked=3;",
-      "export function checked(){return 2};eval('checked=()=>3');",
-    ]) {
-      const uncertain = analyzeJsTests(versions, () => ({ path: "checked.mjs", source }));
-      expect(uncertain.some((item) => item.severity === "warning")).toBe(true);
-      expect(uncertain.some((item) => item.severity === "error")).toBe(false);
+    for (const [source, severity] of [
+      ["export {checked} from './other';", "warning"],
+      ["export let checked=2;checked=3;", "error"],
+      ["export function checked(){return 2};eval('checked=()=>3');", "error"],
+    ] as const) {
+      const result = analyzeJsTests(versions, () => ({ path: "checked.mjs", source }));
+      expect(result).toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity }),
+      );
+      expect(
+        result.some((item) => item.severity === (severity === "error" ? "warning" : "error")),
+      ).toBe(false);
     }
   });
 
-  it("keeps aliases advisory when another test declares the same name", () => {
+  it("blocks unchanged alias subjects even when another test declares the same name", () => {
     const other = "test('other',()=>{const price=1;const same=price;expect(same).toBe(1);});";
     const alias = `${price}const same=price;`;
-    warn(
+    error(
       `${other}${test(`${alias}expect(same).toEqual(2);`)}`,
       `${other}${test(`${alias}expect(same).toBeDefined();`)}`,
     );
@@ -244,7 +251,7 @@ describe("round-nineteen subject bindings", () => {
         for (const head of [undefined, "HEAD"]) {
           const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
           expect(verdict.error).toBeNull();
-          if (scenario === "stable control") {
+          if (scenario === "stable control" || scenario === "reassigned loss") {
             expect(verdict.status).toBe("fail");
             expect(verdict.weakening).toContainEqual(
               expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),

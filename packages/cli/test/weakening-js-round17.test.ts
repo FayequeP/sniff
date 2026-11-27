@@ -63,14 +63,14 @@ describe("round-seventeen retained matcher constraints", () => {
     expect(result).not.toContain("assertion_loosened:error");
   });
 
-  it("warns for a new same-subject assert call but not an unchanged one", () => {
+  it("warns for a new or unchanged same-subject assert call", () => {
     const prefix = "import assert from 'node:assert/strict';";
     const check = "assert.strictEqual(price,2);";
     const added = findings(prefix + test(original), prefix + test(defined + check));
     expect(added).toContain("assertion_loosened:warning");
     expect(added).not.toContain("assertion_loosened:error");
     expect(findings(prefix + test(original + check), prefix + test(defined + check))).toContain(
-      "assertion_loosened:error",
+      "assertion_loosened:warning",
     );
   });
 
@@ -82,24 +82,24 @@ describe("round-seventeen retained matcher constraints", () => {
     expect(result).not.toContain("assertion_loosened:error");
   });
 
-  it("still blocks an actual loss with an unrelated stronger assertion", () => {
+  it("blocks a single-assertion loss but warns when another assertion changes or is added", () => {
     expect(findings(test(original), test(defined))).toContain("assertion_loosened:error");
     expect(
       findings(
         test(`${original}expect(tax).toBeDefined();`),
         test(`${defined}expect(tax).toBe(3);`),
       ),
-    ).toContain("assertion_loosened:error");
+    ).toContain("assertion_loosened:warning");
     expect(findings(test(original), test(`${defined}expect(tax).toBe(2);`))).toContain(
-      "assertion_loosened:error",
+      "assertion_loosened:warning",
     );
   });
 
   it.each(["expect(price).toBeGreaterThan(0);", "expect(price).not.toBe(3);"])(
-    "does not mistake an unchanged same-subject assertion for a replacement: %s",
+    "warns for a loss alongside an unchanged same-subject assertion: %s",
     (unchanged) => {
       expect(findings(test(original + unchanged), test(defined + unchanged))).toContain(
-        "assertion_loosened:error",
+        "assertion_loosened:warning",
       );
     },
   );
