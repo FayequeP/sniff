@@ -126,6 +126,11 @@ if (process.hrtime.bigint() >= deadline) {
   function checkTree() {
     clearTimeout(poll);
     poll = null;
+    if (exited && closed && !terminating && [...known.keys()].every((pid) => pid === child.pid)) {
+      if (!child.pid) { finish(); return; }
+      try { process.kill(-child.pid, 0); }
+      catch (err) { if (err.code === 'ESRCH') { finish(); return; } }
+    }
     const live = snapshot();
     if (escalated) signalEntries(live, 'SIGKILL');
     if (!exited || !closed || (live && live.length > 0)) {
