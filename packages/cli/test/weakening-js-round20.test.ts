@@ -159,7 +159,7 @@ describe("round-twenty unchanged-context proof", () => {
       }),
     );
     expect(formattingOnly).toContainEqual(
-      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
     );
     for (const source of [
       "export {checked} from './other';",
@@ -189,10 +189,16 @@ describe("round-twenty unchanged-context proof", () => {
         `const checked=${loader};${test("expect(checked).toBeTruthy();")}`,
       );
     }
-    error(
-      `require('vitest');${test("expect(2).toEqual(2);")}`,
-      `require('vitest');${test("expect(2).toBeTruthy();")}`,
-    );
+    const before = `require('vitest');${test("expect(2).toEqual(2);")}`;
+    const after = `require('vitest');${test("expect(2).toBeTruthy();")}`;
+    warning(before, after);
+    expect(
+      analyzeJsTests(
+        [{ path: "invoice.test.mjs", base: before, head: after }],
+        undefined,
+        (_from, specifier) => (specifier === "vitest" ? "external" : null),
+      ),
+    ).toContainEqual(expect.objectContaining({ rule: "assertion_loosened", severity: "error" }));
   });
 
   it.each(["changed object", "changed alias", "changed commonjs", "single loss"])(

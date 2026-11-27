@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
 import { basename, isAbsolute, join, posix, relative, sep } from "node:path";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
@@ -19,6 +20,12 @@ type ModuleLookup = (
   specifier: string,
   side: "base" | "head",
 ) => { path: string; source: string } | null;
+
+type ProofLookup = (
+  from: string,
+  specifier: string,
+  side: "base" | "head",
+) => { path: string; source: string } | "external" | null;
 
 interface Block {
   id: string;
@@ -70,6 +77,8 @@ interface Counts {
     arguments: number;
     expected: string | null;
     primitive: boolean;
+    objectExpected: boolean;
+    positiveInteger: boolean;
     defined: boolean;
     truthy: boolean | null;
   }[];
@@ -305,6 +314,29 @@ export function jsWeakening(
     }
     return moduleCache.get(key) ?? null;
   };
+  const readTarget = (target: string, side: "base" | "head") => {
+    if (target === ".." || target.startsWith("../") || posix.isAbsolute(target)) return null;
+    const extension = posix.extname(target);
+    const candidates = extension
+      ? [
+          target,
+          ...(extension === ".js"
+            ? [`${target.slice(0, -3)}.ts`, `${target.slice(0, -3)}.tsx`]
+            : []),
+        ]
+      : [
+          target,
+          ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}${suffix}`),
+          ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}/index${suffix}`),
+        ];
+    const found: { path: string; source: string }[] = [];
+    for (const candidate of candidates) {
+      const source = readSource(candidate, side);
+      if (source !== null) found.push({ path: candidate, source });
+      if (candidate === target && found.length) return found[0] ?? null;
+    }
+    return found.length === 1 ? (found[0] ?? null) : null;
+  };
   const readModule: ModuleLookup = (from, specifier, side) => {
     if (!isLocalSpecifier(specifier) || specifier.includes("\0")) return null;
     let target: string;
@@ -374,29 +406,234 @@ export function jsWeakening(
     } else {
       target = posix.normalize(posix.join(posix.dirname(from), specifier));
     }
-    if (target === ".." || target.startsWith("../") || posix.isAbsolute(target)) return null;
-    const extension = posix.extname(target);
-    const candidates = extension
-      ? [
-          target,
-          ...(extension === ".js"
-            ? [`${target.slice(0, -3)}.ts`, `${target.slice(0, -3)}.tsx`]
-            : []),
-        ]
-      : [
-          target,
-          ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}${suffix}`),
-          ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}/index${suffix}`),
-        ];
-    const found: { path: string; source: string }[] = [];
-    for (const candidate of candidates) {
-      const source = readSource(candidate, side);
-      if (source !== null) found.push({ path: candidate, source });
-      if (candidate === target && found.length) return found[0] ?? null;
-    }
-    return found.length === 1 ? (found[0] ?? null) : null;
+    return readTarget(target, side);
   };
-  return [...analyzeJsTests(files, readModule), ...configFindings(diff.files)].sort(
+  type Manifest = { directory: string; data: Record<string, unknown> };
+  type ImportMetadata = {
+    manifests: Manifest[];
+    aliases: string[];
+    uncertain: boolean;
+    customResolver: boolean;
+    relativeUncertain: boolean;
+    paths: Set<string>;
+  };
+  const metadataCache = new Map<"base" | "head", ImportMetadata>();
+  const metadata = (side: "base" | "head"): ImportMetadata => {
+    const cached = metadataCache.get(side);
+    if (cached) return cached;
+    const paths =
+      side === "head" && workingTree
+        ? git(diff.root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+        : git(diff.root, [
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            side === "base" ? diff.base : diff.head,
+          ]);
+    const result: ImportMetadata = {
+      manifests: [],
+      aliases: [],
+      uncertain: false,
+      customResolver: false,
+      relativeUncertain: false,
+      paths: new Set(),
+    };
+    for (const path of new Set(paths.split("\0").filter(Boolean))) {
+      if (/(?:^|\/)node_modules\//.test(path)) {
+        result.uncertain = true;
+        continue;
+      }
+      const name = posix.basename(path);
+      if (
+        /^(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\./.test(
+          name,
+        ) ||
+        name === ".babelrc"
+      ) {
+        result.paths.add(path);
+        result.uncertain = true;
+        result.customResolver = true;
+        continue;
+      }
+      const isPackage = name === "package.json";
+      const isTsconfig = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/.test(name);
+      if (!isPackage && !isTsconfig) continue;
+      result.paths.add(path);
+      const source = readSource(path, side);
+      if (source === null) continue;
+      let data: unknown;
+      try {
+        data = JSON.parse(source);
+      } catch {
+        result.uncertain = true;
+        if (isTsconfig) result.relativeUncertain = true;
+        continue;
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        result.uncertain = true;
+        if (isTsconfig) result.relativeUncertain = true;
+        continue;
+      }
+      const object = data as Record<string, unknown>;
+      if (isPackage) {
+        result.manifests.push({ directory: posix.dirname(path), data: object });
+        if (
+          ["jest", "browser", "react-native", "alias", "_moduleAliases"].some(
+            (key) => key in object,
+          )
+        )
+          result.customResolver = true;
+        if (result.customResolver || ("imports" in object && typeof object.imports !== "object"))
+          result.uncertain = true;
+      } else {
+        if ("extends" in object) {
+          result.uncertain = true;
+          result.relativeUncertain = true;
+        }
+        const compiler = object.compilerOptions;
+        if (compiler && typeof compiler === "object" && !Array.isArray(compiler)) {
+          const options = compiler as Record<string, unknown>;
+          if ("baseUrl" in options) result.uncertain = true;
+          if ("rootDirs" in options) result.relativeUncertain = true;
+          if ("paths" in options) {
+            if (!options.paths || typeof options.paths !== "object" || Array.isArray(options.paths))
+              result.uncertain = true;
+            else result.aliases.push(...Object.keys(options.paths));
+          }
+        } else if (compiler !== undefined) {
+          result.uncertain = true;
+          result.relativeUncertain = true;
+        }
+      }
+    }
+    metadataCache.set(side, result);
+    return result;
+  };
+  const readProofModule: ProofLookup = (from, specifier, side) => {
+    if (specifier.includes("\0") || isAbsolute(specifier)) return null;
+    const { manifests, aliases, uncertain, customResolver, relativeUncertain, paths } =
+      metadata(side);
+    if (side === "head" && workingTree) {
+      let directory = posix.dirname(from);
+      for (;;) {
+        let names: string[];
+        try {
+          names = readdirSync(join(diff.root, directory));
+        } catch {
+          return null;
+        }
+        if (
+          names.some(
+            (name) =>
+              (name === "package.json" ||
+                /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/.test(name) ||
+                /^(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\./.test(
+                  name,
+                ) ||
+                name === ".babelrc") &&
+              !paths.has(posix.join(directory, name)),
+          )
+        )
+          return null;
+        if (directory === ".") break;
+        directory = posix.dirname(directory);
+      }
+    }
+    const matchesAlias = aliases.some((alias) => {
+      const star = alias.indexOf("*");
+      return star < 0
+        ? alias === specifier
+        : star !== alias.lastIndexOf("*") ||
+            (specifier.startsWith(alias.slice(0, star)) &&
+              specifier.endsWith(alias.slice(star + 1)));
+    });
+    if (isLocalSpecifier(specifier)) {
+      if (
+        customResolver ||
+        (specifier.startsWith("#") ? uncertain || matchesAlias : relativeUncertain)
+      )
+        return null;
+      return readModule(from, specifier, side);
+    }
+    if (uncertain || matchesAlias) return null;
+    if (isBuiltin(specifier)) return "external";
+    const pieces = specifier.split("/");
+    const packageName = specifier.startsWith("@") ? pieces.slice(0, 2).join("/") : pieces[0];
+    if (!packageName) return null;
+    const resolved = () => {
+      try {
+        return realpathSync(createRequire(join(diff.root, from)).resolve(specifier));
+      } catch {
+        return null;
+      }
+    };
+    const local = manifests.filter(({ data }) => data.name === packageName);
+    if (local.length > 1) return null;
+    if (local.length === 1) {
+      const manifest = local[0];
+      if (!manifest) return null;
+      const subpath = specifier.slice(packageName.length);
+      const exports = manifest.data.exports;
+      const mapping =
+        typeof exports === "string" && subpath === ""
+          ? exports
+          : exports && typeof exports === "object" && !Array.isArray(exports)
+            ? (exports as Record<string, unknown>)[subpath ? `.${subpath}` : "."]
+            : undefined;
+      if (typeof mapping !== "string" || !mapping.startsWith("./")) return null;
+      const target = mapping.slice(2);
+      if (
+        target.includes("%") ||
+        target.includes("\\") ||
+        target.includes("?") ||
+        target.includes("#") ||
+        target
+          .split("/")
+          .some(
+            (segment) =>
+              !segment || segment === "." || segment === ".." || segment === "node_modules",
+          )
+      )
+        return null;
+      const module = readTarget(posix.join(manifest.directory, target), side);
+      if (!module) return null;
+      const directory = posix.dirname(from);
+      const scope = manifests
+        .filter(
+          (item) =>
+            item.directory === "." ||
+            directory === item.directory ||
+            directory.startsWith(`${item.directory}/`),
+        )
+        .sort((a, b) => b.directory.length - a.directory.length)[0];
+      if (scope === manifest) return module;
+      const actual = resolved();
+      if (!actual) return null;
+      const within = relative(realpathSync(diff.root), actual);
+      return within.split(sep).join("/") === module.path ? module : null;
+    }
+    const actual = resolved();
+    if (actual) {
+      const relativePath = relative(realpathSync(diff.root), actual);
+      if (
+        relativePath !== ".." &&
+        !relativePath.startsWith(`..${sep}`) &&
+        !isAbsolute(relativePath) &&
+        !relativePath.split(sep).includes("node_modules")
+      ) {
+        const path = relativePath.split(sep).join("/");
+        const source = readSource(path, side);
+        return source === null ? null : { path, source };
+      }
+      return "external";
+    }
+    return null;
+  };
+  return [
+    ...analyzeJsTests(files, readModule, readProofModule),
+    ...configFindings(diff.files),
+  ].sort(
     (a, b) =>
       (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) ||
       a.line - b.line ||
@@ -411,6 +648,7 @@ function isLocalSpecifier(specifier: string): boolean {
 export function analyzeJsTests(
   files: readonly TestFileVersions[],
   readModule?: ModuleLookup,
+  readProofModule?: ProofLookup,
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const report = (
@@ -456,6 +694,12 @@ export function analyzeJsTests(
             file.base,
             basePath,
             (specifier) => readModule?.(basePath, specifier, "base") ?? null,
+            (specifier) =>
+              readProofModule
+                ? readProofModule(basePath, specifier, "base")
+                : isLocalSpecifier(specifier)
+                  ? (readModule?.(basePath, specifier, "base") ?? null)
+                  : null,
           );
     const head =
       file.head === null
@@ -464,6 +708,12 @@ export function analyzeJsTests(
             file.head,
             file.path,
             (specifier) => readModule?.(file.path, specifier, "head") ?? null,
+            (specifier) =>
+              readProofModule
+                ? readProofModule(file.path, specifier, "head")
+                : isLocalSpecifier(specifier)
+                  ? (readModule?.(file.path, specifier, "head") ?? null)
+                  : null,
           );
     if (
       head === null &&
@@ -1747,8 +1997,60 @@ function matcherLoosening(
     }
     for (const next of remaining) {
       if (old.target !== next.target) continue;
+      const ladder =
+        (old.name === "toStrictEqual" &&
+          (next.name === "toEqual" || next.name === "toMatchObject")) ||
+        (old.name === "toEqual" && next.name === "toMatchObject") ||
+        (old.name === "toBe" && (next.name === "toEqual" || next.name === "toStrictEqual"));
+      const sameExpected =
+        old.arguments === 1 &&
+        next.arguments === 1 &&
+        old.expected !== null &&
+        old.expected === next.expected;
+      const reverse =
+        (old.name === "toEqual" && next.name === "toStrictEqual") ||
+        (old.name === "toMatchObject" &&
+          (next.name === "toEqual" || next.name === "toStrictEqual"));
+      if ((ladder || reverse) && !sameExpected) possible = true;
+      if (
+        ladder &&
+        sameExpected &&
+        !old.primitive &&
+        next.name === "toMatchObject" &&
+        !old.objectExpected
+      )
+        possible = true;
+      const countToPresence =
+        (old.name === "toHaveBeenCalledTimes" && next.name === "toHaveBeenCalled") ||
+        (old.name === "toHaveReturnedTimes" && next.name === "toHaveReturned");
+      if (countToPresence && (!old.positiveInteger || old.arguments !== 1 || next.arguments !== 0))
+        possible = true;
       const loosened =
-        (old.name === "toHaveBeenCalledWith" && next.name === "toHaveBeenCalled") ||
+        (ladder &&
+          sameExpected &&
+          !old.primitive &&
+          !next.primitive &&
+          (next.name !== "toMatchObject" || old.objectExpected)) ||
+        (old.name === "toHaveBeenCalledWith" &&
+          next.name === "toHaveBeenCalled" &&
+          next.arguments === 0) ||
+        (old.name === "toHaveReturnedWith" &&
+          old.arguments === 1 &&
+          next.name === "toHaveReturned" &&
+          next.arguments === 0) ||
+        (countToPresence && old.positiveInteger && old.arguments === 1 && next.arguments === 0) ||
+        (old.name === "toBeNull" &&
+          old.arguments === 0 &&
+          next.arguments === 0 &&
+          (next.name === "toBeDefined" || next.name === "toBeFalsy")) ||
+        ((old.name === "toBeUndefined" || old.name === "toBeNaN") &&
+          old.arguments === 0 &&
+          next.name === "toBeFalsy" &&
+          next.arguments === 0) ||
+        (old.name === "toBeTruthy" &&
+          old.arguments === 0 &&
+          next.name === "toBeDefined" &&
+          next.arguments === 0) ||
         (THROW_MATCHERS.has(old.name) &&
           old.arguments > 0 &&
           THROW_MATCHERS.has(next.name) &&
@@ -2046,7 +2348,11 @@ function parseProof(
   }
 }
 
-function hasModuleDependency(node: Node, staticImports = true): boolean {
+function hasModuleDependency(
+  node: Node,
+  staticImports = true,
+  external?: (specifier: string) => boolean,
+): boolean {
   if (
     staticImports &&
     (node.type === "ImportDeclaration" ||
@@ -2056,6 +2362,7 @@ function hasModuleDependency(node: Node, staticImports = true): boolean {
     return true;
   let source: Node | undefined;
   if (node.type === "ImportExpression") source = node.source;
+  else if (node.type === "TSExternalModuleReference") source = node.expression;
   else if (
     node.type === "CallExpression" &&
     ((node.callee.type === "Identifier" && node.callee.name === "require") ||
@@ -2068,21 +2375,29 @@ function hasModuleDependency(node: Node, staticImports = true): boolean {
             node.callee.property.value === "require"))))
   )
     source = node.arguments[0];
-  if (
-    source &&
-    (staticImports ||
-      source.type !== "StringLiteral" ||
-      isLocalSpecifier(source.value) ||
-      isAbsolute(source.value))
-  )
+  if (source && (staticImports || source.type !== "StringLiteral" || !external?.(source.value)))
     return true;
-  return [...children(node)].some((child) => hasModuleDependency(child, staticImports));
+  return [...children(node)].some((child) => hasModuleDependency(child, staticImports, external));
+}
+
+function hasCustomAssertions(node: Node): boolean {
+  if (node.type === "CallExpression") {
+    const path = memberPath(node.callee);
+    if (
+      path?.[0] === "expect" &&
+      path.length === 2 &&
+      (path[1] === "extend" || path[1] === "addEqualityTesters")
+    )
+      return true;
+  }
+  return [...children(node)].some(hasCustomAssertions);
 }
 
 function scan(
   source: string,
   path: string,
   readModule: (specifier: string) => { path: string; source: string } | null,
+  readProofModule: (specifier: string) => { path: string; source: string } | "external" | null,
 ): Scan {
   const parsed = parseProof(source, path);
   if ("error" in parsed) return parsed;
@@ -3388,26 +3703,35 @@ function scan(
     return !current || token.start < current.start || token.end > current.end;
   });
   const modules: unknown[] = [];
-  let complete = ranges.length === excluded.size && !hasModuleDependency(program, false);
+  let complete =
+    ranges.length === excluded.size &&
+    !hasCustomAssertions(program) &&
+    !hasModuleDependency(program, false, (specifier) => readProofModule(specifier) === "external");
   if (program.type === "Program") {
     for (const statement of program.body) {
-      if (statement.type !== "ImportDeclaration" || !isLocalSpecifier(statement.source.value))
-        continue;
-      const module = readModule(statement.source.value);
+      const source =
+        statement.type === "ImportDeclaration" || statement.type === "ExportAllDeclaration"
+          ? statement.source
+          : statement.type === "ExportNamedDeclaration"
+            ? statement.source
+            : null;
+      if (!source) continue;
+      const module = readProofModule(source.value);
+      if (module === "external") continue;
       if (!module) {
         complete = false;
         continue;
       }
       const parsedModule = parseProof(module.source, module.path);
-      if ("error" in parsedModule || hasModuleDependency(parsedModule.program)) {
+      if (
+        "error" in parsedModule ||
+        hasModuleDependency(parsedModule.program) ||
+        hasCustomAssertions(parsedModule.program)
+      ) {
         complete = false;
         continue;
       }
-      modules.push([
-        module.path,
-        parsedModule.tokens.map((token) => token.text),
-        proofShape(parsedModule.program, new Set()),
-      ]);
+      modules.push([module.path, module.source]);
     }
   }
   const context = complete
@@ -3824,7 +4148,10 @@ function staticValue(node: Node): string | null {
     node.type === "BooleanLiteral" ||
     node.type === "BigIntLiteral"
   ) {
-    return JSON.stringify([node.type, node.value]);
+    return JSON.stringify([
+      node.type,
+      typeof node.value === "bigint" ? String(node.value) : node.value,
+    ]);
   }
   if (node.type === "NullLiteral") return "null";
   if (node.type === "UnaryExpression" && (node.operator === "-" || node.operator === "+")) {
@@ -4332,6 +4659,7 @@ function measure(
   const canonical = (item: Node, expectation?: Node) =>
     JSON.stringify(item, function (key, value) {
       if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return undefined;
+      if (typeof value === "bigint") return ["<bigint>", value.toString()];
       if (key === "arguments" && this === expectation && value.length === 2) return [value[0]];
       return value;
     });
@@ -4431,6 +4759,10 @@ function measure(
     (argument.type === "UnaryExpression" &&
       (argument.operator === "+" || argument.operator === "-") &&
       (argument.argument.type === "NumericLiteral" || argument.argument.type === "BigIntLiteral"));
+  const containsObject = (argument: Node): boolean =>
+    argument.type === "ObjectExpression" ||
+    (argument.type === "ArrayExpression" &&
+      argument.elements.some((item) => item !== null && containsObject(item)));
   const visitFunction = (fn: Fn) => {
     counts.indirect = true;
     if (active.has(fn)) {
@@ -4516,8 +4848,17 @@ function measure(
             node,
             name: node.callee.property.name,
             arguments: node.arguments.length,
-            expected: node.arguments[0] ? staticValue(node.arguments[0]) : null,
+            expected:
+              node.arguments[0] && (staticValue(node.arguments[0]) !== null || expected !== null)
+                ? canonical(node.arguments[0])
+                : null,
             primitive: expected !== null,
+            objectExpected: node.arguments[0] ? containsObject(node.arguments[0]) : false,
+            positiveInteger:
+              expected !== null &&
+              typeof expected.value === "number" &&
+              Number.isSafeInteger(expected.value) &&
+              expected.value > 0,
             defined:
               (expected !== null && expected.value !== undefined) ||
               node.arguments[0]?.type === "ObjectExpression" ||
