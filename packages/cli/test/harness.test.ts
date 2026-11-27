@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -59,6 +67,7 @@ it.skipIf(process.platform === "win32")(
     writeFileSync(
       npm,
       `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(join(root, "args.json"))}, JSON.stringify(process.argv.slice(2)));
 require('node:fs').writeFileSync(${JSON.stringify(lockfile)}, JSON.stringify({ packages: { '': { devDependencies: { STOLEN_SECRET: '1.2.3' } } } }));
 process.stderr.write('npm error code PRIVATE_TEST_SECRET\\nnpm error notarget No matching version found for @private-test-secret/token@1.2.3.\\nnpm error fetch https://user:private-test-password@registry.example/\\n');
 process.exitCode = 1;
@@ -77,6 +86,13 @@ process.exitCode = 1;
       expect(message).toBe(
         "npm ci failed with exit status 1; pinned fixture dependencies: @stryker-mutator/core@10.1.1, vitest@5.1.2",
       );
+      expect(JSON.parse(readFileSync(join(root, "args.json"), "utf8"))).toEqual([
+        "ci",
+        "--include=dev",
+        "--no-audit",
+        "--no-fund",
+        "--loglevel=error",
+      ]);
       expect(() => installFixtureDependencies(root, join(root, "missing-lock.json"))).toThrow(
         "npm ci failed with exit status 1",
       );

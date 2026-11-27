@@ -8,7 +8,14 @@ import { computeDiff } from "../../src/diff.js";
 import type { Verdict } from "../../src/verdict.js";
 import { jsWeakening } from "../../src/weakening/js.js";
 import { pythonWeakening } from "../../src/weakening/py.js";
-import { buildFixtureRepo, type FixtureRepo, listFixtures, ruleSet, runSniff } from "./harness.js";
+import {
+  buildFixtureRepo,
+  type FixtureRepo,
+  installFixtureDependencies,
+  listFixtures,
+  ruleSet,
+  runSniff,
+} from "./harness.js";
 
 const schema = JSON.parse(
   readFileSync(new URL("../../../../schema/verdict.v1.json", import.meta.url), "utf8"),
@@ -117,7 +124,10 @@ describe.each(listFixtures())("%s", (name) => {
     timeout: 300_000,
   }, () => {
     const { repo, base, head, expected } = fixture;
-    if (existsSync(join(repo.dir, "package.json"))) {
+    const lockfile = join(repo.dir, "package-lock.json");
+    if (existsSync(lockfile)) {
+      installFixtureDependencies(repo.dir, lockfile);
+    } else if (existsSync(join(repo.dir, "package.json"))) {
       execFileSync(
         "npm",
         [

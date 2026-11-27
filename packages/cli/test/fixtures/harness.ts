@@ -51,11 +51,15 @@ export function installFixtureDependencies(cwd: string, lockfile: string): void 
       .filter(([, version]) => typeof version === "string")
       .map(([name, version]) => `${name}@${version}`);
   } catch {}
-  const result = spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
-    cwd,
-    encoding: "utf8",
-    stdio: "ignore",
-  });
+  const result = spawnSync(
+    "npm",
+    ["ci", "--include=dev", "--no-audit", "--no-fund", "--loglevel=error"],
+    {
+      cwd,
+      encoding: "utf8",
+      stdio: "ignore",
+    },
+  );
   if (result.status === 0) return;
   throw new Error(
     `npm ci failed with exit status ${result.status ?? "unknown"}${pins.length ? `; pinned fixture dependencies: ${pins.join(", ")}` : ""}`,
