@@ -50,15 +50,17 @@ interface Counts {
   unverified: Set<string>;
   imports: Map<string, string>;
   indirect: boolean;
-  opaqueMatchers: { target: string; signature: string }[];
+  opaqueMatchers: { target: string; signature: string; independent: boolean }[];
   matchers: {
     target: string;
     signature: string;
     name: string;
     arguments: number;
     expected: string | null;
-    primitive: boolean;
+    literal: string | null;
     stable: boolean;
+    direct: boolean;
+    independent: boolean;
     defined: boolean;
     truthy: boolean | null;
   }[];
@@ -1133,7 +1135,7 @@ export function analyzeJsTests(
       }
       const loosening =
         then && now.unverified.size === 0 && then.unverified.size === 0
-          ? matcherLoosening(then, now)
+          ? matcherLoosening(then, now, !test.virtual && !previous?.virtual)
           : null;
       const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
       if (
@@ -1645,6 +1647,7 @@ function isDefinitelySkipped(test: TestCase): boolean {
 function matcherLoosening(
   before: Counts,
   after: Counts,
+  warnUnmatched: boolean,
 ): "proven" | "possible" | "retained" | null {
   const remaining = [...after.matchers];
   const opaque = [...after.opaqueMatchers];
@@ -1669,7 +1672,7 @@ function matcherLoosening(
             old.expected === next.expected &&
             ["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
             ["toBe", "toEqual", "toStrictEqual"].includes(next.name) &&
-            ((old.primitive && next.primitive) ||
+            ((old.literal !== null && next.literal !== null) ||
               (old.name === "toEqual" && next.name === "toStrictEqual")))),
     );
   let possible = false;
@@ -1702,12 +1705,51 @@ function matcherLoosening(
             (next.name === "toBeFalsy" && old.truthy === false)));
       if (!loosened) continue;
       const ambiguous =
+        !old.direct ||
+        !next.direct ||
+        removed.some(
+          (other) =>
+            other.matcher !== old &&
+            other.matcher.target === old.target &&
+            (STRICT_MATCHERS.has(other.matcher.name) ||
+              (THROW_MATCHERS.has(other.matcher.name) && other.matcher.arguments > 0)),
+        ) ||
         opaque.some((other) => other.target === old.target) ||
-        remaining.some((other) => other !== next && other.target === old.target);
+        remaining.some((other) => other !== next && other.target === old.target) ||
+        after.opaqueMatchers.some((other) => other.target !== old.target && !other.independent) ||
+        after.matchers.some(
+          (other) =>
+            other.target !== old.target &&
+            !other.independent &&
+            (!(
+              ["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
+              ["toBe", "toEqual", "toStrictEqual"].includes(other.name)
+            ) ||
+              old.literal === null ||
+              other.literal === null ||
+              old.literal === other.literal),
+        );
       if (!ambiguous && after.matchers[position] === next) return "proven";
       possible = true;
     }
   }
+  if (
+    warnUnmatched &&
+    removed.some(
+      ({ matcher }) =>
+        !retained(matcher) &&
+        (STRICT_MATCHERS.has(matcher.name) ||
+          (THROW_MATCHERS.has(matcher.name) && matcher.arguments > 0)) &&
+        (remaining.some(
+          (next) =>
+            next.target !== matcher.target ||
+            LOOSE_MATCHERS.has(next.name) ||
+            (THROW_MATCHERS.has(next.name) && next.arguments === 0),
+        ) ||
+          opaque.some((next) => next.target !== matcher.target)),
+    )
+  )
+    possible = true;
   if (possible) return "possible";
   const strict = before.matchers.filter(
     (matcher) =>
@@ -4094,10 +4136,30 @@ function measure(
     opaqueMatchers: [],
     matchers: [],
   };
-  const canonical = (item: Node) =>
-    JSON.stringify(item, (key, value) =>
-      key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
-    );
+  const canonical = (item: Node, expectation?: Node) =>
+    JSON.stringify(item, function (key, value) {
+      if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return undefined;
+      if (key === "arguments" && this === expectation && value.length === 2) return [value[0]];
+      return value;
+    });
+  const literalMessage = (node: Node | undefined) =>
+    node?.type === "StringLiteral" ||
+    (node?.type === "TemplateLiteral" && node.expressions.length === 0);
+  const expectArguments = (node: CallExpression | OptionalCallExpression) =>
+    node.arguments.length === 1 ||
+    (node.arguments.length === 2 && literalMessage(node.arguments[1]));
+  const subjectIdentity = (target: Node) => {
+    const initial = target.type === "Identifier" ? constants.get(target.name) : null;
+    return {
+      direct:
+        target.type === "Identifier"
+          ? initial?.type !== "Identifier"
+          : target.type !== "SpreadElement" && target.type !== "ArgumentPlaceholder",
+      independent:
+        literalValue(target) !== null ||
+        (target.type === "Identifier" && initial != null && staticValue(initial) !== null),
+    };
+  };
   const bindings: AssertionBindings = {
     expect: new Set(fileBindings.expect),
     assert: fileBindings.assert,
@@ -4220,6 +4282,8 @@ function measure(
     }
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, bindings, counts);
+      if (active.size === 0 && isExpectCall(node, bindings) && !expectArguments(node))
+        counts.unverified.add("assertion message or subject");
       if (
         active.size === 0 &&
         node.type === "CallExpression" &&
@@ -4233,18 +4297,20 @@ function measure(
         !shadowed.has("expect") &&
         !constants.has("expect") &&
         !functions.has("expect") &&
-        node.callee.object.arguments.length === 1
+        expectArguments(node.callee.object)
       ) {
         const target = node.callee.object.arguments[0];
         const expected = node.arguments[0] ? literalValue(node.arguments[0]) : null;
         if (target) {
           counts.matchers.push({
             target: canonical(target),
-            signature: canonical(node),
+            signature: canonical(node, node.callee.object),
             name: node.callee.property.name,
             arguments: node.arguments.length,
             expected: node.arguments[0] ? staticValue(node.arguments[0]) : null,
-            primitive: expected !== null,
+            literal:
+              expected === null ? null : `${typeof expected.value}:${String(expected.value)}`,
+            ...subjectIdentity(target),
             stable:
               literalValue(target) !== null ||
               (target.type === "Identifier" &&
@@ -4274,14 +4340,18 @@ function measure(
         if (
           (root.type === "CallExpression" || root.type === "OptionalCallExpression") &&
           isExpectCall(root, bindings) &&
-          root.arguments.length === 1 &&
+          expectArguments(root) &&
           (node.callee.object !== root ||
             root.callee.type !== "Identifier" ||
             root.callee.name !== "expect")
         ) {
           const target = root.arguments[0];
           if (target)
-            counts.opaqueMatchers.push({ target: canonical(target), signature: canonical(node) });
+            counts.opaqueMatchers.push({
+              target: canonical(target),
+              signature: canonical(node, root),
+              independent: subjectIdentity(target).independent,
+            });
         }
       }
       const assertionPath = memberPath(node.callee);
@@ -4301,6 +4371,7 @@ function measure(
         counts.opaqueMatchers.push({
           target: canonical(node.arguments[0]),
           signature: canonical(node),
+          independent: subjectIdentity(node.arguments[0]).independent,
         });
       }
       const root = memberPath(node.callee)?.[0];
