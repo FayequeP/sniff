@@ -61,7 +61,10 @@ describe("census orchestration", () => {
     repo.remove("test/a.test.js");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result.status).toBe("fail");
-    expect(result.weakening.map((finding) => finding.rule)).toEqual(["test_deleted"]);
+    expect(result.weakening.map(({ rule, severity }) => ({ rule, severity }))).toEqual([
+      { rule: "test_file_deleted", severity: "warning" },
+      { rule: "test_deleted", severity: "error" },
+    ]);
     expect(runners.js).toHaveBeenCalledTimes(1);
   });
 

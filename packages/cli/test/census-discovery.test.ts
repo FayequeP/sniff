@@ -518,7 +518,14 @@ export default {
     expect(result).toMatchObject({
       status: "error",
       error: { code: "census_unverified" },
-      weakening: [expect.objectContaining({ rule: "census_unverified", file: "vitest.config.js" })],
+      weakening: [
+        expect.objectContaining({
+          rule: "test_config_changed",
+          severity: "info",
+          file: "vitest.config.js",
+        }),
+        expect.objectContaining({ rule: "census_unverified", file: "vitest.config.js" }),
+      ],
     });
     expect(existsSync(marker)).toBe(false);
   });
