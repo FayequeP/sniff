@@ -137,25 +137,29 @@ export interface VerdictInput {
   durationMs: number;
 }
 
+export function serializeVerdict(verdict: Verdict, space?: number): string {
+  return JSON.stringify(
+    verdict,
+    (_key, value: unknown) => {
+      if (typeof value !== "string") return value;
+      const text = Array.from(redactSecrets(value));
+      const marker = "…[truncated]";
+      return text.length > 2_000
+        ? `${text.slice(0, 2_000 - Array.from(marker).length).join("")}${marker}`
+        : text.join("");
+    },
+    space,
+  );
+}
+
 export function buildVerdict(input: VerdictInput): Verdict {
   const threshold = input.threshold ?? DEFAULT_THRESHOLD;
   const score = computeScore(
     input.counts ?? { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
   );
   const weakening = input.weakening ?? [];
-  let error = input.error ?? null;
-  if (error) {
-    const message = Array.from(redactSecrets(error.message));
-    const marker = "…[truncated]";
-    error = {
-      ...error,
-      message:
-        message.length > 2_000
-          ? `${message.slice(0, 2_000 - Array.from(marker).length).join("")}${marker}`
-          : message.join(""),
-    };
-  }
-  return {
+  const error = input.error ?? null;
+  const verdict: Verdict = {
     schema: "sniff.verdict/v1",
     tool: { name: "sniff", version: VERSION, engines: input.engines ?? {} },
     base: input.base,
@@ -175,6 +179,7 @@ export function buildVerdict(input: VerdictInput): Verdict {
     error,
     durationMs: Math.max(0, Math.round(input.durationMs)),
   };
+  return JSON.parse(serializeVerdict(verdict)) as Verdict;
 }
 
 export function verdictJsonSchema(): Record<string, unknown> {

@@ -7,7 +7,7 @@ Surviving and uncovered mutants
 
 Weakening errors
 - tests/test_calc.py:13 — test_deleted (error): test test_divide was removed and not moved to another changed test file
-  Test: tests/test_calc.py:13 (dynamic test name)
+  Test: tests/test_calc.py (dynamic test name)
 
 Verify
 - None reported.

@@ -25,7 +25,7 @@ Weakening errors — restore the test or justify the change:
 
 Verify warnings and informational findings:
 - tests/test_calc.py:32 no_assertions (warning): added or changed test has no assertions
-  Test: tests/test_calc.py:32 (dynamic test name)
+  Test: tests/test_calc.py (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".</pre>
 </details>
@@ -38,4 +38,4 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 
 ## Verify
 - tests/test\_calc.py:32 — no\_assertions (warning): added or changed test has no assertions
-  - Test: tests/test\_calc.py:32 (dynamic test name)
+  - Test: tests/test\_calc.py (dynamic test name)

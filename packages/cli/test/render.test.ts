@@ -241,7 +241,7 @@ describe("verdict presentation", () => {
     verdict.weakening = [{ ...error, test: runtimeName }];
     for (const output of [renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)]) {
       expect(output).not.toContain(runtimeName);
-      expect(output).toContain("tests/pricing.test.ts:7 (dynamic test name)");
+      expect(output).toContain("tests/pricing.test.ts (dynamic test name)");
     }
   });
 
