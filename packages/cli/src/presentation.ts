@@ -34,6 +34,9 @@ export function errorGuidance(code: string): string {
 }
 
 export function findingDetail(finding: Verdict["weakening"][number]): string {
+  if (finding.rule === "test_parse_failed") {
+    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
+  }
   if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
     return "Verification was incomplete; inspect the local JSON verdict for details.";
   }

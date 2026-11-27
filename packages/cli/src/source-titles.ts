@@ -13,7 +13,7 @@ export function rememberSourceTitles(
   budget?: RunBudget,
 ): void {
   const trusted = new Map<Mutant | WeakeningFinding, Map<string, string>>();
-  const sources = new Map<string, string | null>();
+  const sources = new Map<string, { text: string; supported: boolean } | null>();
   const matchedTitles = new Map<string, string | null>();
   const local = relative(root, cwd).replaceAll("\\", "/");
   const names: {
@@ -38,9 +38,17 @@ export function rememberSourceTitles(
     if (!file || isAbsolute(file) || /[\0\r\n\\]/.test(file)) continue;
     const path = posix.normalize(posix.join(base, file));
     if (path === ".." || path.startsWith("../") || path.startsWith("/")) continue;
+    const pythonFile = path.endsWith(".py");
+    if (!pythonFile && !/\.(?:[cm]?[jt]s)$/i.test(path)) continue;
     if (!sources.has(path)) {
       try {
-        sources.set(path, git(root, ["show", "--no-textconv", `${head}:${path}`], budget));
+        const source = git(root, ["show", "--no-textconv", `${head}:${path}`], budget);
+        const unsupported =
+          /\\\r?\n/.test(source) ||
+          (pythonFile
+            ? source.includes('"""') || source.includes("'''")
+            : /\/\*|`|<!--|-->|<\s*(?:>|[A-Za-z])/.test(source));
+        sources.set(path, { text: source, supported: !unsupported });
       } catch (error) {
         if (error instanceof BudgetExceeded) throw error;
         sources.set(path, null);
@@ -48,24 +56,48 @@ export function rememberSourceTitles(
     }
     const source = sources.get(path);
     if (!source) continue;
-    const runtimeTitle = parts.at(-1)?.split(" > ").at(-1);
+    if (!source.supported) {
+      const itemTitles = trusted.get(item) ?? new Map<string, string>();
+      itemTitles.set(name, `${path} (dynamic test name)`);
+      trusted.set(item, itemTitles);
+      continue;
+    }
+    const runtimeTitle = parts.at(-1);
     if (!runtimeTitle) continue;
     const key = JSON.stringify([path, runtimeTitle]);
     if (!matchedTitles.has(key)) {
-      let label: string | null = null;
-      for (const [index, line] of source.split("\n").entries()) {
+      const candidates: { title: string; label: string }[] = [];
+      for (const [index, line] of source.text.split("\n").entries()) {
         const test =
-          /\b(?:it|test)(?:\.(?:only|skip|todo|concurrent|sequential|fails))*\s*\(\s*(["'`])([^"'`\\\r\n]*)\1\s*[,)]/g;
-        const python = /^\s*(?:async\s+)?def\s+(test_\w+)\s*\(/.exec(line);
-        const literal = [...line.matchAll(test)].find(
-          (match) => match[2] === runtimeTitle && !(match[1] === "`" && match[2].includes("${")),
-        )?.[2];
-        const matched = literal ?? (python?.[1] === runtimeTitle ? python[1] : undefined);
-        if (!matched) continue;
-        label = `${path}:${index + 1} — ${matched}`;
-        break;
+          /\b(?:it|test)(?:\.(?:only|skip|todo|concurrent|sequential|fails))*\s*\(\s*(["'])([^"'\\\r\n]*)\1\s*[,)]/g;
+        if (
+          !pythonFile &&
+          /^\s*(?:it|test)(?:\.(?:only|skip|todo|concurrent|sequential|fails))*\s*\(/.test(line)
+        ) {
+          for (const match of line.matchAll(test)) {
+            const title = match[2];
+            if (!title || (title !== runtimeTitle && !runtimeTitle.endsWith(` > ${title}`)))
+              continue;
+            candidates.push({ title, label: `${path}:${index + 1} — ${title}` });
+          }
+        }
+        const pythonTitle = pythonFile
+          ? /^\s*(?:async\s+)?def\s+(test_\w+)\s*\(/.exec(line)?.[1]
+          : undefined;
+        if (
+          pythonTitle &&
+          (pythonTitle === runtimeTitle || runtimeTitle.endsWith(` > ${pythonTitle}`))
+        ) {
+          candidates.push({ title: pythonTitle, label: `${path}:${index + 1} — ${pythonTitle}` });
+        }
+        if (candidates.length > 1) break;
       }
-      matchedTitles.set(key, label);
+      matchedTitles.set(
+        key,
+        candidates.length > 1 || (candidates[0] && candidates[0].title !== runtimeTitle)
+          ? `${path} (dynamic test name)`
+          : (candidates[0]?.label ?? null),
+      );
     }
     const label = matchedTitles.get(key);
     if (!label) continue;
