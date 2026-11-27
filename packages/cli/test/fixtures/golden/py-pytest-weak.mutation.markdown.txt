@@ -22,42 +22,42 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "if total &gt;= 100:"
   Mutated: "if total &gt; 100:"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_discount
+  Covered by: app/pricing.py:9 (dynamic test name)
 - app/pricing.py:9 (mutmut; survived)
   Original: "if total &gt;= 100:"
   Mutated: "if total &gt;= 101:"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_discount
+  Covered by: app/pricing.py:9 (dynamic test name)
 - app/pricing.py:10 (mutmut; survived)
   Original: "return total * 0.1"
   Mutated: "return total * 1.1"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_discount
+  Covered by: app/pricing.py:10 (dynamic test name)
 - app/pricing.py:10 (mutmut; survived)
   Original: "return total * 0.1"
   Mutated: "return total / 0.1"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_discount
+  Covered by: app/pricing.py:10 (dynamic test name)
 - app/pricing.py:11 (mutmut; survived)
   Original: "return 0"
   Mutated: "return 1"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_discount
+  Covered by: app/pricing.py:11 (dynamic test name)
 - app/pricing.py:15 (mutmut; survived)
   Original: "if total &gt;= FREE_SHIPPING_MIN:"
   Mutated: "if total &gt; FREE_SHIPPING_MIN:"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_shipping
+  Covered by: app/pricing.py:15 (dynamic test name)
 - app/pricing.py:16 (mutmut; survived)
   Original: "return 0"
   Mutated: "return 1"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_shipping
+  Covered by: app/pricing.py:16 (dynamic test name)
 - app/pricing.py:17 (mutmut; survived)
   Original: "return 5"
   Mutated: "return 6"
   Hint: Assert the behavior changed by this mutation.
-  Covered by: tests/test_pricing.py::test_shipping
+  Covered by: app/pricing.py:17 (dynamic test name)
 
 Weakening errors — restore the test or justify the change:
 - None reported.
@@ -74,35 +74,35 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - Line 9 — mutmut (survived)
   - Original: "if total \>= 100:"
   - Mutated: "if total \> 100:"
-  - Covered by: tests/test\_pricing.py::test\_discount
+  - Covered by: app/pricing.py:9 (dynamic test name)
 - Line 9 — mutmut (survived)
   - Original: "if total \>= 100:"
   - Mutated: "if total \>= 101:"
-  - Covered by: tests/test\_pricing.py::test\_discount
+  - Covered by: app/pricing.py:9 (dynamic test name)
 - Line 10 — mutmut (survived)
   - Original: "return total \* 0.1"
   - Mutated: "return total \* 1.1"
-  - Covered by: tests/test\_pricing.py::test\_discount
+  - Covered by: app/pricing.py:10 (dynamic test name)
 - Line 10 — mutmut (survived)
   - Original: "return total \* 0.1"
   - Mutated: "return total / 0.1"
-  - Covered by: tests/test\_pricing.py::test\_discount
+  - Covered by: app/pricing.py:10 (dynamic test name)
 - Line 11 — mutmut (survived)
   - Original: "return 0"
   - Mutated: "return 1"
-  - Covered by: tests/test\_pricing.py::test\_discount
+  - Covered by: app/pricing.py:11 (dynamic test name)
 - Line 15 — mutmut (survived)
   - Original: "if total \>= FREE\_SHIPPING\_MIN:"
   - Mutated: "if total \> FREE\_SHIPPING\_MIN:"
-  - Covered by: tests/test\_pricing.py::test\_shipping
+  - Covered by: app/pricing.py:15 (dynamic test name)
 - Line 16 — mutmut (survived)
   - Original: "return 0"
   - Mutated: "return 1"
-  - Covered by: tests/test\_pricing.py::test\_shipping
+  - Covered by: app/pricing.py:16 (dynamic test name)
 - Line 17 — mutmut (survived)
   - Original: "return 5"
   - Mutated: "return 6"
-  - Covered by: tests/test\_pricing.py::test\_shipping
+  - Covered by: app/pricing.py:17 (dynamic test name)
 
 ## Weakening errors
 - None reported.

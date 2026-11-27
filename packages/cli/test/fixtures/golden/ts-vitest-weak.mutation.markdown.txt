@@ -26,32 +26,32 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "score &lt; 0"
   Mutated: "false"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:4 (dynamic test name)
 - src/classify.ts:4 (ConditionalExpression; survived)
   Original: "score &lt; 0 || score &gt; 100"
   Mutated: "false"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:4 (dynamic test name)
 - src/classify.ts:4 (ConditionalExpression; survived)
   Original: "score &gt; 100"
   Mutated: "false"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:4 (dynamic test name)
 - src/classify.ts:4 (EqualityOperator; survived)
   Original: "score &lt; 0"
   Mutated: "score &lt;= 0"
   Hint: Assert boundary and equality cases.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:4 (dynamic test name)
 - src/classify.ts:4 (EqualityOperator; survived)
   Original: "score &gt; 100"
   Mutated: "score &gt;= 100"
   Hint: Assert boundary and equality cases.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:4 (dynamic test name)
 - src/classify.ts:4 (LogicalOperator; survived)
   Original: "score &lt; 0 || score &gt; 100"
   Mutated: "score &lt; 0 &amp;&amp; score &gt; 100"
   Hint: Test combinations that distinguish the logical operators.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:4 (dynamic test name)
 - src/classify.ts:5 (StringLiteral; no_coverage)
   Original: "\"score must be between 0 and 100\""
   Mutated: "\"\""
@@ -60,47 +60,47 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "score &gt;= 80"
   Mutated: "false"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:7 (dynamic test name)
 - src/classify.ts:7 (ConditionalExpression; survived)
   Original: "score &gt;= 80"
   Mutated: "true"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:7 (dynamic test name)
 - src/classify.ts:7 (EqualityOperator; survived)
   Original: "score &gt;= 80"
   Mutated: "score &lt; 80"
   Hint: Assert boundary and equality cases.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:7 (dynamic test name)
 - src/classify.ts:7 (EqualityOperator; survived)
   Original: "score &gt;= 80"
   Mutated: "score &gt; 80"
   Hint: Assert boundary and equality cases.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:7 (dynamic test name)
 - src/classify.ts:7 (StringLiteral; survived)
   Original: "\"high\""
   Mutated: "\"\""
   Hint: Assert the exact string value.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:7 (dynamic test name)
 - src/classify.ts:8 (ConditionalExpression; survived)
   Original: "score &gt;= 50"
   Mutated: "false"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:8 (dynamic test name)
 - src/classify.ts:8 (ConditionalExpression; survived)
   Original: "score &gt;= 50"
   Mutated: "true"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:8 (dynamic test name)
 - src/classify.ts:8 (EqualityOperator; survived)
   Original: "score &gt;= 50"
   Mutated: "score &lt; 50"
   Hint: Assert boundary and equality cases.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:8 (dynamic test name)
 - src/classify.ts:8 (EqualityOperator; survived)
   Original: "score &gt;= 50"
   Mutated: "score &gt; 50"
   Hint: Assert boundary and equality cases.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:8 (dynamic test name)
 - src/classify.ts:8 (StringLiteral; no_coverage)
   Original: "\"medium\""
   Mutated: "\"\""
@@ -109,7 +109,7 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "\"low\""
   Mutated: "\"\""
   Hint: Assert the exact string value.
-  Covered by: src/classify.test.ts › classify &gt; returns a grade
+  Covered by: src/classify.ts:9 (dynamic test name)
 
 Weakening errors — restore the test or justify the change:
 - None reported.
@@ -129,73 +129,73 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - Line 4 — ConditionalExpression (survived)
   - Original: "score \< 0"
   - Mutated: "false"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:4 (dynamic test name)
 - Line 4 — ConditionalExpression (survived)
   - Original: "score \< 0 \|\| score \> 100"
   - Mutated: "false"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:4 (dynamic test name)
 - Line 4 — ConditionalExpression (survived)
   - Original: "score \> 100"
   - Mutated: "false"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:4 (dynamic test name)
 - Line 4 — EqualityOperator (survived)
   - Original: "score \< 0"
   - Mutated: "score \<= 0"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:4 (dynamic test name)
 - Line 4 — EqualityOperator (survived)
   - Original: "score \> 100"
   - Mutated: "score \>= 100"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:4 (dynamic test name)
 - Line 4 — LogicalOperator (survived)
   - Original: "score \< 0 \|\| score \> 100"
   - Mutated: "score \< 0 && score \> 100"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:4 (dynamic test name)
 - Line 5 — StringLiteral (no\_coverage)
   - Original: "\\"score must be between 0 and 100\\""
   - Mutated: "\\"\\""
 - Line 7 — ConditionalExpression (survived)
   - Original: "score \>= 80"
   - Mutated: "false"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:7 (dynamic test name)
 - Line 7 — ConditionalExpression (survived)
   - Original: "score \>= 80"
   - Mutated: "true"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:7 (dynamic test name)
 - Line 7 — EqualityOperator (survived)
   - Original: "score \>= 80"
   - Mutated: "score \< 80"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:7 (dynamic test name)
 - Line 7 — EqualityOperator (survived)
   - Original: "score \>= 80"
   - Mutated: "score \> 80"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:7 (dynamic test name)
 - Line 7 — StringLiteral (survived)
   - Original: "\\"high\\""
   - Mutated: "\\"\\""
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:7 (dynamic test name)
 - Line 8 — ConditionalExpression (survived)
   - Original: "score \>= 50"
   - Mutated: "false"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:8 (dynamic test name)
 - Line 8 — ConditionalExpression (survived)
   - Original: "score \>= 50"
   - Mutated: "true"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:8 (dynamic test name)
 - Line 8 — EqualityOperator (survived)
   - Original: "score \>= 50"
   - Mutated: "score \< 50"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:8 (dynamic test name)
 - Line 8 — EqualityOperator (survived)
   - Original: "score \>= 50"
   - Mutated: "score \> 50"
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:8 (dynamic test name)
 - Line 8 — StringLiteral (no\_coverage)
   - Original: "\\"medium\\""
   - Mutated: "\\"\\""
 - Line 9 — StringLiteral (survived)
   - Original: "\\"low\\""
   - Mutated: "\\"\\""
-  - Covered by: src/classify.test.ts › classify \> returns a grade
+  - Covered by: src/classify.ts:9 (dynamic test name)
 
 ## Weakening errors
 - None reported.

@@ -1,15 +1,13 @@
 import {
-  additionalFields,
   errorGuidance,
-  FINDING_FIELDS,
+  findingDetail,
   findings,
-  MUTANT_FIELDS,
   safeText,
   skippedEntries,
   survivors,
-  VERDICT_FIELDS,
 } from "./presentation.js";
 import { renderFixPrompt, truncateBytes } from "./prompt.js";
+import { displayFindingTest, displayTestNames } from "./source-titles.js";
 import type { Verdict } from "./verdict.js";
 
 export const MAX_MARKDOWN_BYTES = 65_535;
@@ -79,15 +77,13 @@ function render(verdict: Verdict, markdown: boolean): string {
       `${detail}Mutated: ${formatText(JSON.stringify(clean(mutant.replacement)))}`,
     );
     if (mutant.tests.length) {
-      const tests = [...mutant.tests]
+      const tests = displayTestNames(verdict, mutant)
         .sort()
         .slice(0, 5)
         .map((test) => formatText(test));
       const omitted = mutant.tests.length > 5 ? `; ${mutant.tests.length - 5} more` : "";
       lines.push(`${detail}Covered by: ${tests.join(", ")}${omitted}`);
     }
-    for (const extra of additionalFields(mutant, MUTANT_FIELDS, clean))
-      lines.push(`${detail}${formatText(extra)}`);
   }
   if (mutants.length > MAX_ITEMS)
     lines.push(`- ${mutants.length - MAX_ITEMS} more mutants omitted.`);
@@ -101,11 +97,10 @@ function render(verdict: Verdict, markdown: boolean): string {
     if (!items.length) lines.push("- None reported.");
     for (const finding of items.slice(0, MAX_ITEMS)) {
       lines.push(
-        `- ${formatText(finding.file)}:${finding.line} — ${formatText(finding.rule)} (${formatText(finding.severity)}): ${formatText(finding.detail)}`,
+        `- ${formatText(finding.file)}:${finding.line} — ${formatText(finding.rule)} (${formatText(finding.severity)}): ${formatText(findingDetail(finding))}`,
       );
-      if (finding.test) lines.push(`${detail}Test: ${formatText(finding.test)}`);
-      for (const extra of additionalFields(finding, FINDING_FIELDS, clean))
-        lines.push(`${detail}${formatText(extra)}`);
+      if (finding.test)
+        lines.push(`${detail}Test: ${formatText(displayFindingTest(verdict, finding))}`);
     }
     if (items.length > MAX_ITEMS)
       lines.push(`- ${items.length - MAX_ITEMS} more findings omitted.`);
@@ -115,31 +110,11 @@ function render(verdict: Verdict, markdown: boolean): string {
     lines.push("", header("Not checked"));
     for (const entry of skipped.slice(0, MAX_ITEMS)) {
       lines.push(`- ${formatText(entry.file)} — ${formatText(entry.reason)}`);
-      for (const extra of additionalFields(entry, ["file", "lines", "reason"], clean)) {
-        lines.push(`${detail}${formatText(extra)}`);
-      }
     }
     if (skipped.length > MAX_ITEMS) {
       lines.push(`- ${skipped.length - MAX_ITEMS} more skipped files omitted.`);
     }
   }
-  const extra = [
-    ...additionalFields(verdict, VERDICT_FIELDS, clean),
-    ...additionalFields(
-      verdict.score,
-      ["killed", "survived", "noCoverage", "excluded", "killRate"],
-      clean,
-    ).map((field) => `score.${field}`),
-    ...additionalFields(verdict.tool, ["name", "version", "engines"], clean).map(
-      (field) => `tool.${field}`,
-    ),
-  ];
-  if (extra.length)
-    lines.push(
-      "",
-      header("Additional verdict information"),
-      ...extra.map((s) => `- ${formatText(s)}`),
-    );
   return lines.join("\n");
 }
 

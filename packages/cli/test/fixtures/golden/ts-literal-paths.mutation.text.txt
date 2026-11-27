@@ -9,19 +9,19 @@ Surviving and uncovered mutants
 - src/routes/[id]/price.ts:2 — ConditionalExpression (survived)
   Original: "n > 0"
   Mutated: "false"
-  Covered by: src/literal.test.ts › literal paths > exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 - src/routes/[id]/price.ts:2 — ConditionalExpression (survived)
   Original: "n > 0"
   Mutated: "true"
-  Covered by: src/literal.test.ts › literal paths > exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 - src/routes/[id]/price.ts:2 — EqualityOperator (survived)
   Original: "n > 0"
   Mutated: "n <= 0"
-  Covered by: src/literal.test.ts › literal paths > exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 - src/routes/[id]/price.ts:2 — EqualityOperator (survived)
   Original: "n > 0"
   Mutated: "n >= 0"
-  Covered by: src/literal.test.ts › literal paths > exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 
 Weakening errors
 - None reported.

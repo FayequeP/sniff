@@ -6,6 +6,7 @@ import { createClassifier } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
+import { rememberSourceTitles } from "./source-titles.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
 import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
@@ -19,6 +20,7 @@ export interface CheckOptions {
   mutation?: boolean;
   testGlobs?: string[];
   maxMinutes?: number;
+  presentation?: boolean;
 }
 
 export const DEFAULT_BASE = "origin/HEAD";
@@ -141,7 +143,7 @@ export function runCheck(options: CheckOptions): Verdict {
   const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
     results.reduce((sum, result) => sum + result.counts[key], 0);
 
-  return buildVerdict({
+  const input = {
     ...common,
     base: diff.base,
     head: diff.head,
@@ -157,7 +159,22 @@ export function runCheck(options: CheckOptions): Verdict {
     weakening: weakening?.findings,
     error: budgetError ?? weakening?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
-  });
+  };
+  const verdict = buildVerdict(input);
+  if (options.presentation && !budgetError) {
+    try {
+      rememberSourceTitles(verdict, diff.root, options.cwd, diff.head, budget);
+      verdict.durationMs = Math.max(0, Math.round(elapsed()));
+    } catch (error) {
+      if (!(error instanceof BudgetExceeded)) throw error;
+      return buildVerdict({
+        ...input,
+        error: { code: "budget_exceeded", message: error.message },
+        durationMs: elapsed(),
+      });
+    }
+  }
+  return verdict;
 }
 
 function readTestGlobs(

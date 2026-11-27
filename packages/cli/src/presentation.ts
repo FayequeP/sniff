@@ -1,4 +1,4 @@
-import { OMITTED, redactSecrets, SECRET_NAME } from "./redact.js";
+import { redactSecrets } from "./redact.js";
 import type { Verdict } from "./verdict.js";
 
 export function safeText(): (value: string, limit?: number) => string {
@@ -33,43 +33,11 @@ export function errorGuidance(code: string): string {
   }
 }
 
-export function additionalFields(
-  value: object,
-  known: readonly string[],
-  clean: (value: string, limit?: number) => string,
-): string[] {
-  const object = value as Record<string, unknown>;
-  const keys = Object.keys(object)
-    .filter((key) => !known.includes(key))
-    .sort(compare);
-
-  function format(item: unknown, depth: number): string {
-    if (item === null) return "null";
-    if (typeof item === "string") return JSON.stringify(clean(item, 200));
-    if (typeof item === "number" || typeof item === "boolean") return String(item);
-    if (depth === 0 || typeof item !== "object") return "[…]";
-    if (Array.isArray(item)) {
-      const entries = item.slice(0, 5).map((entry) => format(entry, depth - 1));
-      if (item.length > 5) entries.push(`… ${item.length - 5} more`);
-      return `[${entries.join(", ")}]`;
-    }
-    const entries = Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
-      compare(a, b),
-    );
-    const fields = entries.slice(0, 8).map(([key, entry]) => {
-      const label = clean(key, 80);
-      return `${label}: ${SECRET_NAME.test(key) ? OMITTED : format(entry, depth - 1)}`;
-    });
-    if (entries.length > 8) fields.push(`… ${entries.length - 8} more`);
-    return `{${fields.join(", ")}}`;
+export function findingDetail(finding: Verdict["weakening"][number]): string {
+  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
+    return "Verification was incomplete; inspect the local JSON verdict for details.";
   }
-
-  const lines = keys.slice(0, 20).map((key) => {
-    const label = clean(key, 80);
-    return `${label}: ${SECRET_NAME.test(key) ? OMITTED : format(object[key], 3)}`;
-  });
-  if (keys.length > 20) lines.push(`… ${keys.length - 20} more fields`);
-  return lines;
+  return finding.detail;
 }
 
 function column(value: object): number {
@@ -77,11 +45,11 @@ function column(value: object): number {
   return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
 }
 
-function compareAdditional(a: object, b: object, known: readonly string[]): number {
-  const clean = safeText();
-  return compare(
-    JSON.stringify(additionalFields(a, known, clean)),
-    JSON.stringify(additionalFields(b, known, clean)),
+function stableText(value: object): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item !== null && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b)))
+      : item,
   );
 }
 
@@ -97,7 +65,7 @@ export function survivors(verdict: Verdict): Verdict["mutants"] {
       compare(a.status, b.status) ||
       a.endLine - b.endLine ||
       compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) ||
-      compareAdditional(a, b, MUTANT_FIELDS),
+      compare(stableText(a), stableText(b)),
   );
 }
 
@@ -111,7 +79,7 @@ export function findings(verdict: Verdict): Verdict["weakening"] {
       compare(a.detail, b.detail) ||
       compare(a.severity, b.severity) ||
       compare(a.test ?? "", b.test ?? "") ||
-      compareAdditional(a, b, FINDING_FIELDS),
+      compare(stableText(a), stableText(b)),
   );
 }
 
@@ -123,34 +91,6 @@ export function skippedEntries(verdict: Verdict): Verdict["skipped"] {
       column(a) - column(b) ||
       compare(a.reason, b.reason) ||
       compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) ||
-      compareAdditional(a, b, ["file", "lines", "reason"]),
+      compare(stableText(a), stableText(b)),
   );
 }
-
-export const VERDICT_FIELDS = [
-  "schema",
-  "tool",
-  "base",
-  "head",
-  "status",
-  "threshold",
-  "score",
-  "mutants",
-  "weakening",
-  "skipped",
-  "error",
-  "durationMs",
-];
-
-export const MUTANT_FIELDS = [
-  "file",
-  "line",
-  "endLine",
-  "status",
-  "mutator",
-  "original",
-  "replacement",
-  "tests",
-];
-
-export const FINDING_FIELDS = ["rule", "severity", "file", "line", "test", "detail"];

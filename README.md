@@ -8,7 +8,9 @@ Sniff is a test-integrity gate for pull requests: it runs real mutation testing 
 
 On Linux and macOS, the run budget defaults to 10 minutes; `--max-minutes N` sets a different positive number of minutes. On expiry, Sniff terminates the engine process group, sweeps visible descendants, cleans up the snapshot, and returns `status: "budget_exceeded"` with any completed findings and exit code 2. A partial score is not a pass. Processes that deliberately leave the group by creating a new session or daemonizing can escape cleanup. On Windows, the default run remains unbounded and an explicit budget returns an unsupported-platform error.
 
-Human-readable output uses the verdict, including its code snippets and other project data, without adding environment values, and replaces runtime error details with fixed guidance. Human-readable output and JSON error messages mask common credential patterns; JSON error messages retain diagnostic text but are length-limited. This masking is best effort: arbitrary secrets in source or diagnostics cannot be identified reliably, so review output before sharing it outside the project.
+Human-readable verdicts show only explicitly supported fields and replace runtime error details with fixed guidance. Test titles are shown only when they match a literal in tracked source at the selected commit; otherwise the output uses a dynamic-name placeholder. Renderers given a JSON verdict without source provenance use the placeholder. Unknown fields remain in JSON only. Human-readable verdicts and JSON error messages mask common credential patterns; JSON error messages retain diagnostic text but are length-limited. This masking is best effort: arbitrary secrets in source or diagnostics cannot be identified reliably, so review output before sharing it outside the project. Engine logs on stderr can contain other runtime data.
+
+Library callers can set `presentation: true` on `runCheck` to verify source titles before passing its result to a renderer. This provenance is in-memory only and does not change the JSON verdict.
 
 ## Development
 

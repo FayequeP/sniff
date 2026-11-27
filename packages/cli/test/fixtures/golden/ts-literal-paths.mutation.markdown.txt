@@ -26,22 +26,22 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "n &gt; 0"
   Mutated: "false"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/literal.test.ts › literal paths &gt; exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 - src/routes/[id]/price.ts:2 (ConditionalExpression; survived)
   Original: "n &gt; 0"
   Mutated: "true"
   Hint: Exercise and assert both outcomes of the condition.
-  Covered by: src/literal.test.ts › literal paths &gt; exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 - src/routes/[id]/price.ts:2 (EqualityOperator; survived)
   Original: "n &gt; 0"
   Mutated: "n &lt;= 0"
   Hint: Assert boundary and equality cases.
-  Covered by: src/literal.test.ts › literal paths &gt; exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 - src/routes/[id]/price.ts:2 (EqualityOperator; survived)
   Original: "n &gt; 0"
   Mutated: "n &gt;= 0"
   Hint: Assert boundary and equality cases.
-  Covered by: src/literal.test.ts › literal paths &gt; exports values
+  Covered by: src/routes/[id]/price.ts:2 (dynamic test name)
 
 Weakening errors — restore the test or justify the change:
 - None reported.
@@ -63,19 +63,19 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - Line 2 — ConditionalExpression (survived)
   - Original: "n \> 0"
   - Mutated: "false"
-  - Covered by: src/literal.test.ts › literal paths \> exports values
+  - Covered by: src/routes/\[id\]/price.ts:2 (dynamic test name)
 - Line 2 — ConditionalExpression (survived)
   - Original: "n \> 0"
   - Mutated: "true"
-  - Covered by: src/literal.test.ts › literal paths \> exports values
+  - Covered by: src/routes/\[id\]/price.ts:2 (dynamic test name)
 - Line 2 — EqualityOperator (survived)
   - Original: "n \> 0"
   - Mutated: "n \<= 0"
-  - Covered by: src/literal.test.ts › literal paths \> exports values
+  - Covered by: src/routes/\[id\]/price.ts:2 (dynamic test name)
 - Line 2 — EqualityOperator (survived)
   - Original: "n \> 0"
   - Mutated: "n \>= 0"
-  - Covered by: src/literal.test.ts › literal paths \> exports values
+  - Covered by: src/routes/\[id\]/price.ts:2 (dynamic test name)
 
 ## Weakening errors
 - None reported.

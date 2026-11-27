@@ -1,14 +1,12 @@
 import {
-  additionalFields,
   errorGuidance,
-  FINDING_FIELDS,
+  findingDetail,
   findings,
-  MUTANT_FIELDS,
   safeText,
   skippedEntries,
   survivors,
-  VERDICT_FIELDS,
 } from "./presentation.js";
+import { displayFindingTest, displayTestNames } from "./source-titles.js";
 import type { Verdict } from "./verdict.js";
 
 const MAX_ITEMS = 20;
@@ -58,15 +56,13 @@ export function renderFixPrompt(verdict: Verdict): string {
     );
     if (Object.hasOwn(HINTS, mutant.mutator)) mutantLines.push(`  Hint: ${HINTS[mutant.mutator]}`);
     if (mutant.tests.length) {
-      const tests = [...mutant.tests]
+      const tests = displayTestNames(verdict, mutant)
         .sort()
         .slice(0, 5)
         .map((test) => clean(test, 200));
       const omitted = mutant.tests.length > 5 ? `; ${mutant.tests.length - 5} more` : "";
       mutantLines.push(`  Covered by: ${tests.join(", ")}${omitted}`);
     }
-    for (const extra of additionalFields(mutant, MUTANT_FIELDS, clean))
-      mutantLines.push(`  ${extra}`);
   }
 
   const ordered = findings(verdict);
@@ -79,11 +75,9 @@ export function renderFixPrompt(verdict: Verdict): string {
     errorLines.push(`- ${errors.length - MAX_ITEMS} more errors omitted.`);
   for (const finding of errors.slice(0, MAX_ITEMS)) {
     errorLines.push(
-      `- ${clean(finding.file)}:${finding.line} ${clean(finding.rule)}: ${clean(finding.detail)}`,
+      `- ${clean(finding.file)}:${finding.line} ${clean(finding.rule)}: ${clean(findingDetail(finding))}`,
     );
-    if (finding.test) errorLines.push(`  Test: ${clean(finding.test)}`);
-    for (const extra of additionalFields(finding, FINDING_FIELDS, clean))
-      errorLines.push(`  ${extra}`);
+    if (finding.test) errorLines.push(`  Test: ${clean(displayFindingTest(verdict, finding))}`);
   }
 
   const warningLines = ["Verify warnings and informational findings:"];
@@ -96,44 +90,19 @@ export function renderFixPrompt(verdict: Verdict): string {
   }
   for (const finding of warnings.slice(0, MAX_ITEMS)) {
     warningLines.push(
-      `- ${clean(finding.file)}:${finding.line} ${clean(finding.rule)} (${clean(finding.severity)}): ${clean(finding.detail)}`,
+      `- ${clean(finding.file)}:${finding.line} ${clean(finding.rule)} (${clean(finding.severity)}): ${clean(findingDetail(finding))}`,
     );
-    if (finding.test) warningLines.push(`  Test: ${clean(finding.test)}`);
-    for (const extra of additionalFields(finding, FINDING_FIELDS, clean))
-      warningLines.push(`  ${extra}`);
+    if (finding.test) warningLines.push(`  Test: ${clean(displayFindingTest(verdict, finding))}`);
   }
   for (const entry of skipped.slice(0, MAX_ITEMS)) {
     warningLines.push(`- ${clean(entry.file)}: ${clean(entry.reason)} (not checked).`);
-    for (const extra of additionalFields(entry, ["file", "lines", "reason"], clean)) {
-      warningLines.push(`  ${extra}`);
-    }
   }
-  const extra = [
-    ...additionalFields(verdict, VERDICT_FIELDS, clean),
-    ...additionalFields(
-      verdict.score,
-      ["killed", "survived", "noCoverage", "excluded", "killRate"],
-      clean,
-    ).map((field) => `score.${field}`),
-    ...additionalFields(verdict.tool, ["name", "version", "engines"], clean).map(
-      (field) => `tool.${field}`,
-    ),
-  ];
   const sections = [
     truncateBytes(heading.join("\n"), 1_500, "\n[Run details truncated.]"),
     truncateBytes(mutantLines.join("\n"), 12_000, "\n[Mutants truncated.]"),
     truncateBytes(errorLines.join("\n"), 6_000, "\n[Errors truncated.]"),
     truncateBytes(warningLines.join("\n"), 6_000, "\n[Verification items truncated.]"),
   ];
-  if (extra.length) {
-    sections.push(
-      truncateBytes(
-        ["Additional verdict information:", ...extra.map((s) => `- ${s}`)].join("\n"),
-        2_000,
-        "\n[Additional information truncated.]",
-      ),
-    );
-  }
   sections.push('Run Sniff again after the changes. Done means status "pass".');
   return truncateBytes(sections.join("\n\n"), MAX_PROMPT_BYTES, "\n\n[Prompt truncated.]");
 }

@@ -73,14 +73,14 @@ describe("verdict presentation", () => {
     expect(prompt).toContain("restore the test or justify");
     expect(prompt.indexOf("assertions_removed")).toBeLessThan(prompt.indexOf("Verify warnings"));
     expect(prompt.indexOf("census_unverified")).toBeGreaterThan(prompt.indexOf("Verify warnings"));
-    expect(prompt).toContain("census: {base: {tests: 7}, head: {tests: 6}");
+    expect(prompt).not.toContain("census:");
     expect(renderText(verdict)).toContain("No coverage: 1");
     expect(renderMarkdown(verdict)).toContain("| Kill rate | 60.0% |");
     expect(renderMarkdown(verdict)).toContain("<summary>Fix prompt</summary>");
     expect(renderMarkdown(verdict)).toContain("### src/pricing.ts");
   });
 
-  it("orders tied entries by their rendered additive evidence in every format", () => {
+  it("orders tied entries deterministically without rendering additive evidence", () => {
     const verdict = example();
     verdict.mutants = ["bravo", "alpha"].map((evidence) => ({ ...mutant, evidence }));
     verdict.weakening = ["bravo", "alpha"].map((evidence) => ({ ...error, evidence }));
@@ -99,11 +99,19 @@ describe("verdict presentation", () => {
     for (const render of [renderFixPrompt, renderText, renderMarkdown]) {
       const output = render(verdict);
       expect(render(reversed)).toBe(output);
-      const count = render === renderMarkdown ? 6 : 3;
-      expect(output.match(/evidence: "alpha"/g)).toHaveLength(count);
-      expect(output.match(/evidence: "bravo"/g)).toHaveLength(count);
-      expect(output.indexOf('evidence: "alpha"')).toBeLessThan(output.indexOf('evidence: "bravo"'));
+      expect(output).not.toContain("evidence:");
     }
+    expect(
+      survivors(verdict).map((item) => (item as Mutant & { evidence: string }).evidence),
+    ).toEqual(["alpha", "bravo"]);
+    expect(
+      findings(verdict).map((item) => (item as WeakeningFinding & { evidence: string }).evidence),
+    ).toEqual(["alpha", "bravo"]);
+    expect(
+      skippedEntries(verdict).map(
+        (item) => (item as Verdict["skipped"][number] & { evidence: string }).evidence,
+      ),
+    ).toEqual(["alpha", "bravo"]);
   });
 
   it("orders optional columns before the rule, mutator, and evidence", () => {
@@ -149,19 +157,36 @@ describe("verdict presentation", () => {
     }
   });
 
-  it("renders additive fields at verdict, score, and finding levels", () => {
+  it("keeps additive fields in JSON and out of every human-readable format", () => {
     const verdict = example() as Verdict & { census: unknown };
+    const marker = "unknown-runtime-value-71c2";
     verdict.census = {
       base: { state: "unverified", reason: "suite could not run", tests: [] },
       head: { state: "ok", reason: null, tests: [] },
     };
     verdict.score = { ...verdict.score, censusCount: 7 } as Verdict["score"];
-    verdict.weakening[0] = { ...warning, observed: { base: 3, head: 1 } } as WeakeningFinding;
-    for (const output of [renderFixPrompt(verdict), renderText(verdict)]) {
-      expect(output).toContain('state: "unverified"');
-      expect(output).toContain("score.censusCount: 7");
-      expect(output).toContain("observed: {base: 3, head: 1}");
+    verdict.tool = { ...verdict.tool, extra: marker } as Verdict["tool"];
+    verdict.mutants[0] = { ...mutant, extra: marker } as Mutant;
+    verdict.weakening[0] = {
+      ...warning,
+      observed: { base: 3, head: 1 },
+      extra: marker,
+    } as WeakeningFinding;
+    verdict.skipped[0] = { ...verdict.skipped[0], extra: marker } as Verdict["skipped"][number];
+    verdict.error = {
+      code: "engine_failed",
+      message: "ordinary",
+      extra: marker,
+    } as Verdict["error"];
+    for (const output of [renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)]) {
+      expect(output).not.toContain('state: "unverified"');
+      expect(output).not.toContain("censusCount");
+      expect(output).not.toContain("observed:");
+      expect(output).not.toContain(marker);
     }
+    expect(JSON.stringify(verdict)).toContain('"censusCount":7');
+    expect(JSON.stringify(verdict)).toContain('"observed":');
+    expect(JSON.stringify(verdict)).toContain(marker);
   });
 
   it("does not inject environment values and masks credential-shaped verdict data", () => {
@@ -207,6 +232,26 @@ describe("verdict presentation", () => {
         "engine_failed".replaceAll("_", output.startsWith("#") ? "\\_" : "_"),
       );
       expect(output).toContain("Inspect the local engine logs");
+    }
+  });
+
+  it("does not render unverified test names from weakening findings", () => {
+    const verdict = example();
+    const runtimeName = "unclassified-finding-name-71c2";
+    verdict.weakening = [{ ...error, test: runtimeName }];
+    for (const output of [renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)]) {
+      expect(output).not.toContain(runtimeName);
+      expect(output).toContain("tests/pricing.test.ts:7 (dynamic test name)");
+    }
+  });
+
+  it("does not copy runtime diagnostics from unverified census warnings", () => {
+    const verdict = example();
+    const runtimeOutput = "unclassified-census-output-71c2";
+    verdict.weakening = [{ ...warning, detail: runtimeOutput }];
+    for (const output of [renderFixPrompt(verdict), renderText(verdict), renderMarkdown(verdict)]) {
+      expect(output).not.toContain(runtimeOutput);
+      expect(output).toContain("Verification was incomplete");
     }
   });
 

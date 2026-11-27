@@ -12,18 +12,15 @@ Surviving or uncovered mutants — add a test that kills each one:
   Original: "<"
   Mutated: "<="
   Hint: Assert boundary and equality cases.
-  Covered by: pricing.test.ts > boundary
+  Covered by: src/pricing.ts:42 (dynamic test name)
 
 Weakening errors — restore the test or justify the change:
 - tests/pricing.test.ts:7 assertions_removed: assertions fell from 3 to 1
-  Test: price boundary
+  Test: tests/pricing.test.ts:7 (dynamic test name)
 
 Verify warnings and informational findings:
-- tests/pricing.test.ts:7 census_unverified (warning): base suite could not be verified
-  Test: price boundary
+- tests/pricing.test.ts:7 census_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
+  Test: tests/pricing.test.ts:7 (dynamic test name)
 - src/config.py: outside_function (not checked).
-
-Additional verdict information:
-- census: {base: {tests: 7}, head: {tests: 6}, note: "verify registration"}
 
 Run Sniff again after the changes. Done means status "pass".

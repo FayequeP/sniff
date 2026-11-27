@@ -22,7 +22,7 @@ Surviving or uncovered mutants — add a test that kills each one:
 
 Weakening errors — restore the test or justify the change:
 - tests/test_calc.py:8 assertions_removed: assertions fell from 2 to 1
-  Test: tests/test_calc.py::test_add
+  Test: tests/test_calc.py:8 (dynamic test name)
 
 Verify warnings and informational findings:
 - None reported.
@@ -35,7 +35,7 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 
 ## Weakening errors
 - tests/test\_calc.py:8 — assertions\_removed (error): assertions fell from 2 to 1
-  - Test: tests/test\_calc.py::test\_add
+  - Test: tests/test\_calc.py:8 (dynamic test name)
 
 ## Verify
 - None reported.

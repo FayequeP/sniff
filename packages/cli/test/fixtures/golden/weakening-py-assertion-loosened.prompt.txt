@@ -11,8 +11,8 @@ Weakening errors — restore the test or justify the change:
 
 Verify warnings and informational findings:
 - tests/test_calc.py:13 assertion_loosened (warning): strict assertions fell from 1 to 0 while loose ones rose from 0 to 1
-  Test: tests/test_calc.py::test_divide
+  Test: tests/test_calc.py:13 (dynamic test name)
 - tests/test_calc.py:28 assertion_loosened (warning): strict assertions fell from 1 to 0 while loose ones rose from 0 to 1
-  Test: tests/test_calc.py::DivideCase::test_fraction
+  Test: tests/test_calc.py:28 (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".
