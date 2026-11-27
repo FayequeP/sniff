@@ -39,6 +39,7 @@ interface Counts {
   strict: number;
   loose: number;
   unverified: Set<string>;
+  imports: Map<string, string>;
 }
 
 interface AssertionBindings {
@@ -213,9 +214,100 @@ export function jsWeakening(
     }
   }
   const moduleCache = new Map<string, string | null>();
+  const readSource = (candidate: string, side: "base" | "head"): string | null => {
+    const key = `${side}:${candidate}`;
+    if (!moduleCache.has(key)) {
+      let source: string | null = null;
+      try {
+        if (side === "head" && workingTree) {
+          const root = realpathSync(diff.root);
+          const actual = realpathSync(join(root, candidate));
+          const within = relative(root, actual);
+          if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
+            source = readFileSync(actual, "utf8");
+          }
+        } else {
+          source = git(diff.root, [
+            "show",
+            `${side === "base" ? diff.base : diff.head}:${candidate}`,
+          ]);
+        }
+      } catch {
+        source = null;
+      }
+      moduleCache.set(key, source);
+    }
+    return moduleCache.get(key) ?? null;
+  };
   const readModule: ModuleLookup = (from, specifier, side) => {
-    if (!specifier.startsWith(".") || specifier.includes("\0")) return null;
-    const target = posix.normalize(posix.join(posix.dirname(from), specifier));
+    if (!isLocalSpecifier(specifier) || specifier.includes("\0")) return null;
+    let target: string;
+    if (specifier.startsWith("#")) {
+      if (specifier === "#" || specifier.endsWith("/") || specifier.includes("*")) return null;
+      let directory = posix.dirname(from);
+      let mapping: unknown;
+      let matched: string | null = null;
+      for (;;) {
+        const packageSource = readSource(posix.join(directory, "package.json"), side);
+        if (packageSource !== null) {
+          try {
+            const parsed: unknown = JSON.parse(packageSource);
+            const imports =
+              parsed && typeof parsed === "object" && "imports" in parsed ? parsed.imports : null;
+            if (!imports || typeof imports !== "object" || Array.isArray(imports)) return null;
+            const entries = imports as Record<string, unknown>;
+            if (Object.hasOwn(entries, specifier)) {
+              mapping = entries[specifier];
+            } else {
+              const patterns = Object.keys(entries)
+                .filter((key) => {
+                  const star = key.indexOf("*");
+                  return (
+                    star !== -1 &&
+                    star === key.lastIndexOf("*") &&
+                    specifier.startsWith(key.slice(0, star)) &&
+                    specifier.endsWith(key.slice(star + 1)) &&
+                    specifier.length >= key.length
+                  );
+                })
+                .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
+              const pattern = patterns[0];
+              if (pattern) {
+                const star = pattern.indexOf("*");
+                matched = specifier.slice(star, specifier.length - (pattern.length - star - 1));
+                mapping = entries[pattern];
+              }
+            }
+          } catch {
+            return null;
+          }
+          break;
+        }
+        if (directory === ".") return null;
+        directory = posix.dirname(directory);
+      }
+      if (typeof mapping !== "string" || !mapping.startsWith("./")) return null;
+      if (matched === null && mapping.includes("*")) return null;
+      const relativeTarget = (matched === null ? mapping : mapping.replaceAll("*", matched)).slice(
+        2,
+      );
+      if (
+        relativeTarget.includes("%") ||
+        relativeTarget.includes("\\") ||
+        relativeTarget.includes("?") ||
+        relativeTarget.includes("#") ||
+        relativeTarget
+          .split("/")
+          .some(
+            (segment) =>
+              !segment || segment === "." || segment === ".." || segment === "node_modules",
+          )
+      )
+        return null;
+      target = posix.join(directory, relativeTarget);
+    } else {
+      target = posix.normalize(posix.join(posix.dirname(from), specifier));
+    }
     if (target === ".." || target.startsWith("../") || posix.isAbsolute(target)) return null;
     const extension = posix.extname(target);
     const candidates = extension
@@ -232,30 +324,8 @@ export function jsWeakening(
         ];
     const found: { path: string; source: string }[] = [];
     for (const candidate of candidates) {
-      const key = `${side}:${candidate}`;
-      if (!moduleCache.has(key)) {
-        let source: string | null = null;
-        try {
-          if (side === "head" && workingTree) {
-            const root = realpathSync(diff.root);
-            const actual = realpathSync(join(root, candidate));
-            const within = relative(root, actual);
-            if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
-              source = readFileSync(actual, "utf8");
-            }
-          } else {
-            source = git(diff.root, [
-              "show",
-              `${side === "base" ? diff.base : diff.head}:${candidate}`,
-            ]);
-          }
-        } catch {
-          source = null;
-        }
-        moduleCache.set(key, source);
-      }
-      const source = moduleCache.get(key);
-      if (source !== null && source !== undefined) found.push({ path: candidate, source });
+      const source = readSource(candidate, side);
+      if (source !== null) found.push({ path: candidate, source });
       if (candidate === target && found.length) return found[0] ?? null;
     }
     return found.length === 1 ? (found[0] ?? null) : null;
@@ -266,6 +336,10 @@ export function jsWeakening(
       a.line - b.line ||
       (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
   );
+}
+
+function isLocalSpecifier(specifier: string): boolean {
+  return specifier.startsWith(".") || specifier.startsWith("#");
 }
 
 export function analyzeJsTests(
@@ -324,7 +398,12 @@ export function analyzeJsTests(
             file.path,
             (specifier) => readModule?.(file.path, specifier, "head") ?? null,
           );
-    if (head === null && (base === null || "error" in base || base.suite.tests.length === 0)) {
+    if (
+      head === null &&
+      (base === null ||
+        "error" in base ||
+        (base.suite.tests.length === 0 && !base.suite.unknownRegistrations))
+    ) {
       const why =
         base !== null && "error" in base ? "could not be parsed" : "has no recognizable tests";
       report(
@@ -431,7 +510,14 @@ export function analyzeJsTests(
   }
 
   for (const { path, head, blocks } of pairs) {
-    const gone = lost.get(path) ?? [];
+    let gone = lost.get(path) ?? [];
+    if (
+      gone.length > 0 &&
+      pairs.some((other) => other.path !== path && other.head?.generatedLine != null)
+    ) {
+      warn(path, 1, null, "test registrations generated in another file");
+      gone = [];
+    }
     for (const test of gone) {
       if (test.counts === null) warn(path, test.line, test.id, "test callback");
       for (const part of test.counts?.unverified ?? []) {
@@ -562,17 +648,29 @@ export function analyzeJsTests(
       if (test.counts === null || previous?.counts === null) {
         warn(path, test.line, test.id, "test callback");
       }
+      const sameBody = test.body !== null && test.body === previous?.body;
+      const oldImports = previous?.counts?.imports;
+      const newImports = test.counts?.imports;
+      const changedImports =
+        oldImports &&
+        newImports &&
+        [...new Set([...newImports.keys(), ...oldImports.keys()])].some(
+          (name) =>
+            (sameBody || (newImports.has(name) && oldImports.has(name))) &&
+            newImports.get(name) !== oldImports.get(name),
+        );
+      if (changedImports) warn(path, test.line, test.id, "imported assertion helper binding");
       for (const part of [
         ...(test.counts?.unverified ?? []),
         ...(previous?.counts?.unverified ?? []),
       ]) {
         if (
           (part === "imported assertion helper" || part === "imported value helper") &&
-          test.body !== null &&
-          test.body === previous?.body
+          sameBody &&
+          !changedImports
         )
           continue;
-        if (part === "imported value helper") {
+        if (part === "imported value helper" && !changedImports) {
           const now = test.counts;
           const before = previous?.counts;
           const removed = before?.unverified.has(part) && !now?.unverified.has(part);
@@ -960,7 +1058,7 @@ function scan(
       : [],
   );
   const moduleBindings = new Map<string, { scope: Node; runner: boolean }[]>();
-  const importedHelpers = new Set<string>();
+  const importedHelpers = new Map<string, string>();
   const pureHelpers = new Set<string>();
   const localModuleCache = new Map<string, ReturnType<typeof localModuleInfo>>();
   const inspectLocal = (module: { path: string; source: string }) => {
@@ -1051,22 +1149,25 @@ function scan(
       });
       const helperLike = node.specifiers.some((specifier) => runnerUses.has(specifier.local.name));
       const local =
-        node.source.value.startsWith(".") && (runnerLike || helperLike)
+        isLocalSpecifier(node.source.value) && (runnerLike || helperLike)
           ? readModule(node.source.value)
           : null;
       const info = local ? inspectLocal(local) : undefined;
       const localExports = info?.runners ?? new Map<string, string>();
       for (const specifier of node.specifiers) {
-        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT.has(node.source.value)) {
-          importedHelpers.add(specifier.local.name);
-        }
         const imported = specifier.type === "ImportSpecifier" ? specifier.imported : null;
         const name = imported?.type === "Identifier" ? imported.name : imported?.value;
         const exported = specifier.type === "ImportDefaultSpecifier" ? "default" : name;
+        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT.has(node.source.value)) {
+          importedHelpers.set(
+            specifier.local.name,
+            JSON.stringify([local?.path ?? node.source.value, exported ?? "*"]),
+          );
+        }
         if (exported && info?.nonAsserting.has(exported)) pureHelpers.add(specifier.local.name);
         const localRunner = exported ? localExports.get(exported) : undefined;
         const localNamespace =
-          node.source.value.startsWith(".") && specifier.type === "ImportNamespaceSpecifier";
+          isLocalSpecifier(node.source.value) && specifier.type === "ImportNamespaceSpecifier";
         if (localNamespace) {
           localNamespaces.set(specifier.local.name, localExports);
           if (localExports.size > 0) {
@@ -1088,14 +1189,14 @@ function scan(
         if (localRunner) aliases.set(specifier.local.name, localRunner);
         if (
           !runner &&
-          node.source.value.startsWith(".") &&
+          isLocalSpecifier(node.source.value) &&
           ((name !== undefined && isApiName(name)) ||
             isApiName(specifier.local.name) ||
             registrationNames.has(specifier.local.name))
         ) {
           markUnresolvedRunner(node, specifier.local.name, enclosing);
         }
-        if (runner && specifier.type === "ImportDefaultSpecifier") {
+        if (runner && !localRunner && specifier.type === "ImportDefaultSpecifier") {
           aliases.set(specifier.local.name, "test");
         }
       }
@@ -1125,7 +1226,9 @@ function scan(
             const target = property.type === "RestElement" ? property.argument : property.value;
             for (const local of parameterNames(target)) {
               const localModule =
-                source?.startsWith(".") && ((name && isApiName(name)) || isApiName(local))
+                source &&
+                isLocalSpecifier(source) &&
+                ((name && isApiName(name)) || isApiName(local) || registrationNames.has(local))
                   ? readModule(source)
                   : null;
               const localRunner =
@@ -1138,8 +1241,9 @@ function scan(
                 aliases.set(local, localRunner ?? name ?? "test");
               if (
                 !runner &&
-                source?.startsWith(".") &&
-                ((name && isApiName(name)) || isApiName(local))
+                source &&
+                isLocalSpecifier(source) &&
+                ((name && isApiName(name)) || isApiName(local) || registrationNames.has(local))
               ) {
                 markUnresolvedRunner(node, local, enclosing);
               }
@@ -1148,7 +1252,9 @@ function scan(
         } else {
           for (const local of parameterNames(node.id)) {
             const localModule =
-              source?.startsWith(".") && ((member && isApiName(member)) || isApiName(local))
+              source &&
+              isLocalSpecifier(source) &&
+              ((member && isApiName(member)) || isApiName(local) || registrationNames.has(local))
                 ? readModule(source)
                 : null;
             const localRunner = localModule
@@ -1163,8 +1269,9 @@ function scan(
             if (runner) aliases.set(local, localRunner ?? member ?? "test");
             if (
               !runner &&
-              source?.startsWith(".") &&
-              ((member && isApiName(member)) || isApiName(local))
+              source &&
+              isLocalSpecifier(source) &&
+              ((member && isApiName(member)) || isApiName(local) || registrationNames.has(local))
             ) {
               markUnresolvedRunner(node, local, enclosing);
             }
@@ -1814,7 +1921,7 @@ function scan(
                 mutations,
                 valueScopes,
               )
-            : { assertions: 0, strict: 0, loose: 0, unverified: new Set() },
+            : { assertions: 0, strict: 0, loose: 0, unverified: new Set(), imports: new Map() },
       chain: [...chain, block],
     });
   };
@@ -2269,14 +2376,20 @@ function measure(
   parameters: readonly Node[],
   contextIndex: number,
   fileBindings: AssertionBindings,
-  importedHelpers: ReadonlySet<string>,
+  importedHelpers: ReadonlyMap<string, string>,
   pureHelpers: ReadonlySet<string>,
   functions: Map<string, Fn | null>,
   constants: Map<string, Node | null>,
   mutations: Map<string, TableMutation[]>,
   scopes: WeakMap<Node, Node>,
 ): Counts {
-  const counts: Counts = { assertions: 0, strict: 0, loose: 0, unverified: new Set() };
+  const counts: Counts = {
+    assertions: 0,
+    strict: 0,
+    loose: 0,
+    unverified: new Set(),
+    imports: new Map(),
+  };
   const bindings: AssertionBindings = {
     expect: new Set(fileBindings.expect),
     assert: fileBindings.assert,
@@ -2323,6 +2436,8 @@ function measure(
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, bindings, counts);
       const root = memberPath(node.callee)?.[0];
+      const imported = root && !shadowed.has(root) ? importedHelpers.get(root) : undefined;
+      if (root && imported) counts.imports.set(root, imported);
       if (
         root &&
         importedHelpers.has(root) &&
