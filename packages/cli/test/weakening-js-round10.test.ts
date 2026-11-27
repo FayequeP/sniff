@@ -20,6 +20,13 @@ const lookup = (_from: string, specifier: string) => ({
   path: specifier,
   source: "export const verify=n=>n;export default {verify};",
 });
+const expectGeneratedSkips = (findings: string[], count: number) => {
+  expect(findings.reduce((total, rule) => total + Number(rule === "test_skipped:warning"), 0)).toBe(
+    count,
+  );
+  expect(findings).toContain("weakening_unverified:warning");
+  expect(findings.some((rule) => rule.endsWith(":error"))).toBe(false);
+};
 
 describe("round-ten weakening regressions", () => {
   it("counts literal forEach registrations and preserves genuine moves", () => {
@@ -39,7 +46,13 @@ describe("round-ten weakening regressions", () => {
       [2, "[,2]"],
     ] as const) {
       const findings = analyzeJsTests([removed(count), dest(rows)]);
-      expect(rules(findings)).toContain("test_file_deleted:error");
+      expect(rules(findings)).toContain(
+        count === 1 ? "test_file_deleted:error" : "test_file_deleted:warning",
+      );
+      if (count !== 1) {
+        expect(rules(findings)).toContain("weakening_unverified:warning");
+        expect(findings.some((finding) => finding.severity === "error")).toBe(false);
+      }
     }
     for (const [count, rows] of [
       [1, "[2]"],
@@ -60,19 +73,24 @@ describe("round-ten weakening regressions", () => {
       { path: "old.test.mjs", base: literal(1), head: null },
       { path: "table.test.mjs", base: each([1]), head: each([1, 2]) },
     ]);
-    expect(rules(unchanged)).toContain("test_file_deleted:error");
+    expect(rules(unchanged)).toContain("test_file_deleted:warning");
+    expect(rules(unchanged)).toContain("weakening_unverified:warning");
+    expect(unchanged.some((finding) => finding.severity === "error")).toBe(false);
     const unknownTitle = (rows: string) =>
       `${anchor}${rows}.forEach(n=>test(name(n),()=>expect(n).toBe(n)));`;
     const bounded = analyzeJsTests([
       { path: "table.test.mjs", base: `${anchor}${row}${row}`, head: unknownTitle("[1]") },
     ]);
-    expect(rules(bounded)).toContain("test_deleted:error");
+    expect(rules(bounded)).toContain("test_deleted:warning");
+    expect(rules(bounded)).toContain("weakening_unverified:warning");
+    expect(bounded.some((finding) => finding.severity === "error")).toBe(false);
     const constantTable = (rows: number[]) =>
       `const rows=${JSON.stringify(rows)};rows.forEach(n=>test('case '+n,()=>expect(n).toBe(n)));`;
     const movedToConstant = analyzeJsTests([
       { path: "old.test.mjs", base: literal(2), head: null },
       { path: "table.test.mjs", base: constantTable([1]), head: constantTable([1, 2]) },
     ]);
+    expect(rules(movedToConstant)).toContain("weakening_unverified:warning");
     expect(movedToConstant.some((finding) => finding.severity === "error")).toBe(false);
   });
 
@@ -86,13 +104,13 @@ describe("round-ten weakening regressions", () => {
     ];
     for (const head of variants) {
       const findings = analyzeJsTests([{ path: "table.test.mjs", base, head }]);
-      expect(rules(findings).filter((rule) => rule === "test_skipped:error")).toHaveLength(2);
+      expectGeneratedSkips(rules(findings), 2);
     }
     const suite = (api: string) => `${api}('group',()=>{${base}});`;
     const parent = analyzeJsTests([
       { path: "table.test.mjs", base: suite("describe"), head: suite("describe.skip") },
     ]);
-    expect(rules(parent).filter((rule) => rule === "test_skipped:error")).toHaveLength(2);
+    expectGeneratedSkips(rules(parent), 2);
     const forEachSkipped = analyzeJsTests([
       {
         path: "table.test.mjs",
@@ -100,25 +118,24 @@ describe("round-ten weakening regressions", () => {
         head: each([1, 2]).replace("test(", "test.skip("),
       },
     ]);
-    expect(rules(forEachSkipped).filter((rule) => rule === "test_skipped:error")).toHaveLength(2);
+    expectGeneratedSkips(rules(forEachSkipped), 2);
   });
 
   it("compares generated skip transitions by title and multiplicity", () => {
     const fixed = (rows: number[], api = "test") =>
       `for(const n of ${JSON.stringify(rows)})${api}('row',()=>expect(n).toBe(n));`;
     const check = (base: string, head: string) =>
-      rules(analyzeJsTests([{ path: "table.test.mjs", base, head }])).filter(
-        (rule) => rule === "test_skipped:error",
-      );
-    expect(check(fixed([1, 2]), fixed([1, 2], "test.skip"))).toHaveLength(2);
-    expect(check(fixed([1], "test.skip"), fixed([1, 2], "test.skip"))).toHaveLength(0);
-    expect(check(fixed([1]), fixed([1, 2], "test.skip"))).toHaveLength(1);
-    expect(check(fixed([1, 2]), fixed([1, 2], "test.skipIf(flag)"))).toHaveLength(0);
-    expect(check(fixed([1, 2]), fixed([1, 2], "test.skipIf(false)"))).toHaveLength(0);
-    expect(
+      rules(analyzeJsTests([{ path: "table.test.mjs", base, head }]));
+    expectGeneratedSkips(check(fixed([1, 2]), fixed([1, 2], "test.skip")), 2);
+    expectGeneratedSkips(check(fixed([1], "test.skip"), fixed([1, 2], "test.skip")), 0);
+    expectGeneratedSkips(check(fixed([1]), fixed([1, 2], "test.skip")), 1);
+    expectGeneratedSkips(check(fixed([1, 2]), fixed([1, 2], "test.skipIf(flag)")), 0);
+    expectGeneratedSkips(check(fixed([1, 2]), fixed([1, 2], "test.skipIf(false)")), 0);
+    expectGeneratedSkips(
       check(fixed([1, 2]), fixed([1, 2], "test.skip").replace("'row',", "'row',{skip:false},")),
-    ).toHaveLength(0);
-    expect(check(table([1, 2]), table([2, 3], "test.skip"))).toHaveLength(1);
+      0,
+    );
+    expectGeneratedSkips(check(table([1, 2]), table([2, 3], "test.skip")), 1);
   });
 
   it("follows namespace and default-object member aliases without leaking lexical bindings", () => {
@@ -202,11 +219,17 @@ describe("round-ten weakening regressions", () => {
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
           const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
-          if (scenario === "zero" || scenario === "one" || scenario === "skip") {
+          if (scenario === "zero") {
             expect(verdict.status).toBe("fail");
+            expect(rules(verdict.weakening)).toContain("test_file_deleted:error");
           } else {
-            expect(verdict.status).not.toBe("fail");
+            expect(verdict.status).toBe("pass");
             expect(rules(verdict.weakening)).toContain("weakening_unverified:warning");
+            expect(verdict.weakening.some((finding) => finding.severity === "error")).toBe(false);
+            if (scenario === "one")
+              expect(rules(verdict.weakening)).toContain("test_file_deleted:warning");
+            if (scenario === "skip")
+              expect(rules(verdict.weakening)).toContain("test_skipped:warning");
           }
         }
       } finally {

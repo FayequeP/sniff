@@ -38,6 +38,7 @@ interface Block {
   rowTitleUnknown?: boolean;
   rowIdentityUnknown?: boolean;
   conditional?: boolean;
+  indirect?: boolean;
   only: string | null;
   each: { label: string; rows: number | null; signature: string | null } | null;
 }
@@ -48,6 +49,15 @@ interface Counts {
   loose: number;
   unverified: Set<string>;
   imports: Map<string, string>;
+  indirect: boolean;
+  matchers: {
+    target: string;
+    signature: string;
+    name: string;
+    arguments: number;
+    defined: boolean;
+    truthy: boolean | null;
+  }[];
 }
 
 interface AssertionBindings {
@@ -420,6 +430,7 @@ export function analyzeJsTests(
     base: Suite | null;
     head: Suite | null;
     blocks: Map<Block, Block>;
+    changed: boolean;
   }[] = [];
   for (const file of files) {
     const basePath = file.basePath ?? file.path;
@@ -484,17 +495,52 @@ export function analyzeJsTests(
       base: baseSuite,
       head: headSuite,
       blocks: pairBlocks(baseSuite, headSuite),
+      changed: file.base !== file.head,
     });
   }
+
+  const uncertainTest = (test: TestCase, suite: Suite | null, knownRowCount = false): boolean =>
+    test.conditional === true ||
+    test.counts?.indirect === true ||
+    test.chain.some(
+      (block) =>
+        block.indirect ||
+        block.callbackUnknown ||
+        block.pairingUnknown ||
+        block.rowIdentityUnknown ||
+        block.skipMayRun ||
+        (block.suite &&
+          suite?.blocks.some((other) => other !== block && other.suite && other.id === block.id)) ||
+        Boolean(
+          block.unverified?.some(
+            (part) =>
+              part !== "parameterized table" ||
+              !knownRowCount ||
+              !test.parameterized ||
+              !block.rowTitleUnknown,
+          ),
+        ),
+    ) ||
+    Boolean(
+      suite?.tests.some(
+        (other) =>
+          other !== test &&
+          (other.id === test.id ||
+            (test.parameterized &&
+              other.parameterized?.template === test.parameterized.template &&
+              other.parameterized.group !== test.parameterized.group)),
+      ),
+    );
 
   const before = new Map<TestCase, TestCase>();
   const uncertainBefore = new Set<TestCase>();
   const uncertainTables = new Set<TestCase>();
   const lost = new Map<string, TestCase[]>();
+  const movedRows = new Set<string>();
   const pool = new Map<string, TestCase[]>();
   const addedTests: { path: string; test: TestCase }[] = [];
   const generatedCandidates: { path: string; title: string | null; uncertain: boolean }[] = [];
-  for (const { path, base, head, blocks } of pairs) {
+  for (const { path, base, head, blocks, changed } of pairs) {
     const wrapperLine = head?.wrapperLine ?? base?.wrapperLine;
     if (wrapperLine !== null && wrapperLine !== undefined) {
       warn(path, wrapperLine, null, "test registration wrapper");
@@ -510,6 +556,20 @@ export function analyzeJsTests(
     const unresolvedRunnerLine = head?.unresolvedRunnerLine ?? base?.unresolvedRunnerLine;
     if (unresolvedRunnerLine !== null && unresolvedRunnerLine !== undefined) {
       warn(path, unresolvedRunnerLine, null, "local test runner binding");
+    }
+    if (changed) {
+      for (const [suite, tests] of [
+        [base, base?.tests ?? []],
+        [head, head?.tests ?? []],
+      ] as const) {
+        for (const test of tests) {
+          const identity = test.virtual ? (test.parameterized?.template ?? null) : test.id;
+          if (uncertainTest(test, suite))
+            warn(path, test.line, identity, "test identity or execution");
+          if (test.counts?.indirect)
+            warn(path, test.line, identity, "assertion helper or control flow");
+        }
+      }
     }
     const oldGenerated = [...(base?.generated ?? [])];
     const changedGenerated: GeneratedRegistration[] = [];
@@ -545,7 +605,18 @@ export function analyzeJsTests(
     for (const test of head?.tests ?? []) {
       const block = test.chain.at(-1);
       const match = block ? baseTests.get(blocks.get(block)) : undefined;
-      if (match) before.set(test, match);
+      if (match) {
+        before.set(test, match);
+        if (
+          match.virtual !== test.virtual ||
+          (match.virtual &&
+            test.virtual &&
+            match.chain.at(-1)?.rowKind !== test.chain.at(-1)?.rowKind)
+        ) {
+          movedRows.add(path);
+          warn(path, test.line, null, "test replacement identity");
+        }
+      }
       const unknownSuite = test.chain.find((ancestor) => blocks.get(ancestor)?.callbackUnknown);
       if (unknownSuite) {
         uncertainBefore.add(test);
@@ -573,7 +644,18 @@ export function analyzeJsTests(
       return true;
     });
     const added = (head?.tests ?? []).filter((test) => !before.has(test));
-    for (const [old, renamed] of matchRewrites(removed, added)) before.set(renamed, old);
+    for (const [old, renamed] of matchRewrites(removed, added)) {
+      before.set(renamed, old);
+      if (
+        old.virtual !== renamed.virtual ||
+        (old.virtual &&
+          renamed.virtual &&
+          old.chain.at(-1)?.rowKind !== renamed.chain.at(-1)?.rowKind)
+      ) {
+        movedRows.add(path);
+        warn(path, renamed.line, null, "test replacement identity");
+      }
+    }
     lost.set(
       path,
       removed.filter((test) => ![...before.values()].includes(test)),
@@ -602,10 +684,11 @@ export function analyzeJsTests(
       if (!replacement) continue;
       before.delete(test);
       before.set(replacement.test, previous);
+      movedRows.add(path);
       warn(path, 1, null, "test replacement identity");
     }
   }
-  for (const tests of lost.values()) {
+  for (const [path, tests] of lost) {
     for (const test of [...tests]) {
       const candidates = test.body === null ? undefined : pool.get(test.body);
       let moved = candidates?.shift();
@@ -613,6 +696,10 @@ export function analyzeJsTests(
       if (!moved) continue;
       before.set(moved, test);
       tests.splice(tests.indexOf(test), 1);
+      if (test.virtual || moved.virtual) {
+        movedRows.add(path);
+        warn(path, 1, null, "test replacement identity");
+      }
     }
   }
   for (const [path, tests] of lost) {
@@ -624,6 +711,7 @@ export function analyzeJsTests(
       if (!match) continue;
       before.set(match.test, test);
       tests.splice(tests.indexOf(test), 1);
+      movedRows.add(path);
       warn(path, 1, null, "test replacement identity");
     }
   }
@@ -641,6 +729,7 @@ export function analyzeJsTests(
       if (!match) continue;
       before.set(match.test, test);
       tests.splice(tests.indexOf(test), 1);
+      movedRows.add(path);
       warn(path, 1, null, "test replacement identity");
     }
   }
@@ -714,7 +803,9 @@ export function analyzeJsTests(
         report(
           path,
           "test_file_deleted",
-          "error",
+          otherAdditions.length > 0 || unknownReplacement || movedRows.has(path)
+            ? "warning"
+            : "error",
           1,
           null,
           `test file deleted with ${plural(gone.length + conditionalLost, "test")} not found in another changed test file`,
@@ -746,10 +837,16 @@ export function analyzeJsTests(
       const group = test.parameterized?.group;
       if (group !== undefined && reportedDeletedGroups.has(group)) return;
       if (group !== undefined) reportedDeletedGroups.add(group);
+      const certain =
+        !uncertainTest(test, base, true) &&
+        unmatched === 0 &&
+        !movedRows.has(path) &&
+        otherAdditions.length === 0 &&
+        !unknownReplacement;
       report(
         path,
         "test_deleted",
-        "error",
+        certain ? "error" : "warning",
         unmatched > 0 ? 1 : test.line,
         unmatched > 0 ? null : test.id,
         unmatched > 0
@@ -761,7 +858,7 @@ export function analyzeJsTests(
       report(
         path,
         "test_deleted",
-        "error",
+        "warning",
         base?.conditionalGroups[0]?.line ?? 1,
         null,
         `at least ${plural(conditionalLost, "test")} removed across conditional alternatives`,
@@ -796,7 +893,7 @@ export function analyzeJsTests(
         report(
           path,
           "test_deleted",
-          "error",
+          "warning",
           block.line,
           block.id,
           `parameterized rows fell from ${block.groupLoss.before} to ${block.groupLoss.after} across repeated registrations`,
@@ -804,10 +901,32 @@ export function analyzeJsTests(
       }
       if (block.pairingUnknown) warn(path, block.line, block.id, "parameterized table pairing");
       if (!uncertainPairing && oldRows !== null && newRows !== null && newRows < oldRows) {
+        const test = head.tests.find((item) => item.chain.at(-1) === block);
+        const previous = test ? before.get(test) : undefined;
+        const descendants = head.tests.filter((item) => item.chain.includes(block));
+        const oldDescendants = old
+          ? (base?.tests.filter((item) => item.chain.includes(old)) ?? [])
+          : [];
+        const certainSuite =
+          block.suite &&
+          old?.suite &&
+          block.each &&
+          old.each &&
+          descendants.length > 0 &&
+          oldDescendants.length > 0 &&
+          descendants.every((item) => !uncertainTest(item, head)) &&
+          oldDescendants.every((item) => !uncertainTest(item, base));
         report(
           path,
           "test_deleted",
-          "error",
+          (certainSuite ||
+            (test && previous && !uncertainTest(test, head) && !uncertainTest(previous, base))) &&
+            unmatched === 0 &&
+            !movedRows.has(path) &&
+            otherAdditions.length === 0 &&
+            !unknownReplacement
+            ? "error"
+            : "warning",
           block.line,
           block.id,
           `${old?.each?.label ?? block.each?.label ?? "test"} rows fell from ${oldRows} to ${newRows}`,
@@ -828,6 +947,8 @@ export function analyzeJsTests(
           "conditional skip",
         );
       }
+      if (block.skip && !block.skipMayRun && uncertainPairing && !old?.skip)
+        warn(path, block.line, block.id, "test skip identity or execution");
       if (block.skip && !block.skipMayRun && !uncertainPairing) {
         const stopped = head.tests.filter((test) => {
           const previous = before.get(test);
@@ -840,10 +961,16 @@ export function analyzeJsTests(
         });
         const ordinary = stopped.filter((test) => !test.virtual).length;
         if (ordinary > 0) {
+          const certain = stopped
+            .filter((test) => !test.virtual)
+            .every((test) => {
+              const previous = before.get(test);
+              return previous && !uncertainTest(test, head) && !uncertainTest(previous, base);
+            });
           report(
             path,
             "test_skipped",
-            "error",
+            certain ? "error" : "warning",
             block.line,
             block.id,
             `${block.skip} added; ${plural(ordinary, "existing test")} no longer run`,
@@ -855,24 +982,41 @@ export function analyzeJsTests(
           const group = test.parameterized?.group;
           if (group !== undefined && reportedSkipGroups.has(group)) continue;
           if (group !== undefined) reportedSkipGroups.add(group);
+          const previous = before.get(test);
           report(
             path,
             "test_skipped",
-            "error",
+            test.parameterized &&
+              previous?.parameterized &&
+              !uncertainTest(test, head, true) &&
+              !uncertainTest(previous, base, true) &&
+              !movedRows.has(path)
+              ? "error"
+              : "warning",
             block.line,
             test.id,
             `${block.skip} added; existing generated test no longer runs`,
           );
         }
       }
-      if (block.only && !old?.only && !uncertainPairing && !block.conditional) {
-        const group = head.tests.find((test) => test.chain.at(-1) === block)?.parameterized?.group;
+      if (block.only && !old?.only) {
+        const test = head.tests.find((item) => item.chain.at(-1) === block);
+        const group = test?.parameterized?.group;
         if (group !== undefined && reportedFocusGroups.has(group)) continue;
         if (group !== undefined) reportedFocusGroups.add(group);
         report(
           path,
           "test_focused",
-          "error",
+          !uncertainPairing &&
+            !block.indirect &&
+            !head.blocks.some(
+              (other) => other !== block && other.suite && block.suite && other.id === block.id,
+            ) &&
+            (!test ||
+              ((!test.virtual || test.parameterized) &&
+                !uncertainTest(test, head, Boolean(test.parameterized))))
+            ? "error"
+            : "warning",
           block.line,
           block.id,
           `${block.only} added; the other tests in the file are silently skipped`,
@@ -951,7 +1095,7 @@ export function analyzeJsTests(
           report(
             path,
             "assertions_removed",
-            "error",
+            "warning",
             test.line,
             test.id,
             `assertions fell from ${then.assertions} to ${now.assertions}`,
@@ -991,7 +1135,16 @@ export function analyzeJsTests(
           report(
             path,
             "assertion_loosened",
-            "warning",
+            !test.virtual &&
+              !previous?.virtual &&
+              previous?.id === test.id &&
+              !uncertainTest(test, head) &&
+              !uncertainTest(previous, base) &&
+              !then.indirect &&
+              !now.indirect &&
+              provenLoosening(then, now)
+              ? "error"
+              : "warning",
             test.line,
             test.id,
             `strict matchers fell from ${then.strict} to ${now.strict} while loose ones rose from ${then.loose} to ${now.loose}`,
@@ -1469,6 +1622,30 @@ function isDefinitelySkipped(test: TestCase): boolean {
   return test.chain.some((block) => block.skip !== null && !block.skipMayRun);
 }
 
+function provenLoosening(before: Counts, after: Counts): boolean {
+  const remaining = [...after.matchers];
+  const removed = before.matchers.filter((matcher) => {
+    const index = remaining.findIndex((next) => next.signature === matcher.signature);
+    if (index < 0) return true;
+    remaining.splice(index, 1);
+    return false;
+  });
+  return removed.some((old) =>
+    remaining.some((next) => {
+      if (old.target !== next.target) return false;
+      if (old.name === "toHaveBeenCalledWith") return next.name === "toHaveBeenCalled";
+      if (THROW_MATCHERS.has(old.name) && old.arguments > 0)
+        return THROW_MATCHERS.has(next.name) && next.arguments === 0;
+      if (!["toBe", "toEqual", "toStrictEqual"].includes(old.name)) return false;
+      return (
+        (next.name === "toBeDefined" && old.defined) ||
+        (next.name === "toBeTruthy" && old.truthy === true) ||
+        (next.name === "toBeFalsy" && old.truthy === false)
+      );
+    }),
+  );
+}
+
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
@@ -1692,17 +1869,36 @@ function scan(
   const registrationNames = new Set<string>();
   const runnerUses = new Set<string>();
   const potentialAliases = new Map<string, Set<string>>();
+  const potentialAliasLines = new Map<string, number>();
   const localBindings = new Map<string, LocalBinding[]>();
+  const recordPotentialAlias = (
+    name: string,
+    initializer: Node | null | undefined,
+    line: number,
+  ) => {
+    const source = initializer && memberPath(initializer)?.[0];
+    if (!source) return;
+    const sources = potentialAliases.get(name) ?? new Set<string>();
+    sources.add(source);
+    potentialAliases.set(name, sources);
+    potentialAliasLines.set(name, line);
+  };
   const collectRegistrationNames = (node: Node) => {
-    if (node.type === "VariableDeclaration" && node.kind === "const") {
+    if (node.type === "VariableDeclaration") {
       for (const declaration of node.declarations) {
-        if (declaration.id.type !== "Identifier" || declaration.init?.type !== "Identifier")
-          continue;
-        const name = declaration.id.name;
-        const sources = potentialAliases.get(name) ?? new Set<string>();
-        sources.add(declaration.init.name);
-        potentialAliases.set(name, sources);
+        if (declaration.id.type !== "Identifier") continue;
+        recordPotentialAlias(
+          declaration.id.name,
+          declaration.init,
+          declaration.loc?.start.line ?? 1,
+        );
       }
+    } else if (
+      node.type === "AssignmentExpression" &&
+      node.operator === "=" &&
+      node.left.type === "Identifier"
+    ) {
+      recordPotentialAlias(node.left.name, node.right, node.loc?.start.line ?? 1);
     }
     if (
       node.type === "CallExpression" ||
@@ -1743,15 +1939,25 @@ function scan(
     for (const child of children(node)) collectRegistrationNames(child);
   };
   collectRegistrationNames(program);
-  for (const [name, sources] of potentialAliases) {
-    if (runnerUses.has(name)) for (const source of sources) runnerUses.add(source);
-  }
+  let previousUses: number;
+  do {
+    previousUses = runnerUses.size;
+    for (const [name, sources] of potentialAliases) {
+      if (runnerUses.has(name)) for (const source of sources) runnerUses.add(source);
+    }
+  } while (runnerUses.size !== previousUses);
   let unresolvedRunnerLine: number | null = null;
   const unresolvedRunnerBindings: { name: string; owner: Fn | null }[] = [];
   const markUnresolvedRunner = (node: Node, name: string, owner: Fn | null) => {
     unresolvedRunnerLine ??= node.loc?.start.line ?? 1;
     unresolvedRunnerBindings.push({ name, owner });
   };
+  for (const [name, sources] of potentialAliases) {
+    if (runnerUses.has(name) && [...sources].some((source) => isApiName(source))) {
+      unresolvedRunnerLine ??= potentialAliasLines.get(name) ?? 1;
+      unresolvedRunnerBindings.push({ name, owner: null });
+    }
+  }
   const addModuleBinding = (name: string, scope: Node, runner: boolean) => {
     moduleBindings.set(name, [...(moduleBindings.get(name) ?? []), { scope, runner }]);
   };
@@ -1878,8 +2084,8 @@ function scan(
                 aliases.set(local, localRunner ?? name ?? "test");
               if (
                 !runner &&
-                source &&
-                isLocalSpecifier(source) &&
+                ((source !== null && isLocalSpecifier(source)) ||
+                  (source === null && runnerUses.has(local))) &&
                 ((name && isApiName(name)) || isApiName(local) || registrationNames.has(local))
               ) {
                 markUnresolvedRunner(node, local, enclosing);
@@ -1906,8 +2112,8 @@ function scan(
             if (runner) aliases.set(local, localRunner ?? member ?? "test");
             if (
               !runner &&
-              source &&
-              isLocalSpecifier(source) &&
+              ((source !== null && isLocalSpecifier(source)) ||
+                (source === null && runnerUses.has(local))) &&
               ((member && isApiName(member)) || isApiName(local) || registrationNames.has(local))
             ) {
               markUnresolvedRunner(node, local, enclosing);
@@ -2464,11 +2670,11 @@ function scan(
       visit(node.test, chain, generated, conditional);
       const start = suite.tests.length;
       if (truth !== false && !registered.has(node.consequent)) {
-        visit(node.consequent, chain, generated, conditional || truth === null);
+        visit(node.consequent, chain, generated, true);
       }
       const split = suite.tests.length;
       if (truth !== true && node.alternate && !registered.has(node.alternate)) {
-        visit(node.alternate, chain, generated, conditional || truth === null);
+        visit(node.alternate, chain, generated, true);
       }
       const direct = (branch: Node) => {
         const statements = branch.type === "BlockStatement" ? branch.body : [branch];
@@ -2559,11 +2765,72 @@ function scan(
     const name = titleText(title, text);
     if (conditional) suite.conditionalLine ??= node.loc?.start.line ?? 1;
     const id = [...chain.map((block) => block.id), name].join(" › ");
+    let directCallee: Node = node.callee;
+    let indirectCallee = false;
+    while (
+      directCallee.type === "CallExpression" ||
+      directCallee.type === "TaggedTemplateExpression" ||
+      directCallee.type === "MemberExpression"
+    ) {
+      if (directCallee.type === "CallExpression") {
+        if (
+          directCallee.callee.type === "MemberExpression" &&
+          directCallee.callee.property.type === "Identifier" &&
+          (directCallee.callee.property.name === "each" ||
+            directCallee.callee.property.name === "for")
+        ) {
+          const table = directCallee.arguments[0];
+          if (
+            table?.type !== "ArrayExpression" ||
+            table.elements.some(
+              (row) => !row || row.type === "SpreadElement" || staticValue(row) === null,
+            )
+          )
+            indirectCallee = true;
+        } else indirectCallee = true;
+        directCallee = directCallee.callee;
+      } else if (directCallee.type === "TaggedTemplateExpression") {
+        if (taggedRows(directCallee.quasi).signature === null) indirectCallee = true;
+        directCallee = directCallee.tag;
+      } else {
+        if (
+          directCallee.computed ||
+          directCallee.property.type !== "Identifier" ||
+          directCallee.property.name === "skipIf" ||
+          directCallee.property.name === "runIf"
+        )
+          indirectCallee = true;
+        directCallee = directCallee.object;
+      }
+    }
+    const root = directCallee.type === "Identifier" ? directCallee.name : "";
+    const indirect =
+      indirectCallee ||
+      !isApiName(root) ||
+      (aliases.has(root) && aliases.get(root) !== root) ||
+      importedHelpers.has(root) ||
+      constants.has(root) ||
+      functions.has(root) ||
+      wrapperApis.has(node) ||
+      Boolean(generated) ||
+      conditional ||
+      title.type !== "StringLiteral" ||
+      chain.some((parent) => parent.indirect) ||
+      node.arguments
+        .slice(1)
+        .some(
+          (argument) =>
+            argument.type !== "ArrowFunctionExpression" &&
+            argument.type !== "FunctionExpression" &&
+            argument.type !== "ObjectExpression" &&
+            argument.type !== "NumericLiteral",
+        );
     const block: Block = {
       id,
       parent: chain.at(-1) ?? null,
       line: node.loc?.start.line ?? 1,
       conditional,
+      indirect,
       ...api,
     };
     const rest = node.arguments.slice(1);
@@ -2657,6 +2924,7 @@ function scan(
       if (skip) {
         block.skip = skip.label;
         block.skipMayRun = skip.mayRun;
+        block.indirect = true;
       }
     }
     const testCounts = (virtual = false) =>
@@ -2684,6 +2952,8 @@ function scan(
               loose: 0,
               unverified: new Set<string>(),
               imports: new Map<string, string>(),
+              indirect: false,
+              matchers: [],
             };
     const addRows = (rows: GeneratedRow[], parameterized: boolean) => {
       const counts = testCounts(true);
@@ -3712,6 +3982,8 @@ function measure(
     loose: 0,
     unverified: new Set(),
     imports: new Map(),
+    indirect: false,
+    matchers: [],
   };
   const bindings: AssertionBindings = {
     expect: new Set(fileBindings.expect),
@@ -3787,6 +4059,7 @@ function measure(
       (argument.operator === "+" || argument.operator === "-") &&
       (argument.argument.type === "NumericLiteral" || argument.argument.type === "BigIntLiteral"));
   const visitFunction = (fn: Fn) => {
+    counts.indirect = true;
     if (active.has(fn)) {
       counts.unverified.add("recursive callback");
       return;
@@ -3800,6 +4073,21 @@ function measure(
     active.delete(fn);
   };
   const visit = (node: Node, parent?: Node) => {
+    if (
+      node.type === "IfStatement" ||
+      node.type === "ConditionalExpression" ||
+      node.type === "LogicalExpression" ||
+      node.type === "SwitchStatement" ||
+      node.type === "TryStatement" ||
+      node.type === "ForStatement" ||
+      node.type === "ForOfStatement" ||
+      node.type === "ForInStatement" ||
+      node.type === "WhileStatement" ||
+      node.type === "DoWhileStatement" ||
+      (node.type === "ReturnStatement" && !terminalReturns.has(node)) ||
+      node.type === "ThrowStatement"
+    )
+      counts.indirect = true;
     if (
       virtual &&
       (node.type === "IfStatement" ||
@@ -3819,7 +4107,51 @@ function measure(
     }
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       countCall(node, context, bindings, counts);
+      if (
+        active.size === 0 &&
+        node.type === "CallExpression" &&
+        node.callee.type === "MemberExpression" &&
+        !node.callee.computed &&
+        node.callee.property.type === "Identifier" &&
+        node.callee.object.type === "CallExpression" &&
+        node.callee.object.callee.type === "Identifier" &&
+        node.callee.object.callee.name === "expect" &&
+        bindings.expect.has("expect") &&
+        !shadowed.has("expect") &&
+        !constants.has("expect") &&
+        !functions.has("expect") &&
+        node.callee.object.arguments.length === 1
+      ) {
+        const target = node.callee.object.arguments[0];
+        const expected = node.arguments[0] ? literalValue(node.arguments[0]) : null;
+        if (target) {
+          const canonical = (item: Node) =>
+            JSON.stringify(item, (key, value) =>
+              key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
+            );
+          counts.matchers.push({
+            target: canonical(target),
+            signature: canonical(node),
+            name: node.callee.property.name,
+            arguments: node.arguments.length,
+            defined:
+              (expected !== null && expected.value !== undefined) ||
+              node.arguments[0]?.type === "ObjectExpression" ||
+              node.arguments[0]?.type === "ArrayExpression",
+            truthy:
+              expected !== null
+                ? Boolean(expected.value)
+                : node.arguments[0]?.type === "ObjectExpression" ||
+                    node.arguments[0]?.type === "ArrayExpression"
+                  ? true
+                  : null,
+          });
+        }
+      }
       const root = memberPath(node.callee)?.[0];
+      if (root && root !== "expect" && (constants.has(root) || functions.has(root))) {
+        counts.indirect = true;
+      }
       const imported = importedBinding(root, node.callee);
       if (root && imported) counts.imports.set(root, imported);
       for (const argument of node.arguments) {

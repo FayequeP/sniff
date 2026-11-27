@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { buildVerdict } from "../src/verdict.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
 
 const rules = (base: string | null, head: string | null, path = "src/a.test.ts") =>
   analyzeJsTests([{ path, base, head }]).map((finding) => finding.rule);
+
+const check = (base: string | null, head: string | null, path = "src/a.test.ts") => {
+  const weakening = analyzeJsTests([{ path, base, head }]);
+  return {
+    status: buildVerdict({ base: null, head: null, weakening, durationMs: 0 }).status,
+    findings: weakening.map(({ rule, severity }) => `${rule}:${severity}`),
+  };
+};
 
 const BASE = `describe("math", () => {
   it("adds", () => {
@@ -78,7 +87,7 @@ describe("analyzeJsTests", () => {
       'it.skipIf(ci)("adds"',
       "weakening_unverified",
       "warning",
-      "could not verify conditional skip statically",
+      "could not verify test identity or execution, conditional skip statically",
     ],
   ])("reports a newly added %s marker", (marker, rule, severity, detail) => {
     const [finding] = analyzeJsTests([
@@ -99,6 +108,7 @@ describe("analyzeJsTests", () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({
       rule: "test_skipped",
+      severity: "error",
       line: 1,
       test: "src/a.test.ts › math",
       detail: "describe.skip added; 2 existing tests no longer run",
@@ -107,7 +117,7 @@ describe("analyzeJsTests", () => {
 
   it("reports a test turned into a todo as skipped", () => {
     const head = BASE.replace(/it\("throws", \(\) => \{[\s\S]*?\n {2}\}\);/, 'it.todo("throws");');
-    expect(rules(BASE, head)).toEqual(["test_skipped"]);
+    expect(check(BASE, head)).toEqual({ status: "fail", findings: ["test_skipped:error"] });
   });
 
   it("ignores skip markers on new tests and on tests that were already skipped", () => {
@@ -136,19 +146,25 @@ describe("analyzeJsTests", () => {
     const [finding] = analyzeJsTests([{ path: "src/a.test.ts", base: BASE, head }]);
     expect(finding).toMatchObject({
       rule: "assertions_removed",
+      severity: "warning",
       line: 2,
       test: "src/a.test.ts › math › adds",
       detail: "assertions fell from 2 to 1",
     });
+    expect(check(BASE, head)).toEqual({ status: "pass", findings: ["assertions_removed:warning"] });
   });
 
   it("counts assert, node:test and ava context assertions", () => {
     const base = `test("a", (t) => {\n  assert(x);\n  assert.equal(x, 1);\n  t.assert.ok(x);\n  t.is(x, 1);\n});\n`;
     expect(rules(base, base)).toEqual([]);
-    expect(rules(base, base.replace("  t.is(x, 1);\n", ""))).toEqual(["assertions_removed"]);
-    expect(rules(base, base.replace("  assert.equal(x, 1);\n", ""))).toEqual([
-      "assertions_removed",
-    ]);
+    expect(check(base, base.replace("  t.is(x, 1);\n", ""))).toEqual({
+      status: "pass",
+      findings: ["assertions_removed:warning"],
+    });
+    expect(check(base, base.replace("  assert.equal(x, 1);\n", ""))).toEqual({
+      status: "pass",
+      findings: ["assertions_removed:warning"],
+    });
   });
 
   it.each([
@@ -158,7 +174,9 @@ describe("analyzeJsTests", () => {
     ["toBe(3)", "not.toBeFalsy()"],
   ])("reports %s loosened to %s", (strict, loose) => {
     const head = BASE.replace(`expect(add(1, 2)).${strict}`, `expect(add(1, 2)).${loose}`);
-    expect(rules(BASE, head)).toEqual(["assertion_loosened"]);
+    const severity = loose === "toBeDefined()" || loose === "toBeTruthy()" ? "error" : "warning";
+    const status = severity === "error" ? "fail" : "pass";
+    expect(check(BASE, head)).toEqual({ status, findings: [`assertion_loosened:${severity}`] });
   });
 
   it("reports toThrow(message) loosened to toThrow()", () => {
@@ -166,9 +184,10 @@ describe("analyzeJsTests", () => {
     const [finding] = analyzeJsTests([{ path: "src/a.test.ts", base: BASE, head }]);
     expect(finding).toMatchObject({
       rule: "assertion_loosened",
-      severity: "warning",
+      severity: "error",
       detail: "strict matchers fell from 1 to 0 while loose ones rose from 0 to 1",
     });
+    expect(check(BASE, head)).toEqual({ status: "fail", findings: ["assertion_loosened:error"] });
   });
 
   it("does not call a swap between strict matchers loosening", () => {
@@ -190,8 +209,14 @@ describe("analyzeJsTests", () => {
   it("tells it.each rows apart by occurrence and resolves tagged templates", () => {
     const base = `it.each([1, 2])("n %i", (n) => {\n  expect(n).toBe(n);\n});\ntest.each\`a\n\${1}\`("t", () => {\n  expect(1).toBe(1);\n});\n`;
     expect(rules(base, base)).toEqual([]);
-    expect(rules(base, base.replace("it.each", "it.skip.each"))).toEqual(["test_skipped"]);
-    expect(rules(base, base.replace("test.each", "test.only.each"))).toEqual(["test_focused"]);
+    expect(check(base, base.replace("it.each", "it.skip.each"))).toEqual({
+      status: "fail",
+      findings: ["test_skipped:error"],
+    });
+    expect(check(base, base.replace("test.each", "test.only.each"))).toEqual({
+      status: "fail",
+      findings: ["test_focused:error"],
+    });
   });
 
   it("parses TSX and JS test files", () => {
@@ -200,9 +225,10 @@ describe("analyzeJsTests", () => {
     expect(rules(tsx, tsx.replace("toBeDefined()", "toBe(el)"), "src/App.test.tsx")).toEqual([]);
     const cjs =
       'const { test } = require("node:test");\ntest("a", (t) => {\n  t.assert.ok(1);\n});\n';
-    expect(rules(cjs, cjs.replace("  t.assert.ok(1);\n", ""), "a.test.cjs")).toEqual([
-      "assertions_removed",
-    ]);
+    expect(check(cjs, cjs.replace("  t.assert.ok(1);\n", ""), "a.test.cjs")).toEqual({
+      status: "pass",
+      findings: ["assertions_removed:warning"],
+    });
   });
 
   it("ignores unrelated calls named like test APIs", () => {
@@ -238,7 +264,10 @@ describe("analyzeJsTests", () => {
       "class Fixture {\n  @inject() service!: unknown;\n}\ndescribe(",
     );
     expect(rules(base, base)).toEqual([]);
-    expect(rules(base, base.replace('it("adds"', 'it.skip("adds"'))).toEqual(["test_skipped"]);
+    expect(check(base, base.replace('it("adds"', 'it.skip("adds"'))).toEqual({
+      status: "fail",
+      findings: ["test_skipped:error"],
+    });
   });
 
   it("reports a test replaced by an unrelated one", () => {
@@ -254,7 +283,7 @@ describe("analyzeJsTests", () => {
       "    expect(add(0, 0)).toEqual(0);\n",
       "    add(0, 0);\n",
     );
-    expect(rules(BASE, head)).toEqual(["assertions_removed"]);
+    expect(check(BASE, head)).toEqual({ status: "pass", findings: ["assertions_removed:warning"] });
   });
 
   it("does not take shared matcher syntax as evidence of a rename", () => {
@@ -281,11 +310,14 @@ describe("analyzeJsTests", () => {
       base.split("});\n").slice(0, 1).join("") +
       '});\nit("e", () => {\n  expect(other()).toEqual(2);\n});\n';
     const findings = analyzeJsTests([{ path: "a.test.ts", base, head }]);
-    expect(findings.map((finding) => [finding.test, finding.severity])).toEqual([
-      [null, "error"],
-      [null, "error"],
-      [null, "warning"],
+    expect(findings.map((finding) => [finding.test, finding.rule, finding.severity])).toEqual([
+      [null, "test_deleted", "warning"],
+      [null, "test_deleted", "warning"],
+      [null, "weakening_unverified", "warning"],
     ]);
+    expect(
+      buildVerdict({ base: null, head: null, weakening: findings, durationMs: 0 }).status,
+    ).toBe("pass");
     expect(findings[0]?.detail).toBe(
       "3 tests removed and only 1 added in this file, so at least 2 were lost",
     );
@@ -295,9 +327,12 @@ describe("analyzeJsTests", () => {
     const base =
       'describe.each([[1], [2]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\ndescribe.each([[3]])("n %i", (n) => {\n  it("runs", () => {\n    expect(n).toBe(n);\n  });\n});\n';
     expect(
-      rules(base, base.replace("describe.each([[3]])", "// third\ndescribe.each([[3]])")),
-    ).toEqual([]);
-    expect(rules(base, base.replace("[[1], [2]]", "[[1]]"))).toEqual(["test_deleted"]);
+      check(base, base.replace("describe.each([[3]])", "// third\ndescribe.each([[3]])")),
+    ).toEqual({ status: "pass", findings: ["weakening_unverified:warning"] });
+    expect(check(base, base.replace("[[1], [2]]", "[[1]]"))).toEqual({
+      status: "pass",
+      findings: ["test_deleted:warning", "weakening_unverified:warning"],
+    });
   });
 
   it("collects aliases only from test runner imports and requires", () => {
@@ -306,30 +341,46 @@ describe("analyzeJsTests", () => {
     expect(rules(base, base.replace('log("not a test");\n', ""))).toEqual([]);
     const required =
       'const { test: check } = require("node:test");\ncheck("a", (t) => {\n  t.assert.ok(1);\n});\n';
-    expect(rules(required, required.replace("check(", "check.skip("))).toEqual(["test_skipped"]);
+    expect(check(required, required.replace("check(", "check.skip("))).toEqual({
+      status: "pass",
+      findings: ["test_skipped:warning", "weakening_unverified:warning"],
+    });
   });
 
   it("counts a test in a named suite callback once, so inlining it changes nothing", () => {
     const named =
       'const body = () => {\n  it("a", () => {\n    expect(1).toBe(1);\n  });\n};\ndescribe("s", body);\n';
     const inline = 'describe("s", () => {\n  it("a", () => {\n    expect(1).toBe(1);\n  });\n});\n';
-    expect(rules(named, inline)).toEqual([]);
-    expect(rules(inline, named)).toEqual([]);
+    expect(check(named, inline)).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
+    expect(check(inline, named)).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
   });
 
   it("counts Chai terminal property assertions but not a bare expectation", () => {
     const base = 'it("a", () => {\n  expect(ok()).toBe(true);\n});\n';
     expect(rules(base, base.replace("toBe(true)", "to.be.true"))).toEqual([]);
-    expect(rules(base, base.replace(".toBe(true)", ".to.be"))).toEqual(["assertions_removed"]);
+    expect(check(base, base.replace(".toBe(true)", ".to.be"))).toEqual({
+      status: "pass",
+      findings: ["assertions_removed:warning"],
+    });
   });
 
   it("recognizes aliased test functions, also in a deleted file", () => {
     const base =
       'import { it as check } from "vitest";\ncheck("a", () => {\n  expect(1).toBe(1);\n});\n';
-    expect(rules(base, base.replace("check(", "check.skip("))).toEqual(["test_skipped"]);
+    expect(check(base, base.replace("check(", "check.skip("))).toEqual({
+      status: "pass",
+      findings: ["test_skipped:warning", "weakening_unverified:warning"],
+    });
     const [finding] = analyzeJsTests([{ path: "src/a.test.ts", base, head: null }]);
     expect(finding).toMatchObject({
       rule: "test_file_deleted",
+      severity: "error",
       detail: "test file deleted with 1 test not found in another changed test file",
     });
   });
@@ -340,6 +391,7 @@ describe("analyzeJsTests", () => {
     ]);
     expect(finding).toMatchObject({
       rule: "test_file_deleted",
+      severity: "error",
       detail: "test file deleted; its base version has no recognizable tests",
     });
   });
@@ -348,11 +400,18 @@ describe("analyzeJsTests", () => {
     const base = 'it("adds", () => {\n  expect(add(1, 2)).toBe(3);\n});\n';
     const extracted = 'const adds = () => {\n  expect(add(1, 2)).toBe(3);\n};\nit("adds", adds);\n';
     const declared = 'function adds() {\n  expect(add(1, 2)).toBe(3);\n}\nit("adds", adds);\n';
-    expect(rules(base, extracted)).toEqual([]);
-    expect(rules(base, declared)).toEqual([]);
-    expect(rules(base, extracted.replace("toBe(3)", "toBeDefined()"))).toEqual([
-      "assertion_loosened",
-    ]);
+    expect(check(base, extracted)).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
+    expect(check(base, declared)).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
+    expect(check(base, extracted.replace("toBe(3)", "toBeDefined()"))).toEqual({
+      status: "pass",
+      findings: ["assertion_loosened:warning", "weakening_unverified:warning"],
+    });
   });
 
   it("treats an unresolvable callback as unknown, not as zero assertions", () => {
@@ -372,30 +431,46 @@ describe("analyzeJsTests", () => {
     expect(rest).toEqual([]);
     expect(finding).toMatchObject({
       rule: "test_deleted",
+      severity: "error",
       line: 1,
       detail: "describe.each rows fell from 3 to 1",
+    });
+    expect(check(base, base.replace("[[1], [2], [3]]", "[[1]]"))).toEqual({
+      status: "fail",
+      findings: ["test_deleted:error"],
     });
     expect(rules(base, base.replace("[[1], [2], [3]]", "[[1], [2], [3], [4]]"))).toEqual([]);
     expect(
       analyzeJsTests([
         { path: "src/a.test.ts", base, head: base.replace("[[1], [2], [3]]", "rows") },
       ]),
-    ).toMatchObject([{ rule: "weakening_unverified", severity: "warning" }]);
+    ).toMatchObject([
+      { rule: "weakening_unverified", severity: "warning" },
+      { rule: "weakening_unverified", severity: "warning" },
+    ]);
   });
 
   it("reads literal skipIf and runIf conditions", () => {
-    expect(rules(BASE, BASE.replace('it("adds"', 'it.skipIf(false)("adds"'))).toEqual([]);
-    expect(rules(BASE, BASE.replace('it("adds"', 'it.runIf(true)("adds"'))).toEqual([]);
-    expect(rules(BASE, BASE.replace('it("adds"', 'it.skipIf(true)("adds"'))).toEqual([
-      "test_skipped",
-    ]);
-    expect(rules(BASE, BASE.replace('it("adds"', 'it.runIf(false)("adds"'))).toEqual([
-      "test_skipped",
-    ]);
+    expect(check(BASE, BASE.replace('it("adds"', 'it.skipIf(false)("adds"'))).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
+    expect(check(BASE, BASE.replace('it("adds"', 'it.runIf(true)("adds"'))).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
+    expect(check(BASE, BASE.replace('it("adds"', 'it.skipIf(true)("adds"'))).toEqual({
+      status: "pass",
+      findings: ["test_skipped:warning", "weakening_unverified:warning"],
+    });
+    expect(check(BASE, BASE.replace('it("adds"', 'it.runIf(false)("adds"'))).toEqual({
+      status: "pass",
+      findings: ["test_skipped:warning", "weakening_unverified:warning"],
+    });
   });
 
   it("counts only completed expect chains as assertions", () => {
     const head = BASE.replace("expect(add(0, 0)).toEqual(0);", "expect(add(0, 0));");
-    expect(rules(BASE, head)).toEqual(["assertions_removed"]);
+    expect(check(BASE, head)).toEqual({ status: "pass", findings: ["assertions_removed:warning"] });
   });
 });
