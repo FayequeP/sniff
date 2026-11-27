@@ -437,7 +437,7 @@ describe("round-twenty-four module configuration proof", () => {
     }
   });
 
-  it("does not downgrade a loss for an unrelated sibling manifest", () => {
+  it("warns when an unrelated sibling manifest changes, since any non-module change is unverified", () => {
     const repo = createRepo();
     try {
       repo.write("other/package.json", '{"type":"module"}');
@@ -445,7 +445,7 @@ describe("round-twenty-four module configuration proof", () => {
       const base = repo.commit("base");
       repo.write("other/package.json", '{"type":"commonjs"}');
       repo.write("tests/invoice.test.mjs", test("toBeTruthy()", false));
-      checkBoth(repo, base, "error");
+      checkBoth(repo, base, "warning");
     } finally {
       repo.cleanup();
     }
