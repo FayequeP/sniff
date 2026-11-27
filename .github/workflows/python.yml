@@ -25,7 +25,7 @@ jobs:
     outputs:
       run: ${{ steps.paths.outputs.run }}
       draft: ${{ steps.pr.outputs.draft }}
-      snapshot_verified: ${{ steps.pr.outputs.snapshot_verified }}
+      verified_attempt: ${{ steps.pr.outputs.verified_attempt }}
     steps:
       - id: pr
         if: github.event_name == 'pull_request'
@@ -44,9 +44,9 @@ jobs:
             if [[ "$attempt" != 3 ]]; then sleep 2; fi
           done
           if [[ "$mergeable" == true && "$base" == "$EVENT_BASE" && "$head" == "$EVENT_HEAD" && "$merge_sha" == "$GITHUB_SHA" ]]; then
-            echo 'snapshot_verified=true' >> "$GITHUB_OUTPUT"
+            echo "verified_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           else
-            echo 'snapshot_verified=false' >> "$GITHUB_OUTPUT"
+            echo 'verified_attempt=' >> "$GITHUB_OUTPUT"
           fi
           if [[ "$draft" != true && "$draft" != false ]]; then
             echo '::warning::Could not determine the PR draft status; treating the PR as ready for review.'
@@ -65,15 +65,15 @@ jobs:
   python_311:
     name: Python 3.11
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.11"
     steps: &python_steps
       - name: Verify PR snapshot
-        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' }}
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt }}
         run: |
-          echo '::error::The PR merge snapshot changed or could not be verified; update the PR to start a fresh run.'
+          echo '::error::The PR snapshot is stale, unverified, or from an earlier attempt; rerun all jobs or update the PR.'
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,7 +102,7 @@ jobs:
   python_310:
     name: Python 3.10
     needs: changes
-    if: &run_full ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.snapshot_verified != 'true' || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.snapshot_verified != 'true' || needs.changes.outputs.draft != 'true') }}
+    if: &run_full ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.verified_attempt != github.run_attempt || needs.changes.outputs.draft != 'true') }}
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.10"
