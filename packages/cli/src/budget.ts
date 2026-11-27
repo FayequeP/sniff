@@ -320,10 +320,14 @@ export function spawnWithBudget(
       ),
     },
   );
-  if (result.error) return result;
-  const metadata = result.output[3];
-  if (typeof metadata !== "string" || !metadata) {
-    return { ...result, error: new Error("The process supervisor failed.") };
+  if (result.error && !sharedGroup) return result;
+  const metadata = result.output?.[3];
+  if (result.error || typeof metadata !== "string" || !metadata) {
+    const error = new Error("The process supervisor failed.");
+    return {
+      ...result,
+      error: sharedGroup ? Object.assign(error, { code: "ESUPERVISOR" }) : error,
+    };
   }
   const outcome = JSON.parse(metadata) as {
     status: number | null;
