@@ -626,6 +626,59 @@ class TestIgnored:
 });
 
 describe("runCheck with Python tests", () => {
+  it("uses the explicit head snapshot for Python tests and pytest discovery", () => {
+    const repo = createRepo();
+    try {
+      const file = "tests/check_store.py";
+      const strong = "def test_store():\n    assert 1 == 1\n    assert 2 == 2\n";
+      repo.write("pytest.ini", "[pytest]\npython_files = check_*.py\n");
+      repo.write(file, strong);
+      const base = repo.commit("base");
+      repo.write(file, "def test_store():\n    assert 1 == 1\n");
+      const head = repo.commit("weakened head");
+      repo.write(file, strong);
+      repo.commit("later head restores assertions");
+
+      const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
+      const live = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(fixed).toMatchObject({ base, head, status: "fail", error: null });
+      expect(fixed.weakening).toEqual([
+        expect.objectContaining({ rule: "assertions_removed", test: `${file}::test_store` }),
+      ]);
+      expect(live).toMatchObject({ status: "skipped", weakening: [], error: null });
+
+      repo.write("pytest.ini", "[pytest]\npython_files = test_*.py\n");
+      expect(runCheck({ cwd: repo.dir, base, head, mutation: false }).weakening).toEqual(
+        fixed.weakening,
+      );
+      expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("does not use uncommitted weakening when an explicit head is stronger", () => {
+    const repo = createRepo();
+    try {
+      const strong = "def test_store():\n    assert 1 == 1\n    assert 2 == 2\n";
+      repo.write(PATH, strong);
+      const base = repo.commit("base");
+      repo.write(PATH, `${strong}# refactor\n`);
+      const head = repo.commit("head");
+      repo.write(PATH, "def test_store():\n    assert 1 == 1\n");
+
+      const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
+      const live = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(fixed).toMatchObject({ base, head, status: "skipped", weakening: [], error: null });
+      expect(live).toMatchObject({ status: "fail", error: null });
+      expect(live.weakening).toEqual([
+        expect.objectContaining({ rule: "assertions_removed", test: `${PATH}::test_store` }),
+      ]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   describe("with testpaths in pyproject.toml", () => {
     const run = (remove: string) => {
       const repo = createRepo();

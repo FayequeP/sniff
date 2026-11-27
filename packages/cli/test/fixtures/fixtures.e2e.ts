@@ -30,14 +30,10 @@ describe.each(listFixtures())("%s", (name) => {
   it("runs sniff check end to end and matches the expected weakening rules", () => {
     const { repo, base, head, expected } = fixture;
     const run = runSniff(repo.dir, ["--base", base, "--head", "HEAD", "--no-mutation"]);
+    const status = expected.rules.length === 0 ? "skipped" : expected.status;
+    expect(run.exitCode, run.stderr).toBe(status === "fail" ? 1 : 0);
     expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
     const verdict = run.verdict as Verdict;
-    const status = verdict.weakening.some((finding) => finding.severity === "error")
-      ? "fail"
-      : verdict.weakening.length > 0
-        ? "pass"
-        : "skipped";
-    expect(run.exitCode, run.stderr).toBe(status === "fail" ? 1 : 0);
     expect(verdict).toMatchObject({ base, head, status, error: null });
     expect(ruleSet(verdict.weakening)).toEqual([...expected.rules].sort());
   });

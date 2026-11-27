@@ -2,9 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createClassifier } from "./classify.js";
-import { computeDiff, git } from "./diff.js";
+import { computeDiff, GitError, git } from "./diff.js";
+import { runMutmut } from "./engines/mutmut.js";
+import { runStryker } from "./engines/stryker.js";
 import { buildVerdict, type Verdict } from "./verdict.js";
-import { pythonWeakening } from "./weakening/py.js";
+import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
+import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
   cwd: string;
@@ -53,26 +56,72 @@ export function runCheck(options: CheckOptions): Verdict {
   const sources = diff.files.filter(
     (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
   );
-  const python = pythonWeakening({
-    root: diff.root,
-    base: diff.base,
-    head: options.head && diff.head,
-    files: diff.files,
-  });
-  const error =
-    options.mutation !== false && sources.length > 0
-      ? {
-          code: "engine_missing" as const,
-          message: `No mutation engine is available in this build of sniff for ${sources.length} changed source file(s); run with --no-mutation.`,
+  const mutate = options.mutation !== false;
+  const python = sources.filter((file) => classify(file.path)?.language === "py");
+  const scripts = sources.filter((file) => !python.includes(file));
+  const needsPythonWeakening = diff.files.some(
+    (file) =>
+      file.path.endsWith(".py") ||
+      isPythonConfig(file.path) ||
+      (file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))),
+  );
+  let stryker: ReturnType<typeof runStryker> | undefined;
+  let mutmut: ReturnType<typeof runMutmut> | undefined;
+  let weakening: ReturnType<typeof pythonWeakening> | undefined;
+  try {
+    if ((mutate && sources.length > 0) || needsPythonWeakening) {
+      withWorkspace(diff.root, options.cwd, options.head ? diff.head : undefined, (at) => {
+        if (needsPythonWeakening) {
+          weakening = pythonWeakening({
+            root: at.root,
+            base: diff.base,
+            head: options.head ? diff.head : undefined,
+            files: diff.files,
+          });
         }
-      : null;
+        if (mutate) {
+          if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts });
+          if (python.length > 0) {
+            mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python });
+          }
+        }
+      });
+    }
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+    return buildVerdict({
+      ...common,
+      base: diff.base,
+      head: diff.head,
+      error: { code: "git", message: (error as Error).message },
+      durationMs: elapsed(),
+    });
+  }
+  const results = [stryker, mutmut].filter((result) => result !== undefined);
+  const engines = Object.fromEntries(
+    [
+      ["stryker", stryker?.version],
+      ["mutmut", mutmut?.version],
+    ].filter(([, version]) => version),
+  );
+  const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
+    results.reduce((sum, result) => sum + result.counts[key], 0);
 
   return buildVerdict({
     ...common,
     base: diff.base,
     head: diff.head,
-    weakening: python.findings,
-    error: python.error ?? error,
+    engines,
+    counts: {
+      killed: total("killed"),
+      survived: total("survived"),
+      noCoverage: total("noCoverage"),
+      excluded: total("excluded"),
+    },
+    mutants: results.flatMap((result) => result.mutants),
+    skipped: results.flatMap((result) => result.skipped),
+    weakening: weakening?.findings,
+    error: weakening?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed(),
   });
 }
