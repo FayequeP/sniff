@@ -39,6 +39,8 @@ type ProofLookup = (
   mode: "import" | "require",
 ) => { path: string; source: string } | "external" | null;
 
+type ProofConfigLookup = (path: string, side: "base" | "head") => string | null;
+
 interface Block {
   id: string;
   line: number;
@@ -240,6 +242,14 @@ const CONTEXT_ASSERTIONS = new Set([
 ]);
 const CONFIG_FILE =
   /^\.?(?:jest\.config|vitest\.config|vitest\.workspace|stryker\.config|stryker\.conf)\.(?:[cm]?[jt]s|json)$/;
+const TS_CONFIG = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/;
+const LOADER_CONFIG =
+  /^(?:(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\.|vitest\.workspace\.)/;
+const isProofConfig = (name: string) =>
+  name === "package.json" ||
+  TS_CONFIG.test(name) ||
+  LOADER_CONFIG.test(name) ||
+  name === ".babelrc";
 const CONFIG_VERBS = { A: "added", M: "modified", D: "deleted", R: "renamed" } as const;
 const SKIPPED_KEYS = new Set([
   "loc",
@@ -487,9 +497,9 @@ export function jsWeakening(
     relativeUncertain: boolean;
     paths: Set<string>;
   };
-  const metadataCache = new Map<"base" | "head", ImportMetadata>();
-  const metadata = (side: "base" | "head"): ImportMetadata => {
-    const cached = metadataCache.get(side);
+  const snapshotCache = new Map<"base" | "head", Set<string>>();
+  const snapshotPaths = (side: "base" | "head"): Set<string> => {
+    const cached = snapshotCache.get(side);
     if (cached) return cached;
     const paths =
       side === "head" && workingTree
@@ -501,6 +511,24 @@ export function jsWeakening(
             "-z",
             side === "base" ? diff.base : diff.head,
           ]);
+    const result = new Set(paths.split("\0").filter(Boolean));
+    snapshotCache.set(side, result);
+    return result;
+  };
+  const configPathsCache = new Map<"base" | "head", Set<string>>();
+  const configPaths = (side: "base" | "head"): Set<string> => {
+    const cached = configPathsCache.get(side);
+    if (cached) return cached;
+    const result = new Set(
+      [...snapshotPaths(side)].filter((path) => isProofConfig(posix.basename(path))),
+    );
+    configPathsCache.set(side, result);
+    return result;
+  };
+  const metadataCache = new Map<"base" | "head", ImportMetadata>();
+  const metadata = (side: "base" | "head"): ImportMetadata => {
+    const cached = metadataCache.get(side);
+    if (cached) return cached;
     const result: ImportMetadata = {
       manifests: [],
       aliases: [],
@@ -509,25 +537,20 @@ export function jsWeakening(
       relativeUncertain: false,
       paths: new Set(),
     };
-    for (const path of new Set(paths.split("\0").filter(Boolean))) {
+    for (const path of snapshotPaths(side)) {
       if (/(?:^|\/)node_modules(?:\/|$)/.test(path)) {
         result.uncertain = true;
         continue;
       }
       const name = posix.basename(path);
-      if (
-        /^(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\./.test(
-          name,
-        ) ||
-        name === ".babelrc"
-      ) {
+      if (LOADER_CONFIG.test(name) || name === ".babelrc") {
         result.paths.add(path);
         result.uncertain = true;
         result.customResolver = true;
         continue;
       }
       const isPackage = name === "package.json";
-      const isTsconfig = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/.test(name);
+      const isTsconfig = TS_CONFIG.test(name);
       if (!isPackage && !isTsconfig) continue;
       result.paths.add(path);
       const source = readSource(path, side);
@@ -584,6 +607,72 @@ export function jsWeakening(
     metadataCache.set(side, result);
     return result;
   };
+  const configCache = new Map<string, string | null>();
+  const readProofConfig: ProofConfigLookup = (path, side) => {
+    const key = `${side}:${path}`;
+    if (configCache.has(key)) return configCache.get(key) ?? null;
+    const unverified = () => {
+      configCache.set(key, null);
+      return null;
+    };
+    try {
+      const paths = configPaths(side);
+      const otherPaths = configPaths(side === "base" ? "head" : "base");
+      const records: [string, string][] = [];
+      let directory = posix.dirname(path);
+      if (traversesSymlink(path, side)) return unverified();
+      for (;;) {
+        for (const name of readdirSync(join(physicalRoot, directory))) {
+          if (!isProofConfig(name)) continue;
+          const candidate = posix.join(directory, name);
+          if (
+            !paths.has(candidate) &&
+            ((side === "head" && workingTree) || !otherPaths.has(candidate))
+          )
+            return unverified();
+        }
+        for (const candidate of [...paths]
+          .filter((item) => posix.dirname(item) === directory)
+          .sort()) {
+          const source = readSource(candidate, side);
+          if (source === null) return unverified();
+          const name = posix.basename(candidate);
+          if (name === "package.json" || TS_CONFIG.test(name)) {
+            const data: unknown = JSON.parse(source);
+            if (!data || typeof data !== "object" || Array.isArray(data)) return unverified();
+            const compiler = "compilerOptions" in data ? data.compilerOptions : undefined;
+            if (
+              (name === "package.json" && "jest" in data) ||
+              (TS_CONFIG.test(name) &&
+                ("extends" in data ||
+                  "references" in data ||
+                  (compiler !== undefined &&
+                    (compiler === null ||
+                      typeof compiler !== "object" ||
+                      Array.isArray(compiler))) ||
+                  (compiler !== null && typeof compiler === "object" && "plugins" in compiler)))
+            )
+              return unverified();
+          } else {
+            const parsed = parseProof(source, candidate);
+            if ("error" in parsed || !staticLoaderConfig(parsed.program)) return unverified();
+          }
+          records.push([candidate, source]);
+        }
+        if (directory === ".") break;
+        directory = posix.dirname(directory);
+      }
+      for (let directory = dirname(physicalRoot); ; directory = dirname(directory)) {
+        if (readdirSync(directory).some(isProofConfig)) return unverified();
+        if (directory === dirname(directory)) break;
+      }
+      const context = JSON.stringify(records);
+      configCache.set(key, context);
+      return context;
+    } catch {
+      return unverified();
+    }
+  };
   const resolvedCache = new Map<string, string | null>();
   const readProofModule: ProofLookup = (from, specifier, side, mode) => {
     if (specifier.includes("\0") || isAbsolute(specifier)) return null;
@@ -598,18 +687,7 @@ export function jsWeakening(
         } catch {
           return null;
         }
-        if (
-          names.some(
-            (name) =>
-              (name === "package.json" ||
-                /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/.test(name) ||
-                /^(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\./.test(
-                  name,
-                ) ||
-                name === ".babelrc") &&
-              !paths.has(posix.join(directory, name)),
-          )
-        )
+        if (names.some((name) => isProofConfig(name) && !paths.has(posix.join(directory, name))))
           return null;
         if (directory === ".") break;
         directory = posix.dirname(directory);
@@ -751,7 +829,7 @@ export function jsWeakening(
     return null;
   };
   return [
-    ...analyzeJsTests(files, readModule, readProofModule),
+    ...analyzeJsTests(files, readModule, readProofModule, readProofConfig),
     ...configFindings(diff.files),
   ].sort(
     (a, b) =>
@@ -769,6 +847,7 @@ export function analyzeJsTests(
   files: readonly TestFileVersions[],
   readModule?: ModuleLookup,
   readProofModule?: ProofLookup,
+  readProofConfig?: ProofConfigLookup,
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const report = (
@@ -820,6 +899,7 @@ export function analyzeJsTests(
                 : isLocalSpecifier(specifier)
                   ? (readModule?.(basePath, specifier, "base") ?? null)
                   : null,
+            (path) => (readProofConfig ? readProofConfig(path, "base") : ""),
           );
     const head =
       file.head === null
@@ -834,6 +914,7 @@ export function analyzeJsTests(
                 : isLocalSpecifier(specifier)
                   ? (readModule?.(file.path, specifier, "head") ?? null)
                   : null,
+            (path) => (readProofConfig ? readProofConfig(path, "head") : ""),
           );
     if (
       head === null &&
@@ -2609,6 +2690,37 @@ function hasCustomAssertions(node: Node): boolean {
   return [...children(node)].some(hasCustomAssertions);
 }
 
+function staticLoaderConfig(program: Node): boolean {
+  const value = (node: Node): boolean => {
+    if (["BooleanLiteral", "NumericLiteral", "NullLiteral"].includes(node.type)) return true;
+    if (node.type === "ArrayExpression")
+      return node.elements.every(
+        (element) => element !== null && element.type !== "SpreadElement" && value(element),
+      );
+    if (node.type === "ObjectExpression") {
+      return node.properties.every(
+        (property) =>
+          property.type === "ObjectProperty" &&
+          !property.computed &&
+          !property.shorthand &&
+          value(property.value),
+      );
+    }
+    return false;
+  };
+  if (program.type !== "Program" || program.body.length !== 1) return false;
+  const statement = program.body[0];
+  if (statement?.type === "ExportDefaultDeclaration") return value(statement.declaration);
+  if (
+    statement?.type === "ExpressionStatement" &&
+    statement.expression.type === "AssignmentExpression" &&
+    statement.expression.operator === "=" &&
+    memberPath(statement.expression.left)?.join(".") === "module.exports"
+  )
+    return value(statement.expression.right);
+  return false;
+}
+
 function scan(
   source: string,
   path: string,
@@ -2617,6 +2729,7 @@ function scan(
     specifier: string,
     mode: "import" | "require",
   ) => { path: string; source: string } | "external" | null,
+  readProofConfig: (path: string) => string | null,
 ): Scan {
   const parsed = parseProof(source, path);
   if ("error" in parsed) return parsed;
@@ -3960,7 +4073,9 @@ function scan(
     return !current || token.start < current.start || token.end > current.end;
   });
   const modules: unknown[] = [];
+  const configuration = readProofConfig(path);
   let complete =
+    configuration !== null &&
     ranges.length === excluded.size &&
     !customAssertions &&
     !hasModuleDependency(
@@ -3992,13 +4107,19 @@ function scan(
         complete = false;
         continue;
       }
-      modules.push([module.path, module.source]);
+      const moduleConfiguration = readProofConfig(module.path);
+      if (moduleConfiguration === null) {
+        complete = false;
+        continue;
+      }
+      modules.push([module.path, module.source, moduleConfiguration]);
     }
   }
   const context = complete
     ? JSON.stringify([
         outerTokens.map((token) => token.text),
         proofShape(program, excluded),
+        configuration,
         modules,
       ])
     : null;

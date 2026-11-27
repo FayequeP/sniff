@@ -271,12 +271,6 @@ describe("round-twenty-one import and matcher proof", () => {
       for (const head of [undefined, "HEAD"]) {
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
         expect(verdict.error).toBeNull();
-        if (kind === "ignored tsconfig" && head === "HEAD") {
-          expect(verdict.weakening).toContainEqual(
-            expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
-          );
-          continue;
-        }
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
         );
