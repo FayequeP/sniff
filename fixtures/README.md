@@ -16,5 +16,6 @@ Each fixture is a small real project described as two overlays:
 | `py-pytest-weak` | Boundary and return-value survivors in `discount`/`shipping` plus a module-level constant change that belongs in `skipped`. The survivor set was recorded from mutmut 3.8.1 on Python 3.11 and 3.13: 8 of 8 in-range mutants survive (mutmut names no mutators, so `mutator` is `mutmut`). |
 | `py-pytest-strong` | The same code with strong tests. mutmut 3.8.1 kills all 8 in-range mutants. |
 | `weakening-clean-refactor` | A moved test file, a renamed test and a renamed `describe` block with identical bodies; must fire no weakening rule. |
+| `weakening-py-*` | One Python fixture per §5 rule (`test-file-deleted`, `test-deleted`, `test-skipped`, `assertions-removed`, `assertion-loosened`, `no-assertions`, `test-config-changed`), each firing exactly its rule, plus `weakening-py-clean-refactor`: a moved test file, a renamed test and class with identical bodies, reordered tests, a comment edit and a non-pytest `pyproject.toml` change, which must fire nothing. |
 
 Dependencies are pinned to exact versions in each fixture's `package.json` or `requirements-dev.txt`; install them inside the temp repo when an engine needs them.

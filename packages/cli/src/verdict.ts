@@ -16,6 +16,7 @@ export const RULES = [
   "assertion_loosened",
   "no_assertions",
   "test_config_changed",
+  "test_parse_failed",
 ] as const;
 
 export const Score = z.object({
@@ -115,7 +116,9 @@ export function decideStatus({
 }: StatusInput): Status {
   if (error) return "error";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
-  if (score.killRate === null) return weakening.length > 0 ? "pass" : "skipped";
+  if (score.killRate === null) {
+    return weakening.some((finding) => finding.severity !== "info") ? "pass" : "skipped";
+  }
   return score.killRate < threshold ? "fail" : "pass";
 }
 

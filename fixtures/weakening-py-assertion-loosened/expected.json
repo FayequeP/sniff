@@ -1,0 +1,6 @@
+{
+  "status": "pass",
+  "rules": [
+    "assertion_loosened"
+  ]
+}
