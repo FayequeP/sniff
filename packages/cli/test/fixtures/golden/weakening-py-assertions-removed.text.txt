@@ -7,7 +7,7 @@ Surviving and uncovered mutants
 
 Weakening errors
 - tests/test_calc.py:8 — assertions_removed (error): assertions fell from 2 to 1
-  Test: tests/test_calc.py::test_add
+  Test: tests/test_calc.py:8 (dynamic test name)
 
 Verify
 - None reported.

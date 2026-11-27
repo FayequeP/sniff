@@ -11,6 +11,6 @@ Weakening errors — restore the test or justify the change:
 
 Verify warnings and informational findings:
 - tests/test_calc.py:32 no_assertions (warning): added or changed test has no assertions
-  Test: tests/test_calc.py::test_divide_runs
+  Test: tests/test_calc.py:32 (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".

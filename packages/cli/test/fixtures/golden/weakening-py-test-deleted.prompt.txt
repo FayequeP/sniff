@@ -8,7 +8,7 @@ Surviving or uncovered mutants — add a test that kills each one:
 
 Weakening errors — restore the test or justify the change:
 - tests/test_calc.py:13 test_deleted: test test_divide was removed and not moved to another changed test file
-  Test: tests/test_calc.py::test_divide
+  Test: tests/test_calc.py:13 (dynamic test name)
 
 Verify warnings and informational findings:
 - None reported.

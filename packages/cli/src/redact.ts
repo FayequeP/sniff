@@ -1,6 +1,4 @@
-export const SECRET_NAME =
-  /(?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))/i;
-export const OMITTED = "[redacted]";
+const OMITTED = "[redacted]";
 
 export function redactSecrets(value: string): string {
   return value

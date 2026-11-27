@@ -81,6 +81,7 @@ function check(argv: string[]): number {
     threshold,
     mutation: values.mutation,
     maxMinutes,
+    presentation: values.format !== "json",
   });
   const output =
     values.format === "text"

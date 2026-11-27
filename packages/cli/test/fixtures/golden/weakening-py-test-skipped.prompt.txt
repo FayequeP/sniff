@@ -8,13 +8,13 @@ Surviving or uncovered mutants — add a test that kills each one:
 
 Weakening errors — restore the test or justify the change:
 - tests/test_calc.py:9 test_skipped: test is newly skipped by pytest.mark.skip
-  Test: tests/test_calc.py::test_add
+  Test: tests/test_calc.py:9 (dynamic test name)
 - tests/test_calc.py:15 test_skipped: test is newly skipped by pytest.mark.skipif(True)
-  Test: tests/test_calc.py::test_divide
+  Test: tests/test_calc.py:15 (dynamic test name)
 - tests/test_calc.py:20 test_skipped: test is newly skipped by pytest.mark.xfail
-  Test: tests/test_calc.py::test_divide_by_zero
+  Test: tests/test_calc.py:20 (dynamic test name)
 - tests/test_calc.py:31 test_skipped: test is newly skipped by self.skipTest()
-  Test: tests/test_calc.py::DivideCase::test_fraction
+  Test: tests/test_calc.py:31 (dynamic test name)
 
 Verify warnings and informational findings:
 - None reported.
