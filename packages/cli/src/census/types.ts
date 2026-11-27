@@ -1,6 +1,7 @@
 export interface CensusCase {
   file: string;
   name: string;
+  identity?: string;
   runner?: "vitest" | "jest" | "pytest";
   status: "passed" | "failed" | "skipped" | "todo";
   assertions: number | null;
@@ -10,6 +11,7 @@ export interface CensusCase {
 export interface FocusedCase {
   file: string;
   name: string | null;
+  identity?: string;
   runner?: "vitest" | "jest" | "pytest";
   line: number | null;
 }

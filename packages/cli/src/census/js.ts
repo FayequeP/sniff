@@ -17,6 +17,7 @@ const vitestReport = z.object({
     z.object({
       file: z.string(),
       name: z.string(),
+      identity: z.string(),
       status: z.enum(["passed", "failed", "skipped", "todo"]),
       assertions: nonnegative.nullable(),
       line: z.number().int().positive().nullable(),
@@ -26,6 +27,7 @@ const vitestReport = z.object({
     z.object({
       file: z.string(),
       name: z.string().nullable(),
+      identity: z.string(),
       line: z.number().int().positive().nullable(),
     }),
   ),
@@ -41,6 +43,8 @@ const jestReport = z.object({
       message: z.string().optional(),
       assertionResults: z.array(
         z.object({
+          ancestorTitles: z.array(z.string()),
+          title: z.string(),
           fullName: z.string(),
           status: z.enum(["passed", "failed", "pending", "todo"]),
           numPassingAsserts: nonnegative.optional(),
@@ -53,8 +57,10 @@ const jestReport = z.object({
 const jestObservation = z.object({
   file: z.string(),
   hasFocusedTests: z.boolean(),
-  focused: z.array(z.string()),
+  focused: z.array(z.object({ name: z.string(), identity: z.string() })),
+  cases: z.array(z.object({ identity: z.string(), failing: z.boolean() })),
   concurrent: z.boolean(),
+  beforeAll: z.boolean(),
   hookFailed: z.boolean(),
   hookAssertionFailures: z.array(z.string()),
   suiteAssertionFailed: z.boolean(),
@@ -69,6 +75,7 @@ const jestConfig = z.object({
       testEnvironment: z.string(),
       testRunner: z.string(),
       runner: z.string(),
+      cacheDirectory: z.string(),
       setupFilesAfterEnv: z.array(z.string()),
       resolver: z.string().nullable().optional(),
     }),
@@ -150,6 +157,7 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
       "Vitest returned incomplete file or focus evidence",
       "Vitest focus collection was incomplete",
       "Vitest did not identify the focused task",
+      "Vitest caches could not be isolated",
     ]);
     return unverified(
       message.success && known.has(message.data.error)
@@ -183,7 +191,9 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
 function runJest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const binary = require.resolve("jest/bin/jest");
-  const configResult = run(binary, ["--showConfig", "--runInBand"], cwd);
+  const cacheDirectory = path.join(directory, "jest-cache");
+  const cacheOptions = ["--no-cache", `--cacheDirectory=${cacheDirectory}`];
+  const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd);
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
@@ -195,6 +205,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
   if (
     !project?.testRunner.replaceAll("\\", "/").includes("/jest-circus/") ||
     !project.runner.replaceAll("\\", "/").includes("/jest-runner/") ||
+    path.resolve(project.cacheDirectory) !== cacheDirectory ||
     Object.values(config.data.globalConfig).some(Boolean)
   ) {
     return unverified("Jest runner or selection configuration cannot be observed safely");
@@ -224,6 +235,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
     binary,
     [
       "--runInBand",
+      ...cacheOptions,
       "--runTestsByPath",
       "--testLocationInResults",
       "--bail=0",
@@ -275,6 +287,16 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       return unverified("Jest Circus focus evidence was incomplete");
     }
     if (observation.data.hookFailed) return unverified("A Jest test hook failed");
+    if (
+      observation.data.cases.length !== file.assertionResults.length ||
+      file.assertionResults.some(
+        (test, index) =>
+          observation.data.cases[index]?.identity !==
+          JSON.stringify([...test.ancestorTitles, test.title]),
+      )
+    ) {
+      return unverified("Jest Circus case evidence was incomplete");
+    }
     if (observation.data.afterAllAssertionFailed) afterAllFailures++;
     suiteAssertionFailed ||= observation.data.suiteAssertionFailed;
     if (
@@ -286,18 +308,25 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       return unverified("Jest hook assertion failure evidence was incomplete");
     }
     const repoFile = files.get(file.name) as string;
-    for (const name of observation.data.focused) focused.push({ file: repoFile, name, line: null });
-    for (const test of file.assertionResults) {
-      const status = test.status === "pending" ? "skipped" : test.status;
+    for (const item of observation.data.focused)
+      focused.push({ file: repoFile, ...item, line: null });
+    for (const [index, test] of file.assertionResults.entries()) {
+      const expectedFailure = observation.data.cases[index]?.failing;
+      const status =
+        test.status === "pending" || (test.status === "passed" && expectedFailure)
+          ? "skipped"
+          : test.status;
       tests.push({
         file: repoFile,
         name: test.fullName,
+        identity: JSON.stringify([...test.ancestorTitles, test.title]),
         status,
         assertions:
           assertionCountsSupported &&
           observation.data.nativeInstrumentation &&
           !observation.data.nativeAssertion &&
           !observation.data.concurrent &&
+          !observation.data.beforeAll &&
           !observation.data.suiteAssertionFailed &&
           !observation.data.hookAssertionFailures.includes(test.fullName) &&
           !project.resolver &&
@@ -349,6 +378,23 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
     const cwd = realpathSync(request.cwd);
     if (!within(root, cwd) || !statSync(cwd).isDirectory())
       return unverified("Project directory is outside the repository");
+    const manifestPath = path.join(cwd, "package.json");
+    if (existsSync(manifestPath)) {
+      const manifest = z
+        .object({ scripts: z.object({ test: z.string().optional() }).optional() })
+        .parse(readJson(manifestPath));
+      const script = manifest.scripts?.test;
+      if (
+        script !== undefined &&
+        !(
+          request.runner === "vitest"
+            ? /^vitest(?:\s+(?:run|--run))?$/
+            : /^jest(?:\s+--runInBand)?$/
+        ).test(script.trim())
+      ) {
+        return unverified("The project test script cannot be preserved safely");
+      }
+    }
     const files = new Map<string, string>();
     for (const file of request.files) {
       if (

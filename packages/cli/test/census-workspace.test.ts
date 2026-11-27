@@ -50,4 +50,36 @@ describe("census snapshot", () => {
       expect(readFileSync(join(at.root, "test/link.test.js"), "utf8")).toBe("old\n");
     });
   });
+
+  it("preserves npm-style external directories and Yarn-style external links", () => {
+    repo.write("node_modules/npm-external/index.js", "npm external\n");
+    repo.write(
+      ".yarn/unplugged/yarn-external/node_modules/yarn-external/index.js",
+      "yarn external\n",
+    );
+    const target = "../.yarn/unplugged/yarn-external/node_modules/yarn-external";
+    symlinkSync(target, join(repo.dir, "node_modules/yarn-external"));
+
+    withCensusWorkspace(realpathSync(repo.dir), repo.dir, head, false, (at) => {
+      expect(readFileSync(join(at.root, "node_modules/npm-external/index.js"), "utf8")).toBe(
+        "npm external\n",
+      );
+      expect(readFileSync(join(at.root, "node_modules/yarn-external/index.js"), "utf8")).toBe(
+        "yarn external\n",
+      );
+    });
+  });
+
+  it("checks workspace dependencies in directories whose names begin with two dots", () => {
+    repo.write(
+      "..apps/app/package.json",
+      JSON.stringify({ dependencies: { local: "workspace:*" } }),
+    );
+    repo.write("packages/local/package.json", JSON.stringify({ name: "local", version: "1.0.0" }));
+    const version = repo.commit("workspace");
+    repo.write("node_modules/local/index.js", "live copy\n");
+    expect(() =>
+      withCensusWorkspace(realpathSync(repo.dir), repo.dir, version, false, () => {}),
+    ).toThrow("Cannot isolate pnpm injected workspace dependencies");
+  });
 });

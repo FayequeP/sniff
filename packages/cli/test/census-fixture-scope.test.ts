@@ -27,6 +27,30 @@ describe.skipIf(!hasPytest)("changed pytest fixture scope", { timeout: 60_000 },
     );
   });
 
+  it("keeps fixture changes unverified with custom test globs", () => {
+    repo = createRepo();
+    repo.write("package.json", JSON.stringify({ sniff: { testGlobs: ["**/test_*.py"] } }));
+    repo.write("tests/test_a.py", "def test_a():\n    assert True\n");
+    repo.write(
+      "tests/conftest.py",
+      "import pytest\n@pytest.fixture(autouse=True)\ndef config():\n    pass\n",
+    );
+    const base = repo.commit("base");
+    repo.write(
+      "tests/conftest.py",
+      "import pytest\n@pytest.fixture(autouse=True)\ndef config():\n    pytest.skip('disabled')\n",
+    );
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({
+        rule: "census_unverified",
+        severity: "warning",
+        file: "tests/conftest.py",
+      }),
+    );
+  });
+
   it("does not claim a helper-only change was tested when no tests were observed", () => {
     repo = createRepo();
     repo.write("tests/helpers.py", "def check():\n    return True\n");
@@ -81,6 +105,22 @@ describe.skipIf(!hasPytest)("changed pytest fixture scope", { timeout: 60_000 },
   it("uses a nested project's pytest filename configuration", () => {
     repo = createRepo();
     repo.write("project/pytest.ini", "[pytest]\npython_files = verify_*.py\ntestpaths = checks\n");
+    repo.write("project/checks/verify_math.py", "def test_math():\n    assert True\n");
+    const base = repo.commit("base");
+    repo.remove("project/checks/verify_math.py");
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "fail", error: null });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_deleted", severity: "error", test: "test_math" }),
+    );
+  });
+
+  it("recognizes quoted TOML configuration keys", () => {
+    repo = createRepo();
+    repo.write(
+      "project/pyproject.toml",
+      '["tool"."pytest"."ini_options"]\npython_files = ["verify_*.py"]\ntestpaths = ["checks"]\n',
+    );
     repo.write("project/checks/verify_math.py", "def test_math():\n    assert True\n");
     const base = repo.commit("base");
     repo.remove("project/checks/verify_math.py");

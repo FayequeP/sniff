@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -69,6 +70,265 @@ afterEach(() => {
 });
 
 describe("Vitest runtime census", () => {
+  it("isolates configured Vitest caches from mirrored node_modules", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    writeFileSync(path.join(live, "sentinel"), "unchanged");
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write(
+      "vitest.config.mjs",
+      `export default {
+        cacheDir: './node_modules/live/vite',
+        test: { cache: true, fsModuleCache: true, fsModuleCachePath: './node_modules/live/module', setupFiles: ['./setup.mjs'] }
+      };`,
+    );
+    p.write("setup.mjs", `globalThis.setupValue = 42;`);
+    p.write(
+      "cache.test.js",
+      `import { test, expect } from 'vitest'; test('cache', () => expect(globalThis.setupValue).toBe(42));`,
+    );
+    expect(p.census("cache.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "cache", status: "passed", assertions: 1 }],
+    });
+    expect(readdirSync(live)).toEqual(["sentinel"]);
+    expect(readFileSync(path.join(live, "sentinel"), "utf8")).toBe("unchanged");
+    p.write("node_modules/tiny-cache-dep/package.json", JSON.stringify({ type: "module" }));
+    p.write("node_modules/tiny-cache-dep/index.js", `export const value = 42;`);
+    p.write(
+      "vitest.config.mjs",
+      `export default {
+        cacheDir: './node_modules/live/vite',
+        test: { cache: true, fsModuleCache: true, fsModuleCachePath: './node_modules/live/module',
+          deps: { optimizer: { ssr: { enabled: true, include: ['tiny-cache-dep'] } } } }
+      };`,
+    );
+    p.write(
+      "cache.test.js",
+      `import { test, expect } from 'vitest'; import { value } from 'tiny-cache-dep'; test('cache', () => expect(value).toBe(42));`,
+    );
+    expect(p.census("cache.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "cache", status: "passed", assertions: null }],
+    });
+    expect(readdirSync(live)).toEqual(["sentinel"]);
+  }, 30_000);
+
+  it("fails closed if a Vitest project overrides the isolated cache directory", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write("node_modules/tiny-cache-dep/package.json", JSON.stringify({ type: "module" }));
+    p.write("node_modules/tiny-cache-dep/index.js", `export const value = 42;`);
+    p.write(
+      "vitest.config.mjs",
+      `export default { test: { projects: [{ extends: true, cacheDir: './node_modules/live/project',
+        test: { name: 'custom', deps: { optimizer: { ssr: { enabled: true, include: ['tiny-cache-dep'] } } } } }] } };`,
+    );
+    p.write("cache.test.js", `import { test } from 'vitest'; test('cache', () => {});`);
+    expect(p.census("cache.test.js").state).toBe("unverified");
+    expect(readdirSync(live)).toEqual([]);
+    p.write(
+      "vitest.config.mjs",
+      `export default { test: { projects: [{ extends: true, test: { name: 'safe' } }] } };`,
+    );
+    expect(p.census("cache.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "cache", status: "passed" }],
+    });
+    expect(readdirSync(live)).toEqual([]);
+  }, 30_000);
+
+  it("resolves the Vitest project configuration only once", () => {
+    const p = project("vitest");
+    const marker = path.join(p.root, "config-runs");
+    const liveTemp = mkdtempSync(path.join(tmpdir(), "sniff-live-vite-temp-"));
+    roots.push(liveTemp);
+    const observed = path.join(p.root, "config-temp-entries");
+    writeFileSync(path.join(liveTemp, "sentinel"), "unchanged");
+    symlinkSync(liveTemp, path.join(p.cwd, "node_modules", ".vite-temp"), "dir");
+    p.write(
+      "vitest.config.mjs",
+      `import { appendFileSync, readdirSync, writeFileSync } from 'node:fs';
+       appendFileSync(${JSON.stringify(marker)}, 'x');
+       writeFileSync(${JSON.stringify(observed)}, JSON.stringify(readdirSync(${JSON.stringify(liveTemp)})));
+       export default {};`,
+    );
+    p.write("config.test.js", `import { test } from 'vitest'; test('config', () => {});`);
+    expect(p.census("config.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "config", status: "passed" }],
+    });
+    expect(readFileSync(marker, "utf8")).toBe("x");
+    expect(JSON.parse(readFileSync(observed, "utf8"))).toEqual(["sentinel"]);
+  }, 30_000);
+
+  it("loads a CommonJS Vitest configuration without writing to node_modules", () => {
+    const p = project("vitest");
+    p.write("package.json", JSON.stringify({ type: "commonjs" }));
+    p.write("vitest.config.cjs", `module.exports = { test: { setupFiles: ['./setup.cjs'] } };`);
+    p.write("setup.cjs", `globalThis.setupValue = 42;`);
+    p.write(
+      "config.test.js",
+      `import { test, expect } from 'vitest'; test('config', () => expect(globalThis.setupValue).toBe(42));`,
+    );
+    expect(p.census("config.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "config", status: "passed", assertions: 1 }],
+    });
+    rmSync(path.join(p.cwd, "vitest.config.cjs"));
+    p.write("vitest.config.js", `module.exports = { test: { setupFiles: ['./setup.cjs'] } };`);
+    rmSync(path.join(p.cwd, "package.json"));
+    expect(p.census("config.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "config", status: "passed", assertions: 1 }],
+    });
+  }, 30_000);
+
+  it("preserves structural identities when flattened Vitest names collide", () => {
+    const p = project("vitest");
+    const prefix = `import { describe, expect, test } from 'vitest';`;
+    p.write(
+      "identity.test.js",
+      `${prefix} describe('a > b', () => test('c', () => expect(1).toBe(1)));`,
+    );
+    const base = p.census("identity.test.js");
+    p.write(
+      "identity.test.js",
+      `${prefix} describe('a', () => test('b > c', () => expect(1).toBe(1)));`,
+    );
+    const head = p.census("identity.test.js");
+    expect(base).toMatchObject({
+      state: "ok",
+      tests: [{ name: "a > b > c", identity: JSON.stringify(["a > b", "c"]) }],
+    });
+    expect(head).toMatchObject({
+      state: "ok",
+      tests: [{ name: "a > b > c", identity: JSON.stringify(["a", "b > c"]) }],
+    });
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "test_deleted", test: "a > b > c" }),
+    );
+    expect(compareCensus(base, base, [])).toEqual([]);
+
+    p.write("identity.test.js", `${prefix} describe('a > b', () => test.only('c', () => {}));`);
+    const baseFocused = p.census("identity.test.js");
+    p.write("identity.test.js", `${prefix} describe('a', () => test.only('b > c', () => {}));`);
+    const headFocused = p.census("identity.test.js");
+    expect(baseFocused.focused[0]?.name).toBe(headFocused.focused[0]?.name);
+    expect(compareCensus(baseFocused, headFocused, [])).toContainEqual(
+      expect.objectContaining({ rule: "test_focused", test: "a > b > c" }),
+    );
+
+    p.write(
+      "identity.test.js",
+      `${prefix} describe.only('a > b', () => test('c', () => {})); describe('a', () => { test.only('b', () => {}); test.only('b > c', () => {}); });`,
+    );
+    const focused = p.census("identity.test.js");
+    expect(focused.state).toBe("ok");
+    expect(focused.focused.map((item) => item.name)).toEqual(["a > b", "a > b", "a > b > c"]);
+    expect(focused.focused.map((item) => item.identity)).toEqual([
+      JSON.stringify(["suite", ["a > b"]]),
+      JSON.stringify(["test", ["a", "b"]]),
+      JSON.stringify(["test", ["a", "b > c"]]),
+    ]);
+  }, 30_000);
+
+  it("reports expected failures as skipped while preserving unexpected failures", () => {
+    const p = project("vitest");
+    const prefix = `import { test, expect } from 'vitest';`;
+    p.write("expected.test.js", `${prefix} test('adds', () => expect(1 + 1).toBe(2));`);
+    const base = p.census("expected.test.js");
+    p.write("expected.test.js", `${prefix} test.fails('adds', () => expect(1 + 1).toBe(3));`);
+    const head = p.census("expected.test.js");
+    expect(base).toMatchObject({ state: "ok", tests: [{ name: "adds", status: "passed" }] });
+    expect(head).toMatchObject({
+      state: "ok",
+      tests: [{ name: "adds", status: "skipped", assertions: null }],
+    });
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "test_skipped", test: "adds" }),
+    );
+    expect(compareCensus(head, head, [])).toEqual([]);
+    p.write("expected.test.js", `${prefix} test.fails('adds', () => expect(1 + 1).toBe(2));`);
+    expect(p.census("expected.test.js")).toMatchObject({
+      state: "failed",
+      tests: [{ name: "adds", status: "failed" }],
+    });
+    p.write(
+      "expected.test.js",
+      `${prefix} test('adds', { fails: true }, () => expect(1).toBe(2));`,
+    );
+    expect(p.census("expected.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "adds", status: "skipped" }],
+    });
+    p.write(
+      "expected.test.js",
+      `import { test, expect, beforeEach } from 'vitest'; beforeEach(() => expect(1).toBe(2)); test.fails('adds', () => {});`,
+    );
+    expect(p.census("expected.test.js").state).not.toBe("ok");
+  }, 30_000);
+
+  it("fails closed when a Vitest test script cannot be preserved", () => {
+    const p = project("vitest");
+    p.write("script.test.js", `import { test } from 'vitest'; test('case', () => {});`);
+    for (const script of [
+      "vitest run --config suite.mjs",
+      "vitest run -c suite.mjs",
+      "vitest run && echo done",
+    ]) {
+      p.write("package.json", JSON.stringify({ type: "module", scripts: { test: script } }));
+      expect(p.census("script.test.js").state).toBe("unverified");
+    }
+    for (const script of ["vitest", "vitest run", "vitest --run"]) {
+      p.write("package.json", JSON.stringify({ type: "module", scripts: { test: script } }));
+      expect(p.census("script.test.js").state).toBe("ok");
+    }
+  }, 30_000);
+
+  it("includes assertions in onTestFinished callbacks", () => {
+    const p = project("vitest");
+    p.write(
+      "finished.test.js",
+      `import { test, expect, onTestFinished } from 'vitest'; test('finished', () => { onTestFinished(() => expect(1).toBe(1)); });`,
+    );
+    const base = p.census("finished.test.js");
+    p.write("finished.test.js", `import { test } from 'vitest'; test('finished', () => {});`);
+    const head = p.census("finished.test.js");
+    expect(base).toMatchObject({ state: "ok", tests: [{ assertions: 1 }] });
+    expect(head).toMatchObject({ state: "ok", tests: [{ assertions: 0 }] });
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", test: "finished" }),
+    );
+  }, 30_000);
+
+  it("keeps unobservable built-in Vitest matcher counts nullable", () => {
+    const p = project("vitest");
+    for (const assertion of [
+      `const spy = vi.fn(); spy('value'); expect(spy).toHaveBeenCalledWith('value');`,
+      `expect('value').toMatchInlineSnapshot('"value"');`,
+    ]) {
+      p.write(
+        "matcher.test.js",
+        `import { test, expect, vi } from 'vitest'; test('matcher', () => { ${assertion} });`,
+      );
+      const base = p.census("matcher.test.js");
+      p.write("matcher.test.js", `import { test } from 'vitest'; test('matcher', () => {});`);
+      const head = p.census("matcher.test.js");
+      expect(head).toMatchObject({ state: "ok", tests: [{ assertions: 0 }] });
+      expect(base.state).toBe("ok");
+      if (base.tests[0]?.assertions !== null) {
+        expect(base.tests[0]?.assertions).toBe(1);
+        expect(compareCensus(base, head, [])).toContainEqual(
+          expect.objectContaining({ rule: "assertions_removed", test: "matcher" }),
+        );
+      } else expect(base.tests[0]?.assertions).toBeNull();
+    }
+  }, 30_000);
+
   it.skipIf(!previousVitestPackage)(
     "rejects Vitest without single-run focus evidence before executing tests",
     () => {
@@ -463,6 +723,123 @@ describe("Vitest runtime census", () => {
 });
 
 describe.skipIf(!jestPackage)("Jest runtime census", () => {
+  it("isolates configured Jest caches from mirrored node_modules", () => {
+    const p = project("jest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    writeFileSync(path.join(live, "sentinel"), "unchanged");
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "commonjs",
+        jest: {
+          cacheDirectory: "<rootDir>/node_modules/live/jest",
+          setupFilesAfterEnv: ["<rootDir>/setup.cjs"],
+        },
+      }),
+    );
+    p.write("setup.cjs", `globalThis.setupValue = 42;`);
+    p.write("cache.test.cjs", `test('cache', () => expect(globalThis.setupValue).toBe(42));`);
+    expect(p.census("cache.test.cjs")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "cache", status: "passed", assertions: 1 }],
+    });
+    expect(readdirSync(live)).toEqual(["sentinel"]);
+    expect(readFileSync(path.join(live, "sentinel"), "utf8")).toBe("unchanged");
+  }, 30_000);
+
+  it("reports expected failures as skipped while preserving unexpected failures", () => {
+    const p = project("jest");
+    p.write("expected.test.cjs", `test('adds', () => expect(1 + 1).toBe(2));`);
+    const base = p.census("expected.test.cjs");
+    p.write("expected.test.cjs", `test.failing('adds', () => expect(1 + 1).toBe(3));`);
+    const head = p.census("expected.test.cjs");
+    expect(base).toMatchObject({ state: "ok", tests: [{ name: "adds", status: "passed" }] });
+    expect(head).toMatchObject({
+      state: "ok",
+      tests: [{ name: "adds", status: "skipped", assertions: null }],
+    });
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "test_skipped", test: "adds" }),
+    );
+    expect(compareCensus(head, head, [])).toEqual([]);
+    p.write("expected.test.cjs", `test.failing('adds', () => expect(1 + 1).toBe(2));`);
+    expect(p.census("expected.test.cjs")).toMatchObject({
+      state: "failed",
+      tests: [{ name: "adds", status: "failed" }],
+    });
+    p.write(
+      "expected.test.cjs",
+      `test('same', () => expect(1).toBe(1)); test.failing('same', () => expect(1).toBe(2));`,
+    );
+    expect(p.census("expected.test.cjs")).toMatchObject({
+      state: "ok",
+      tests: [
+        { name: "same", status: "passed" },
+        { name: "same", status: "skipped" },
+      ],
+    });
+    p.write(
+      "expected.test.cjs",
+      `beforeEach(() => expect(1).toBe(2)); test.failing('adds', () => {});`,
+    );
+    expect(p.census("expected.test.cjs")).toMatchObject({
+      state: "failed",
+      tests: [{ name: "adds", status: "failed" }],
+    });
+  }, 30_000);
+
+  it("fails closed when a Jest test script cannot be preserved", () => {
+    const p = project("jest");
+    p.write("script.test.cjs", `test('case', () => {});`);
+    for (const script of ["jest --config suite.cjs", "jest -c suite.cjs", "jest && echo done"]) {
+      p.write("package.json", JSON.stringify({ type: "commonjs", scripts: { test: script } }));
+      expect(p.census("script.test.cjs").state).toBe("unverified");
+    }
+    for (const script of ["jest", "jest --runInBand"]) {
+      p.write("package.json", JSON.stringify({ type: "commonjs", scripts: { test: script } }));
+      expect(p.census("script.test.cjs").state).toBe("ok");
+    }
+  }, 30_000);
+
+  it("does not attribute a shared beforeAll assertion to a test", () => {
+    const p = project("jest");
+    const prefix = `beforeAll(() => expect(1).toBe(1));`;
+    p.write("shared.test.cjs", `${prefix} test('stable', () => expect(1).toBe(1));`);
+    const base = p.census("shared.test.cjs");
+    p.write(
+      "shared.test.cjs",
+      `${prefix} test('new', () => expect(1).toBe(1)); test('stable', () => expect(1).toBe(1));`,
+    );
+    const head = p.census("shared.test.cjs");
+    expect(base).toMatchObject({ state: "ok", tests: [{ name: "stable", assertions: null }] });
+    expect(head.tests.find((test) => test.name === "stable")?.assertions).toBeNull();
+    expect(compareCensus(base, head, [])).toEqual([]);
+  }, 30_000);
+
+  it("preserves Jest structural identities for tests and focused nodes", () => {
+    const p = project("jest");
+    p.write(
+      "identity.test.cjs",
+      `describe.only('a b', () => test('c', () => {})); describe('a', () => { test.only('b', () => {}); test.only('b c', () => {}); });`,
+    );
+    const result = p.census("identity.test.cjs");
+    expect(result.state).toBe("ok");
+    expect(result.tests.map((test) => test.name)).toEqual(["a b c", "a b", "a b c"]);
+    expect(result.tests.map((test) => test.identity)).toEqual([
+      JSON.stringify(["a b", "c"]),
+      JSON.stringify(["a", "b"]),
+      JSON.stringify(["a", "b c"]),
+    ]);
+    expect(result.focused.map((focus) => focus.name)).toEqual(["a b", "a b", "a b c"]);
+    expect(result.focused.map((focus) => focus.identity)).toEqual([
+      JSON.stringify(["suite", ["a b"]]),
+      JSON.stringify(["test", ["a", "b"]]),
+      JSON.stringify(["test", ["a", "b c"]]),
+    ]);
+  }, 30_000);
+
   it.skipIf(!preCounterJestPackage)(
     "leaves assertions unknown when Circus does not implement counters",
     () => {

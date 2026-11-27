@@ -2,7 +2,6 @@ import * as nodeModule from "node:module";
 
 const {
   afterAll,
-  afterEach,
   beforeEach,
   chai,
   expect: globalExpect,
@@ -93,38 +92,37 @@ beforeEach((context) => {
   expectations.set(context.task.id, []);
   activeTests.add(context.task.id);
   if (context.task.concurrent) active.add(context.task.id);
-});
-
-afterEach((context) => {
-  const local = context._local === true;
-  const globalCount = globalExpect.getState().assertionCalls;
-  const localCount = local ? context.expect.getState().assertionCalls : 0;
-  const records = expectations.get(context.task.id);
-  const countsObservable =
-    Array.isArray(records) &&
-    records.every(
-      (record) =>
-        record.matches === 1 ||
-        (record.matches === 0 && !chai.util.flag(record.assertion, "_name")),
-    );
-  context.task.meta.__sniffCensus = {
-    assertions: countsObservable ? records.filter((record) => record.matches === 1).length : null,
-    concurrent: Boolean(context.task.concurrent),
-    local,
-    unsafeConcurrentExpect,
-    instrumented,
-    nativeAssertion,
-    nativeInstrumentation,
-    matcherInstrumentation:
-      matcherInstrumentation &&
-      chai.Assertion.prototype.withTest === instrumentedWithTest &&
-      chai.Assertion.prototype.assert === instrumentedAssert,
-    unsupportedChaiAssertion: chaiTests.has(context.task.id) || unattributedChaiAssertion,
-    unattributedChaiAssertion,
-    matchersVerified: Array.isArray(records) && records.length === globalCount + localCount,
-  };
-  expectations.delete(context.task.id);
-  active.delete(context.task.id);
-  activeTests.delete(context.task.id);
-  chaiTests.delete(context.task.id);
+  context.onTestFinished(() => {
+    const local = context._local === true;
+    const globalCount = globalExpect.getState().assertionCalls;
+    const localCount = local ? context.expect.getState().assertionCalls : 0;
+    const records = expectations.get(context.task.id);
+    const countsObservable =
+      Array.isArray(records) &&
+      records.every(
+        (record) =>
+          record.matches === 1 ||
+          (record.matches === 0 && !chai.util.flag(record.assertion, "_name")),
+      );
+    context.task.meta.__sniffCensus = {
+      assertions: countsObservable ? records.filter((record) => record.matches === 1).length : null,
+      concurrent: Boolean(context.task.concurrent),
+      local,
+      unsafeConcurrentExpect,
+      instrumented,
+      nativeAssertion,
+      nativeInstrumentation,
+      matcherInstrumentation:
+        matcherInstrumentation &&
+        chai.Assertion.prototype.withTest === instrumentedWithTest &&
+        chai.Assertion.prototype.assert === instrumentedAssert,
+      unsupportedChaiAssertion: chaiTests.has(context.task.id) || unattributedChaiAssertion,
+      unattributedChaiAssertion,
+      matchersVerified: Array.isArray(records) && records.length === globalCount + localCount,
+    };
+    expectations.delete(context.task.id);
+    active.delete(context.task.id);
+    activeTests.delete(context.task.id);
+    chaiTests.delete(context.task.id);
+  });
 });

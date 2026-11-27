@@ -21,6 +21,7 @@ export const RULES = [
   "test_todo",
   "test_focused",
   "assertions_removed",
+  "assertion_count_unverified",
   "assertion_loosened",
   "no_assertions",
   "test_config_changed",
@@ -70,6 +71,7 @@ export const VerdictError = z.object({
 const CensusTest = z.object({
   file: z.string(),
   name: z.string(),
+  identity: z.string().optional(),
   runner: z.enum(["vitest", "jest", "pytest"]).optional(),
   status: z.enum(["passed", "failed", "skipped", "todo"]),
   assertions: count.nullable(),
@@ -82,6 +84,7 @@ const CensusRun = z.object({
     z.object({
       file: z.string(),
       name: z.string().nullable(),
+      identity: z.string().optional(),
       runner: z.enum(["vitest", "jest", "pytest"]).optional(),
       line: lineNumber.nullable(),
     }),

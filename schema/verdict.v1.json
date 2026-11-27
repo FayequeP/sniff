@@ -170,6 +170,7 @@
               "test_todo",
               "test_focused",
               "assertions_removed",
+              "assertion_count_unverified",
               "assertion_loosened",
               "no_assertions",
               "test_config_changed",
@@ -267,6 +268,9 @@
                   "name": {
                     "type": "string"
                   },
+                  "identity": {
+                    "type": "string"
+                  },
                   "runner": {
                     "type": "string",
                     "enum": [
@@ -331,6 +335,9 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "identity": {
+                    "type": "string"
                   },
                   "runner": {
                     "type": "string",
@@ -402,6 +409,9 @@
                   "name": {
                     "type": "string"
                   },
+                  "identity": {
+                    "type": "string"
+                  },
                   "runner": {
                     "type": "string",
                     "enum": [
@@ -466,6 +476,9 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "identity": {
+                    "type": "string"
                   },
                   "runner": {
                     "type": "string",

@@ -6,13 +6,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GitError, git } from "./diff.js";
 
 export interface Workspace {
@@ -28,9 +29,110 @@ export function withCensusWorkspace<T>(
   run: (workspace: Workspace) => T,
 ): T {
   return withWorkspace(root, cwd, head, (workspace) => {
+    const modules = liveNodeModules(root);
+    rejectInjectedDependencies(root, workspace.root, modules);
+    for (const dir of modules) {
+      for (const name of [".vite", ".vite-temp", ".vitest-cache", ".cache"]) {
+        const cache = join(workspace.root, dir, name);
+        if (lstatSync(cache, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(cache);
+      }
+    }
     if (workingTree) overlayWorkingTree(root, workspace.root, head);
     return run(workspace);
   });
+}
+
+function rejectInjectedDependencies(root: string, tree: string, modules: string[]): void {
+  const fail = () => {
+    throw new Error("Cannot isolate pnpm injected workspace dependencies for the test census");
+  };
+  for (const dir of modules) {
+    const metadata = join(root, dir, ".modules.yaml");
+    if (!lstatSync(metadata, { throwIfNoEntry: false })) continue;
+    const contents = readFileSync(metadata, "utf8");
+    let injected: unknown;
+    try {
+      injected = (JSON.parse(contents) as { injectedDeps?: unknown }).injectedDeps;
+    } catch {
+      const field = /^injectedDeps:[^\r\n]*/m.exec(contents)?.[0];
+      if (field && !/^injectedDeps:[ \t]*\{\s*\}[ \t]*(?:#.*)?$/.test(field)) fail();
+      continue;
+    }
+    if (!injected || typeof injected !== "object" || Array.isArray(injected)) continue;
+    for (const source of Object.keys(injected)) {
+      const path = relative(root, resolve(root, dir, "..", source));
+      if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) fail();
+    }
+  }
+
+  const manifests = new Set(
+    [root, tree].flatMap((at) =>
+      git(at, [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        "package.json",
+        ":(glob)**/package.json",
+      ])
+        .split("\0")
+        .filter((path) => path && !path.split("/").includes("node_modules")),
+    ),
+  );
+  const workspaceDirs = new Set<string>();
+  for (const manifest of manifests) {
+    const path = join(root, dirname(manifest));
+    try {
+      workspaceDirs.add(realpathSync(path));
+    } catch {}
+  }
+  for (const manifest of manifests) {
+    for (const at of [root, tree]) {
+      let pkg: Record<string, unknown>;
+      try {
+        pkg = JSON.parse(readFileSync(join(at, manifest), "utf8")) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+        const deps = pkg?.[field];
+        if (!deps || typeof deps !== "object" || Array.isArray(deps)) continue;
+        for (const [name, spec] of Object.entries(deps)) {
+          if (typeof spec !== "string" || !spec.startsWith("workspace:")) continue;
+          if (
+            !/^(?:@[^/\\]+\/)?[^/\\]+$/.test(name) ||
+            name.split("/").some((part) => part === "." || part === "..")
+          )
+            continue;
+          let parent = join(root, dirname(manifest));
+          while (true) {
+            const installed = join(parent, "node_modules", name);
+            if (lstatSync(installed, { throwIfNoEntry: false })) {
+              try {
+                if (!workspaceDirs.has(realpathSync(installed))) fail();
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+              }
+              break;
+            }
+            if (parent === root) break;
+            const next = dirname(parent);
+            const local = relative(root, next);
+            if (
+              next === parent ||
+              local === ".." ||
+              local.startsWith(`..${sep}`) ||
+              isAbsolute(local)
+            )
+              break;
+            parent = next;
+          }
+        }
+      }
+    }
+  }
 }
 
 function overlayWorkingTree(root: string, tree: string, head: string): void {
