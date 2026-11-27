@@ -42,6 +42,7 @@ export interface CensusResult {
   census: Census;
   findings: WeakeningFinding[];
   error: VerdictError | null;
+  baseTestFiles: Set<string>;
   headTestFiles: Set<string>;
   unsafeToMutate: boolean;
 }
@@ -284,6 +285,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         census,
         findings,
         error,
+        baseTestFiles: baseFiles,
         headTestFiles: headFiles,
         unsafeToMutate: baseUnverified || headUnverified || configs.size > 0,
       };

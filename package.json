@@ -5,7 +5,7 @@
   "license": "FSL-1.1-MIT",
   "packageManager": "pnpm@12.23.0",
   "engines": {
-    "node": ">=22.12"
+    "node": "^22.18.0 || >=24.11.0"
   },
   "scripts": {
     "build": "pnpm -r build",

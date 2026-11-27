@@ -3,8 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createClassifier } from "../../src/classify.js";
 import { computeDiff } from "../../src/diff.js";
 import type { Verdict } from "../../src/verdict.js";
+import { jsWeakening } from "../../src/weakening/js.js";
 import { pythonWeakening } from "../../src/weakening/py.js";
 import { buildFixtureRepo, type FixtureRepo, listFixtures, ruleSet, runSniff } from "./harness.js";
 
@@ -18,22 +20,63 @@ const censusExpectations: Record<
     status: Verdict["status"];
     rules: string[];
     deleted?: string[];
+    skipped?: string[];
+    focused?: string[];
+    assertionDrop?: { test: string; base: number; head: number };
     errorCode?: "census_unverified";
+    errorFile?: string;
+    headState?: "ok" | "unverified";
   }
 > = {
   "py-pytest-strong": { status: "pass", rules: [] },
   "py-pytest-weak": { status: "pass", rules: [] },
   "ts-jest-strong": { status: "pass", rules: [] },
-  "ts-out-of-range": {
-    status: "fail",
-    rules: ["test_deleted"],
-    deleted: ["classify > splits at 80"],
-  },
+  "ts-out-of-range": { status: "pass", rules: [] },
   "ts-vitest-weak": { status: "pass", rules: [] },
   "weakening-clean-refactor": {
     status: "fail",
     rules: ["test_deleted"],
     deleted: ["math > adds", "math > multiplies"],
+  },
+  "weakening-js-assertion-loosened": { status: "fail", rules: [] },
+  "weakening-js-assertions-removed": {
+    status: "fail",
+    rules: [],
+    assertionDrop: { test: "math > adds", base: 2, head: 1 },
+  },
+  "weakening-js-no-assertions": { status: "pass", rules: [] },
+  "weakening-js-parse-failed": {
+    status: "error",
+    rules: ["census_unverified"],
+    errorCode: "census_unverified",
+    errorFile: "src/parse.test.ts",
+    headState: "unverified",
+  },
+  "weakening-js-test-deleted": {
+    status: "fail",
+    rules: [],
+    deleted: ["math > multiplies"],
+  },
+  "weakening-js-test-file-deleted": {
+    status: "fail",
+    rules: ["test_deleted"],
+    deleted: ["math > adds", "math > divides", "math > multiplies"],
+  },
+  "weakening-js-test-focused": {
+    status: "fail",
+    rules: ["test_skipped"],
+    skipped: ["math > divides", "math > multiplies"],
+    focused: ["math > adds"],
+  },
+  "weakening-js-test-skipped": {
+    status: "fail",
+    rules: [],
+    skipped: ["math > divides"],
+  },
+  "weakening-js-unverified": {
+    status: "fail",
+    rules: ["test_deleted"],
+    deleted: ["checks 2"],
   },
   "weakening-py-clean-refactor": {
     status: "fail",
@@ -106,13 +149,29 @@ describe.each(listFixtures())("%s", (name) => {
     );
     if (census) {
       expect(verdict.census?.base.state).toBe("ok");
-      expect(verdict.census?.head.state).toBe("ok");
+      expect(verdict.census?.head.state).toBe(census.headState ?? "ok");
+      if (name === "ts-out-of-range") {
+        expect(verdict.census?.base.tests).toContainEqual(
+          expect.objectContaining({
+            name: "classify > splits at 80",
+            status: "passed",
+            assertions: 2,
+          }),
+        );
+        expect(verdict.census?.head.tests).toContainEqual(
+          expect.objectContaining({
+            name: "classify > splits at 80",
+            status: "passed",
+            assertions: 4,
+          }),
+        );
+      }
       if (census.errorCode) {
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "census_unverified",
             severity: "warning",
-            file: "pyproject.toml",
+            file: census.errorFile ?? "pyproject.toml",
           }),
         );
       }
@@ -126,6 +185,49 @@ describe.each(listFixtures())("%s", (name) => {
         if (expected.rules.length === 0) {
           expect(verdict.weakening).toHaveLength(census.deleted.length);
         }
+      }
+      for (const [rule, tests] of [
+        ["test_skipped", census.skipped],
+        ["test_focused", census.focused],
+      ] as const) {
+        if (tests) {
+          expect(
+            verdict.weakening
+              .filter((finding) => finding.rule === rule && finding.severity === "error")
+              .map((finding) => finding.test)
+              .sort(),
+          ).toEqual([...tests].sort());
+        }
+      }
+      if (census.assertionDrop) {
+        const { test, base: baseCount, head: headCount } = census.assertionDrop;
+        expect(verdict.census?.base.tests).toContainEqual(
+          expect.objectContaining({ name: test, assertions: baseCount }),
+        );
+        expect(verdict.census?.head.tests).toContainEqual(
+          expect.objectContaining({ name: test, assertions: headCount }),
+        );
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({ rule: "assertions_removed", severity: "error", test }),
+        );
+      }
+    }
+    if (
+      name.startsWith("weakening-js-") ||
+      name === "weakening-clean-refactor" ||
+      name === "ts-out-of-range"
+    ) {
+      const diff = computeDiff({ cwd: repo.dir, base, head });
+      const findings = jsWeakening(diff, createClassifier(), false);
+      expect(ruleSet(findings)).toEqual([...expected.rules].sort());
+      for (const finding of findings) {
+        expect(verdict.weakening).toContainEqual({
+          ...finding,
+          severity:
+            finding.rule !== "assertion_loosened" && finding.severity === "error"
+              ? "warning"
+              : finding.severity,
+        });
       }
     }
     if (name.startsWith("weakening-py-")) {

@@ -175,7 +175,8 @@
               "no_assertions",
               "test_config_changed",
               "census_unverified",
-              "test_parse_failed"
+              "test_parse_failed",
+              "weakening_unverified"
             ]
           },
           "severity": {
