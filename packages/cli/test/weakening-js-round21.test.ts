@@ -288,7 +288,7 @@ describe("round-twenty-one import and matcher proof", () => {
   });
 
   it.each(["self", "workspace", "package imports", "third-party"])(
-    "blocks a direct loss when %s resolves to unchanged context",
+    "checks a direct loss when %s resolves to unchanged context",
     (kind) => {
       const repo = createRepo();
       try {
@@ -332,7 +332,10 @@ describe("round-twenty-one import and matcher proof", () => {
           const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
           expect(verdict.error).toBeNull();
           expect(verdict.weakening).toContainEqual(
-            expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+            expect.objectContaining({
+              rule: "assertion_loosened",
+              severity: kind === "workspace" ? "warning" : "error",
+            }),
           );
         }
       } finally {

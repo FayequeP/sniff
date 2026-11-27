@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire, isBuiltin } from "node:module";
-import { basename, isAbsolute, join, posix, relative, sep } from "node:path";
+import { isBuiltin } from "node:module";
+import { basename, isAbsolute, join, parse as parsePath, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
@@ -85,6 +85,7 @@ interface Counts {
     positiveInteger: boolean;
     defined: boolean;
     truthy: boolean | null;
+    throwExpectation: "any" | "specific" | "unknown" | null;
   }[];
 }
 
@@ -186,6 +187,16 @@ const MODIFIERS = new Set([
 const STRICT_MATCHERS = new Set(["toBe", "toEqual", "toStrictEqual", "toHaveBeenCalledWith"]);
 const LOOSE_MATCHERS = new Set(["toBeDefined", "toBeTruthy", "toBeFalsy", "toHaveBeenCalled"]);
 const THROW_MATCHERS = new Set(["toThrow", "toThrowError"]);
+const BUILTIN_ERROR_CLASSES = new Set([
+  "Error",
+  "AggregateError",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+]);
 const SYNCHRONOUS_MATCHERS = new Set([
   ...STRICT_MATCHERS,
   ...LOOSE_MATCHERS,
@@ -306,6 +317,7 @@ export function jsWeakening(
       files.push({ path, base, head, basePath });
     }
   }
+  const physicalRoot = realpathSync(diff.root);
   const symlinkCache = new Map<"base" | "head", Set<string>>();
   const traversesSymlink = (candidate: string, side: "base" | "head"): boolean => {
     try {
@@ -327,10 +339,8 @@ export function jsWeakening(
       for (const part of candidate.split("/")) {
         path = path ? `${path}/${part}` : part;
         if (links.has(path)) return true;
-        if (side === "head" && workingTree) {
-          const entry = lstatSync(join(diff.root, path), { throwIfNoEntry: false });
-          if (entry?.isSymbolicLink()) return true;
-        }
+        const entry = lstatSync(join(physicalRoot, path), { throwIfNoEntry: false });
+        if (entry?.isSymbolicLink()) return true;
       }
       return false;
     } catch {
@@ -346,9 +356,8 @@ export function jsWeakening(
         if (traversesSymlink(candidate, side)) {
           source = null;
         } else if (side === "head" && workingTree) {
-          const root = realpathSync(diff.root);
-          const actual = realpathSync(join(root, candidate));
-          const within = relative(root, actual);
+          const actual = realpathSync(join(physicalRoot, candidate));
+          const within = relative(physicalRoot, actual);
           if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
             source = readFileSync(actual, "utf8");
           }
@@ -620,35 +629,45 @@ export function jsWeakening(
     if (!packageName) return null;
     const resolved = () => {
       const key = JSON.stringify([from, specifier, mode]);
-      if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null;
-      let result: string | null = null;
       try {
-        const path = join(diff.root, from);
-        const target =
-          mode === "require"
-            ? createRequire(path).resolve(specifier)
-            : fileURLToPath(
-                execFileSync(
-                  process.execPath,
-                  [
-                    "--experimental-import-meta-resolve",
-                    "--input-type=module",
-                    "--eval",
-                    "process.stdout.write(import.meta.resolve(process.argv[1],process.argv[2]))",
-                    "--",
-                    specifier,
-                    pathToFileURL(path).href,
-                  ],
-                  { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 },
-                ),
-              );
-        result = realpathSync(target);
+        if (!resolvedCache.has(key)) {
+          const path = join(physicalRoot, from);
+          const output = execFileSync(
+            process.execPath,
+            [
+              "--preserve-symlinks",
+              "--experimental-import-meta-resolve",
+              "--input-type=module",
+              "--eval",
+              mode === "require"
+                ? "import {createRequire} from 'node:module';process.stdout.write(createRequire(process.argv[2]).resolve(process.argv[1]))"
+                : "process.stdout.write(import.meta.resolve(process.argv[1],process.argv[2]))",
+              "--",
+              specifier,
+              mode === "require" ? path : pathToFileURL(path).href,
+            ],
+            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 },
+          );
+          resolvedCache.set(key, mode === "require" ? output : fileURLToPath(output));
+        }
+        const target = resolvedCache.get(key);
+        if (!target || !isAbsolute(target)) return null;
+        const within = relative(physicalRoot, target);
+        if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
+          if (traversesSymlink(within.split(sep).join("/"), side)) return null;
+        } else {
+          let current = parsePath(target).root;
+          for (const part of target.slice(current.length).split(sep)) {
+            current = join(current, part);
+            const entry = lstatSync(current, { throwIfNoEntry: false });
+            if (!entry || entry.isSymbolicLink()) return null;
+          }
+        }
+        return realpathSync(target);
       } catch {
         resolvedCache.set(key, null);
         return null;
       }
-      resolvedCache.set(key, result);
-      return result;
     };
     const local = manifests.filter(({ data }) => data.name === packageName);
     if (local.length > 1) return null;
@@ -692,12 +711,12 @@ export function jsWeakening(
       if (scope === manifest) return module;
       const actual = resolved();
       if (!actual) return null;
-      const within = relative(realpathSync(diff.root), actual);
+      const within = relative(physicalRoot, actual);
       return within.split(sep).join("/") === module.path ? module : null;
     }
     const actual = resolved();
     if (actual) {
-      const relativePath = relative(realpathSync(diff.root), actual);
+      const relativePath = relative(physicalRoot, actual);
       if (
         relativePath !== ".." &&
         !relativePath.startsWith(`..${sep}`) &&
@@ -2043,6 +2062,13 @@ function matcherLoosening(
   const removed = before.matchers.flatMap((matcher, position) => {
     const index = remaining.findIndex((next) => next.signature === matcher.signature);
     if (index >= 0) {
+      const equivalent = remaining[index];
+      if (
+        equivalent &&
+        proofShape(matcher.node, new Set()) !== proofShape(equivalent.node, new Set()) &&
+        !sameOtherBody(matcher, equivalent)
+      )
+        return [{ matcher, position }];
       remaining.splice(index, 1);
       return [];
     }
@@ -2126,9 +2152,9 @@ function matcherLoosening(
         next.name === "toBeDefined" &&
         next.arguments === 0) ||
       (THROW_MATCHERS.has(old.name) &&
-        old.arguments > 0 &&
+        old.throwExpectation === "specific" &&
         THROW_MATCHERS.has(next.name) &&
-        next.arguments === 0) ||
+        next.throwExpectation === "any") ||
       (["toBe", "toEqual", "toStrictEqual"].includes(old.name) &&
         old.arguments === 1 &&
         next.arguments === 0 &&
@@ -2145,7 +2171,8 @@ function matcherLoosening(
           (before.proofContext !== null &&
             before.proofContext === after.proofContext &&
             old.context === next.context &&
-            (weaker(next, old) ||
+            ((old.throwExpectation === "any" && next.throwExpectation === "any") ||
+              weaker(next, old) ||
               (old.arguments === 1 &&
                 next.arguments === 1 &&
                 old.expected !== null &&
@@ -2613,6 +2640,10 @@ function scan(
   const potentialAliases = new Map<string, Set<string>>();
   const potentialAliasLines = new Map<string, number>();
   const localBindings = new Map<string, LocalBinding[]>();
+  const declarations = new Map<string, number>();
+  const errorClasses = new Map<string, Extract<Node, { type: "ClassDeclaration" }>>();
+  let dynamicScope = false;
+  const declare = (name: string) => declarations.set(name, (declarations.get(name) ?? 0) + 1);
   const recordPotentialAlias = (
     name: string,
     initializer: Node | null | undefined,
@@ -2913,6 +2944,8 @@ function scan(
     scope: Node = program,
   ) => {
     const parameterShadowed = new Set(inherited);
+    if (node.type === "WithStatement" || (node.type === "Identifier" && node.name === "eval"))
+      dynamicScope = true;
     const lexicalScope =
       node.type === "Program" ||
       node.type === "BlockStatement" ||
@@ -2923,13 +2956,33 @@ function scan(
       node.type === "SwitchStatement"
         ? node
         : scope;
+    if (node.type === "VariableDeclarator") {
+      for (const name of parameterNames(node.id)) declare(name);
+    } else if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) declare(specifier.local.name);
+    } else if (node.type === "CatchClause" && node.param) {
+      for (const name of parameterNames(node.param)) declare(name);
+    } else if (
+      (node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ClassDeclaration" ||
+        node.type === "ClassExpression") &&
+      node.id
+    ) {
+      declare(node.id.name);
+      if (node.type === "ClassDeclaration" && lexicalScope === program)
+        errorClasses.set(node.id.name, node);
+    }
     if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||
       node.type === "ArrowFunctionExpression"
     ) {
       for (const param of node.params)
-        for (const name of parameterNames(param)) parameterShadowed.add(name);
+        for (const name of parameterNames(param)) {
+          parameterShadowed.add(name);
+          declare(name);
+        }
     }
     const shadowed = new Set(parameterShadowed);
     for (const [name, bindings] of moduleBindings) {
@@ -3730,6 +3783,10 @@ function scan(
               tokens,
               virtual,
               customAssertions,
+              declarations,
+              errorClasses,
+              mutable,
+              dynamicScope,
             )
           : {
               assertions: 0,
@@ -4825,6 +4882,10 @@ function measure(
   tokens: ProofToken[],
   virtual = false,
   customAssertions = false,
+  declarations: ReadonlyMap<string, number> = new Map(),
+  errorClasses: ReadonlyMap<string, Extract<Node, { type: "ClassDeclaration" }>> = new Map(),
+  mutable: ReadonlySet<string> = new Set(),
+  dynamicScope = false,
 ): Counts {
   const counts: Counts = {
     assertions: 0,
@@ -4842,10 +4903,11 @@ function measure(
     opaqueMatchers: [],
     matchers: [],
   };
-  const canonical = (item: Node, expectation?: Node) =>
+  const canonical = (item: Node, expectation?: Node, omitThrowArgument = false) =>
     JSON.stringify(item, function (key, value) {
       if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return undefined;
       if (typeof value === "bigint") return ["<bigint>", value.toString()];
+      if (key === "arguments" && this === item && omitThrowArgument) return [];
       if (key === "arguments" && this === expectation && value.length === 2) return [value[0]];
       if (key === "callee" && this === expectation) {
         const modifier = memberPath(value)?.at(-1);
@@ -4945,6 +5007,69 @@ function measure(
       }
     }
   }
+  const throwExpectation = (node: CallExpression | OptionalCallExpression) => {
+    if (
+      (node.callee.type !== "MemberExpression" &&
+        node.callee.type !== "OptionalMemberExpression") ||
+      node.callee.computed ||
+      node.callee.property.type !== "Identifier" ||
+      !THROW_MATCHERS.has(node.callee.property.name)
+    )
+      return null;
+    if (node.arguments.length === 0) return "any" as const;
+    if (node.arguments.length !== 1) return "unknown" as const;
+    if (customAssertions || dynamicScope) return "unknown" as const;
+    const argument = node.arguments[0];
+    if (!argument) return "unknown" as const;
+    if (
+      argument.type === "Identifier" &&
+      argument.name === "undefined" &&
+      !declarations.has("undefined")
+    )
+      return "any" as const;
+    const literal = literalValue(argument);
+    if (literal && literal.value === undefined) return "any" as const;
+    if (literal && typeof literal.value === "string" && literal.value.length > 0)
+      return "specific" as const;
+    if (argument.type === "RegExpLiteral" && /^[a-zA-Z0-9 _-]+$/.test(argument.pattern))
+      return "specific" as const;
+    const builtin = (name: string) =>
+      BUILTIN_ERROR_CLASSES.has(name) &&
+      !declarations.has(name) &&
+      !mutable.has(name) &&
+      !mutations.has(name) &&
+      !["globalThis", "global", "window", "self"].some((root) => mutations.has(root));
+    const knownClass = (name: string) => {
+      const definition = errorClasses.get(name);
+      return (
+        definition !== undefined &&
+        declarations.get(name) === 1 &&
+        !mutations.has(name) &&
+        !definition.decorators?.length &&
+        (!definition.superClass ||
+          (definition.superClass.type === "Identifier" && builtin(definition.superClass.name))) &&
+        !definition.body.body.some(
+          (member) =>
+            member.type === "StaticBlock" ||
+            ("static" in member && member.static && "computed" in member && member.computed),
+        )
+      );
+    };
+    if (
+      argument.type === "Identifier" &&
+      !mutable.has(argument.name) &&
+      (builtin(argument.name) || knownClass(argument.name))
+    )
+      return "specific" as const;
+    if (
+      argument.type === "NewExpression" &&
+      argument.callee.type === "Identifier" &&
+      builtin(argument.callee.name) &&
+      argument.arguments.every((value) => literalValue(value) !== null)
+    )
+      return "specific" as const;
+    return "unknown" as const;
+  };
   const active = new Set<Fn>();
   const terminalReturns = new WeakSet<Node>();
   const recordTerminalReturn = (functionBody: Node) => {
@@ -5060,7 +5185,8 @@ function measure(
       counts.unverified.add("generated callback control flow");
     }
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-      countCall(node, context, bindings, counts);
+      const throwState = throwExpectation(node);
+      countCall(node, context, bindings, counts, throwState);
       if (active.size === 0 && isExpectCall(node, bindings) && !expectArguments(node))
         counts.unverified.add("assertion message or subject");
       if (
@@ -5089,7 +5215,7 @@ function measure(
                 node.arguments.length === 1 &&
                 node.arguments[0]?.type === "BooleanLiteral"
                 ? booleanAssertion(target, node.arguments[0].value, node.callee.object)
-                : canonical(node, node.callee.object),
+                : canonical(node, node.callee.object, throwState === "any"),
             ),
             context: assertionContext(node),
             subjectText: subjectText(node.callee.object),
@@ -5118,6 +5244,7 @@ function measure(
                     node.arguments[0]?.type === "ArrayExpression"
                   ? true
                   : null,
+            throwExpectation: throwState,
           });
         }
       }
@@ -5155,7 +5282,7 @@ function measure(
                 node,
                 directBoolean && node.arguments[0]?.type === "BooleanLiteral"
                   ? booleanAssertion(target, node.arguments[0].value, root)
-                  : canonical(node, root),
+                  : canonical(node, root, throwState === "any"),
               ),
             });
           }
@@ -5335,6 +5462,7 @@ function countCall(
   context: string | null,
   bindings: AssertionBindings,
   counts: Counts,
+  throwExpectation: "any" | "specific" | "unknown" | null,
 ) {
   const path = memberPath(call.callee);
   const fullPath = path?.join(".");
@@ -5360,7 +5488,7 @@ function countCall(
   counts.assertions++;
   const matcher = callee.property.name;
   const throws = THROW_MATCHERS.has(matcher);
-  if (STRICT_MATCHERS.has(matcher) || (throws && call.arguments.length > 0)) counts.strict++;
+  if (STRICT_MATCHERS.has(matcher) || (throws && throwExpectation !== "any")) counts.strict++;
   else if (LOOSE_MATCHERS.has(matcher) || throws) counts.loose++;
 }
 
