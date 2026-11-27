@@ -276,4 +276,64 @@ describe("round-twenty-three workspace symlink routes", () => {
       rmSync(external, { recursive: true, force: true });
     }
   });
+
+  it.each(["import", "require"])("warns when %s resolution reads a symlinked manifest", (mode) => {
+    const repo = createRepo();
+    try {
+      repo.write(".gitignore", "node_modules/\n");
+      repo.write("package.json", '{"name":"root","type":"module"}');
+      const manifest = (target: string) =>
+        JSON.stringify({
+          name: "external-package",
+          type: "module",
+          exports: { import: `./${target}.mjs`, require: `./${target}.cjs` },
+        });
+      repo.write("metadata.json", manifest("number"));
+      repo.write(
+        "node_modules/external-package/number.mjs",
+        "export const reading=Number(process.env.PRICE??2);",
+      );
+      repo.write(
+        "node_modules/external-package/number.cjs",
+        "exports.reading=Number(process.env.PRICE??2);",
+      );
+      repo.write(
+        "node_modules/external-package/predicate.mjs",
+        "export const reading=Number(process.env.PRICE??2)===2;",
+      );
+      repo.write(
+        "node_modules/external-package/predicate.cjs",
+        "exports.reading=Number(process.env.PRICE??2)===2;",
+      );
+      symlinkSync(
+        "../../metadata.json",
+        join(repo.dir, "node_modules", "external-package", "package.json"),
+      );
+      const prefix =
+        mode === "import"
+          ? "import {reading} from 'external-package';"
+          : "const {reading}=require('external-package');";
+      const file = mode === "import" ? "invoice.test.mjs" : "invoice.test.cjs";
+      const test = (matcher: string) => `${prefix}test('invoice',()=>expect(reading).${matcher});`;
+      repo.write(file, test("toEqual(2)"));
+      const base = repo.commit("base");
+      repo.write("metadata.json", manifest("predicate"));
+      repo.write(file, test("toBeTruthy()"));
+      for (const fixed of [false, true]) {
+        if (fixed) repo.commit("head");
+        const verdict = runCheck({
+          cwd: repo.dir,
+          base,
+          head: fixed ? "HEAD" : undefined,
+          mutation: false,
+        });
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+        );
+        expect(verdict.weakening.some((finding) => finding.severity === "error")).toBe(false);
+      }
+    } finally {
+      repo.cleanup();
+    }
+  });
 });

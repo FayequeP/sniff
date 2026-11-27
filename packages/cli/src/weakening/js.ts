@@ -1,7 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
-import { basename, isAbsolute, join, parse as parsePath, posix, relative, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  parse as parsePath,
+  posix,
+  relative,
+  sep,
+} from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
@@ -662,6 +671,16 @@ export function jsWeakening(
             const entry = lstatSync(current, { throwIfNoEntry: false });
             if (!entry || entry.isSymbolicLink()) return null;
           }
+        }
+        for (let directory = dirname(target); ; directory = dirname(directory)) {
+          const manifest = join(directory, "package.json");
+          const path = relative(physicalRoot, manifest);
+          if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) {
+            if (traversesSymlink(path.split(sep).join("/"), side)) return null;
+          } else if (lstatSync(manifest, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            return null;
+          }
+          if (directory === dirname(directory)) break;
         }
         return realpathSync(target);
       } catch {
