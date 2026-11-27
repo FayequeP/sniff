@@ -245,7 +245,13 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
       status: "pass",
       error: null,
       score: { killed: 1, survived: 0 },
-      weakening: [],
+      weakening: [
+        expect.objectContaining({
+          rule: "weakening_unverified",
+          severity: "warning",
+          file: "src/f.test.ts",
+        }),
+      ],
     });
     expect(worktrees()).toBe(1);
   });
