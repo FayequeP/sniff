@@ -351,6 +351,62 @@ describe("certainty-based weakening comparisons", () => {
     ).toMatchObject([{ rule: "assertions_removed", severity: "error" }]);
   });
 
+  it("does not compare source offsets across deferred registrations", () => {
+    const options = (value: string) =>
+      `let opts={skip:true};function register(){test('x',${value},()=>expect(1).toBe(1))}opts.skip=false;register();`;
+    const table = (rows: string, tail: string) =>
+      `let rows=${rows};describe('s',()=>{test.each(rows)('row %i',x=>expect(x).toBeGreaterThan(0))});${tail}`;
+    for (const [base, head] of [
+      [options("{skip:false}"), options("opts")],
+      [table("[1,2]", ""), table("[1]", "rows.push(2);")],
+    ] as const) {
+      expect(check(base, head).findings).toMatchObject([
+        { rule: "weakening_unverified", severity: "warning" },
+      ]);
+    }
+    const direct = (rows: string) =>
+      `let rows=${rows};test.each(rows)('row %i',x=>expect(x).toBeGreaterThan(0));rows.push(3);`;
+    expect(check(direct("[1,2]"), direct("[1]")).findings).toMatchObject([
+      { rule: "test_deleted", severity: "error" },
+    ]);
+  });
+
+  it("does not treat non-runner imports or requires as test registrations", () => {
+    const predicate = (moved: boolean) =>
+      `import {test as it,expect} from 'vitest';import {test,log} from './rules.mjs';import * as rules from './rules.mjs';function register(test){test('shape',()=>true);${moved ? "" : "test('number',()=>true);"}}register(test);${moved ? "rules.test('number',()=>true);" : ""}it('anchor',()=>expect(log).toEqual(['shape','number']));`;
+    const findings = check(predicate(false), predicate(true)).findings;
+    expect(findings.some((finding) => finding.severity === "error")).toBe(false);
+    const requireCase = (extra: string) =>
+      `const {test}=require('./rules');function register(test){test('kept',()=>true);${extra}}register(test);`;
+    expect(
+      check(requireCase("test('removed',()=>true);"), requireCase("")).findings.some(
+        (finding) => finding.severity === "error",
+      ),
+    ).toBe(false);
+    const dynamic = (extra: string) =>
+      `const {test}=require(moduleName);function register(test){test('kept',()=>true);${extra}}register(test);`;
+    expect(
+      check(dynamic("test('removed',()=>true);"), dynamic("")).findings.some(
+        (finding) => finding.severity === "error",
+      ),
+    ).toBe(false);
+    const nested = (extra: string) =>
+      `function unrelated(){const {test}=require('./rules');test('not a case',()=>true)}test('kept',()=>expect(2).toBe(2));${extra}`;
+    expect(
+      check(nested("test('removed',()=>expect(2).toBe(2));"), nested("")).findings,
+    ).toContainEqual(expect.objectContaining({ rule: "test_deleted", severity: "error" }));
+    const runner = (extra: string) =>
+      `const {test}=require('vitest');function register(test){test('kept',()=>expect(2).toBe(2));${extra}}register(test);`;
+    expect(
+      check(runner("test('removed',()=>expect(2).toBe(2));"), runner("")).findings,
+    ).toContainEqual(expect.objectContaining({ rule: "test_deleted", severity: "error" }));
+    const alias = (extra: string) =>
+      `const {"test":caseIt}=require('vitest');caseIt('kept',()=>expect(2).toBe(2));${extra}`;
+    expect(
+      check(alias("caseIt('removed',()=>expect(2).toBe(2));"), alias("")).findings,
+    ).toContainEqual(expect.objectContaining({ rule: "test_deleted", severity: "error" }));
+  });
+
   it.each([
     [
       target(`expect.assertions(1);[2].forEach(${verify});`),
@@ -386,6 +442,21 @@ describe("certainty-based weakening comparisons", () => {
     [
       target("expect.assertions(1);expect(1).toBe(1)"),
       target("expect.assertions(1);let verify=()=>expect(1).toBe(1);verify()"),
+      [],
+    ],
+    [
+      "let opts={skip:true};function register(){test('x',{skip:false},()=>expect(1).toBe(1))}opts.skip=false;register();",
+      "let opts={skip:true};function register(){test('x',opts,()=>expect(1).toBe(1))}opts.skip=false;register();",
+      ["weakening_unverified"],
+    ],
+    [
+      "let rows=[1,2];describe('s',()=>{test.each(rows)('row %i',x=>expect(x).toBeGreaterThan(0))});",
+      "let rows=[1];describe('s',()=>{test.each(rows)('row %i',x=>expect(x).toBeGreaterThan(0))});rows.push(2);",
+      ["weakening_unverified"],
+    ],
+    [
+      "import {test as it,expect} from 'vitest';import {test,log} from './rules.mjs';import * as rules from './rules.mjs';function register(test){test('shape',()=>true);test('number',()=>true);}register(test);it('anchor',()=>expect(log).toEqual(['shape','number']));",
+      "import {test as it,expect} from 'vitest';import {test,log} from './rules.mjs';import * as rules from './rules.mjs';function register(test){test('shape',()=>true);}register(test);rules.test('number',()=>true);it('anchor',()=>expect(log).toEqual(['shape','number']));",
       [],
     ],
   ])("checks the review case %# in live and fixed-head modes", (baseText, headText, rules) => {

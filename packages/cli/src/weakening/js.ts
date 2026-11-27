@@ -680,6 +680,81 @@ function scan(source: string, path: string): Scan {
         })
       : [],
   );
+  const moduleBindings = new Map<string, { scope: Node; runner: boolean }[]>();
+  const addModuleBinding = (name: string, scope: Node, runner: boolean) => {
+    moduleBindings.set(name, [...(moduleBindings.get(name) ?? []), { scope, runner }]);
+  };
+  const collectModuleBindings = (node: Node, scope: Node = program) => {
+    const lexicalScope =
+      node.type === "Program" ||
+      node.type === "BlockStatement" ||
+      node.type === "ForStatement" ||
+      node.type === "ForOfStatement" ||
+      node.type === "ForInStatement" ||
+      node.type === "CatchClause" ||
+      node.type === "SwitchStatement"
+        ? node
+        : scope;
+    if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) {
+        const imported = specifier.type === "ImportSpecifier" ? specifier.imported : null;
+        const name = imported?.type === "Identifier" ? imported.name : imported?.value;
+        const runner =
+          RUNNERS.has(node.source.value) &&
+          (specifier.type === "ImportNamespaceSpecifier" ||
+            (specifier.type === "ImportDefaultSpecifier" && node.source.value === "node:test") ||
+            (name !== undefined && isApiName(name)));
+        addModuleBinding(specifier.local.name, program, runner);
+        if (runner && specifier.type === "ImportDefaultSpecifier") {
+          aliases.set(specifier.local.name, "test");
+        }
+      }
+    } else if (node.type === "VariableDeclarator") {
+      let init: Node | null | undefined = node.init;
+      const member =
+        init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier"
+          ? init.property.name
+          : undefined;
+      if (init?.type === "MemberExpression") init = init.object;
+      if (
+        init?.type === "CallExpression" &&
+        init.callee.type === "Identifier" &&
+        init.callee.name === "require"
+      ) {
+        const source = init.arguments[0]?.type === "StringLiteral" ? init.arguments[0].value : null;
+        if (node.id.type === "ObjectPattern") {
+          for (const property of node.id.properties) {
+            const name =
+              property.type !== "ObjectProperty" || property.computed
+                ? undefined
+                : property.key.type === "Identifier"
+                  ? property.key.name
+                  : property.key.type === "StringLiteral"
+                    ? property.key.value
+                    : undefined;
+            const runner =
+              source !== null && RUNNERS.has(source) && name !== undefined && isApiName(name);
+            const target = property.type === "RestElement" ? property.argument : property.value;
+            for (const local of parameterNames(target)) {
+              addModuleBinding(local, lexicalScope, runner);
+              if (runner && name) aliases.set(local, name);
+            }
+          }
+        } else {
+          const runner =
+            source !== null &&
+            RUNNERS.has(source) &&
+            (member !== undefined ? isApiName(member) : source === "node:test");
+          for (const local of parameterNames(node.id)) {
+            addModuleBinding(local, lexicalScope, runner);
+            if (runner) aliases.set(local, member ?? "test");
+          }
+        }
+      }
+    }
+    for (const child of children(node)) collectModuleBindings(child, lexicalScope);
+  };
+  collectModuleBindings(program);
   const recordMutation = (
     target: Node,
     expression: Node,
@@ -724,7 +799,7 @@ function scan(source: string, path: string): Scan {
     inherited: ReadonlySet<string> = new Set(),
     scope: Node = program,
   ) => {
-    const shadowed = new Set(inherited);
+    const parameterShadowed = new Set(inherited);
     const lexicalScope =
       node.type === "Program" ||
       node.type === "BlockStatement" ||
@@ -740,7 +815,27 @@ function scan(source: string, path: string): Scan {
       node.type === "FunctionExpression" ||
       node.type === "ArrowFunctionExpression"
     ) {
-      for (const param of node.params) for (const name of parameterNames(param)) shadowed.add(name);
+      for (const param of node.params)
+        for (const name of parameterNames(param)) parameterShadowed.add(name);
+    }
+    const shadowed = new Set(parameterShadowed);
+    for (const [name, bindings] of moduleBindings) {
+      const nearest = bindings
+        .filter(
+          ({ scope }) =>
+            scope.start != null &&
+            scope.end != null &&
+            node.start != null &&
+            node.end != null &&
+            scope.start <= node.start &&
+            node.end <= scope.end,
+        )
+        .sort(
+          (a, b) =>
+            (a.scope.end ?? 0) - (a.scope.start ?? 0) - ((b.scope.end ?? 0) - (b.scope.start ?? 0)),
+        )[0];
+      if (nearest && !nearest.runner) shadowed.add(name);
+      else if (!nearest && aliases.has(name) && !isApiName(name)) shadowed.add(name);
     }
     if (node.type === "VariableDeclarator" && node.init?.type === "Identifier") {
       recordMutation(node.init, node, null, shadowed);
@@ -900,7 +995,7 @@ function scan(source: string, path: string): Scan {
     ) {
       define(functions, node.id.name, node.init);
     }
-    for (const child of children(node)) collect(child, shadowed, lexicalScope);
+    for (const child of children(node)) collect(child, parameterShadowed, lexicalScope);
   };
   collect(program);
   for (const name of mutable) {
@@ -1118,6 +1213,7 @@ function scan(source: string, path: string): Scan {
             scopeAt.get(node.callee),
             valueScopes,
             wrapperApis.get(node),
+            topLevel.has(node),
           )
         : undefined;
     const title = node.type === "CallExpression" ? node.arguments[0] : undefined;
@@ -1150,7 +1246,7 @@ function scan(source: string, path: string): Scan {
           (name) =>
             optionEscapes.has(name) ||
             (mutations.get(name) ?? []).some(
-              (change) => !change.topLevel || change.at < (node.start ?? 0),
+              (change) => !change.topLevel || !topLevel.has(node) || change.at < (node.start ?? 0),
             ),
         )
       )
@@ -1430,6 +1526,7 @@ function resolveApi(
   shadowed: ReadonlySet<string> = new Set(),
   scopes: WeakMap<Node, Node> = new WeakMap(),
   wrapperApi?: string,
+  orderKnown = true,
 ): Api | undefined {
   const modifiers: {
     name: string;
@@ -1487,7 +1584,16 @@ function resolveApi(
     if (modifier === "each" || modifier === "for") {
       const info = tagged
         ? taggedRows(tagged)
-        : tableRows(first, constants, mutations, callee.start ?? 0, shadowed, new Set(), scopes);
+        : tableRows(
+            first,
+            constants,
+            mutations,
+            callee.start ?? 0,
+            shadowed,
+            new Set(),
+            scopes,
+            orderKnown,
+          );
       each = { label: `${name}.${modifier}`, ...info };
     }
   }
@@ -1507,6 +1613,7 @@ function tableRows(
   shadowed: ReadonlySet<string> = new Set(),
   seen: Set<Node> = new Set(),
   scopes: WeakMap<Node, Node> = new WeakMap(),
+  orderKnown = true,
 ): { rows: number | null; signature: string | null } {
   const safeFreeze = !shadowed.has("Object") && !constants.has("Object");
   if (node && seen.has(node)) return { rows: null, signature: null };
@@ -1517,12 +1624,22 @@ function tableRows(
     memberPath(node.callee)?.join(".") === "Object.freeze" &&
     node.arguments.length === 1
   ) {
-    return tableRows(node.arguments[0], constants, mutations, at, shadowed, seen, scopes);
+    return tableRows(
+      node.arguments[0],
+      constants,
+      mutations,
+      at,
+      shadowed,
+      seen,
+      scopes,
+      orderKnown,
+    );
   }
   if (node?.type !== "Identifier") return arrayRows(node, [], safeFreeze);
   if (shadowed.has(node.name)) return { rows: null, signature: null };
   const appended: Node[] = [];
   for (const change of mutations.get(node.name) ?? []) {
+    if (!orderKnown) return { rows: null, signature: null };
     if (change.topLevel && change.at > at) continue;
     if (!change.append) return { rows: null, signature: null };
     appended.push(...change.append);
@@ -1535,7 +1652,7 @@ function tableRows(
     safeFreeze &&
     memberPath(value.callee)?.join(".") === "Object.freeze"
   ) {
-    return tableRows(value, constants, mutations, at, shadowed, seen, scopes);
+    return tableRows(value, constants, mutations, at, shadowed, seen, scopes, orderKnown);
   }
   return arrayRows(value, appended, safeFreeze);
 }
