@@ -115,6 +115,15 @@ describe("round-thirteen weakening regressions", () => {
     const alternatives = `${conditional}else{${extra("off")}}`;
     expect(errors(scan(`${anchor}switch(mode){case 1:${alternatives}break;}`, anchor))).toEqual([]);
     expect(errors(scan(`${anchor}try{${alternatives}}catch(error){}`, anchor))).toEqual([]);
+    for (const deferred of [
+      `function neverCalled(){${alternatives}}`,
+      `const neverCalled=()=>{${alternatives}};`,
+      `describe('suite',()=>{function neverCalled(){${alternatives}}});`,
+    ]) {
+      expect(errors(scan(`${anchor}${deferred}`, anchor))).toEqual([]);
+    }
+    const executed = `describe('suite',()=>{${alternatives}});`;
+    expect(errors(scan(`${anchor}${executed}`, anchor))).toContain("test_deleted:error");
   });
 
   it("resolves literal equality and relational guards", () => {

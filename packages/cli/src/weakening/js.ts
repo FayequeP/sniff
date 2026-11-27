@@ -2332,6 +2332,7 @@ function scan(
       ),
   };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
+  const executedSuiteCallbacks = new WeakSet<Node>();
   const precededByAbrupt = (target: Node): boolean => {
     const start = target.start;
     const end = target.end;
@@ -2355,6 +2356,13 @@ function scan(
     const find = (node: Node): boolean => {
       if (node.start == null || node.end == null || node.start > start || node.end < end)
         return false;
+      if (
+        (node.type === "FunctionDeclaration" ||
+          node.type === "FunctionExpression" ||
+          node.type === "ArrowFunctionExpression") &&
+        !executedSuiteCallbacks.has(node)
+      )
+        return true;
       if (
         node !== target &&
         (node.type === "SwitchStatement" ||
@@ -2713,7 +2721,10 @@ function scan(
     suite.blocks.push(block);
     if (api.suite) {
       if (callback === null) block.callbackUnknown = true;
-      if (callback) visit(callback.body, [...chain, block], generated, conditional);
+      if (callback) {
+        executedSuiteCallbacks.add(callback);
+        visit(callback.body, [...chain, block], generated, conditional);
+      }
       return;
     }
     suite.tests.push({
