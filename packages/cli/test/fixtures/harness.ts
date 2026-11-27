@@ -36,6 +36,30 @@ export function listFixtures(): string[] {
     .sort();
 }
 
+export function installFixtureDependencies(cwd: string): void {
+  const result = spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  if (result.status === 0) return;
+  const stderr = result.stderr ?? "";
+  const code =
+    /(?:^|\n)npm (?:error|ERR!) code ([A-Z][A-Z0-9_]*)\s*(?:\r?\n|$)/i.exec(stderr)?.[1] ??
+    (result.error as NodeJS.ErrnoException | undefined)?.code;
+  const missing =
+    /(?:^|\n)npm (?:error|ERR!) notarget No matching version found for ((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@[0-9a-z.^~*<>=|+-]+)\.\s*(?:\r?\n|$)/i.exec(
+      stderr,
+    )?.[1];
+  const details = [
+    code && /^[A-Z][A-Z0-9_]*$/.test(code) ? `npm error code ${code}` : undefined,
+    missing ? `No matching version found for ${missing}` : undefined,
+  ].filter(Boolean);
+  throw new Error(
+    `npm ci failed with exit status ${result.status ?? "unknown"}${details.length ? `: ${details.join("; ")}` : ""}`,
+  );
+}
+
 export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): FixtureRepo {
   const dir = join(fixturesDir, name);
   const repo = createRepo();
