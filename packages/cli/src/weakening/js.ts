@@ -35,6 +35,7 @@ interface Block {
   rowIndex?: number;
   rowGroup?: number;
   rowKind?: string;
+  rowIdentityUnknown?: boolean;
   conditional?: boolean;
   only: string | null;
   each: { label: string; rows: number | null; signature: string | null } | null;
@@ -102,6 +103,7 @@ interface LocalBinding {
 interface Suite {
   blocks: Block[];
   tests: TestCase[];
+  conditionalGroups: { line: number; branches: [TestCase[], TestCase[]] }[];
   wrapperLine: number | null;
   generatedLine: number | null;
   conditionalLine: number | null;
@@ -486,6 +488,7 @@ export function analyzeJsTests(
 
   const before = new Map<TestCase, TestCase>();
   const uncertainBefore = new Set<TestCase>();
+  const uncertainTables = new Set<TestCase>();
   const lost = new Map<string, TestCase[]>();
   const pool = new Map<string, TestCase[]>();
   const addedTests: { path: string; test: TestCase }[] = [];
@@ -639,9 +642,36 @@ export function analyzeJsTests(
 
   for (const [test, previous] of before) {
     if (test.conditional || previous.conditional) uncertainBefore.add(test);
+    if (
+      [...test.chain, ...previous.chain].some(
+        (block) => block.each?.rows === null || block.rowIdentityUnknown,
+      )
+    ) {
+      uncertainBefore.add(test);
+      uncertainTables.add(test);
+    }
   }
-  for (const { path, head, blocks } of pairs) {
+  for (const { path, base, head, blocks } of pairs) {
     const gone = lost.get(path) ?? [];
+    const matched = new Set(before.values());
+    const guaranteed = head?.unknownRegistrations
+      ? 0
+      : (base?.conditionalGroups ?? []).reduce(
+          (total, group) =>
+            total +
+            Math.min(
+              ...group.branches.map((branch) => branch.filter((test) => !matched.has(test)).length),
+            ),
+          0,
+        );
+    const otherAdditions = addedTests.filter(
+      (entry) => entry.path !== path && !before.has(entry.test),
+    );
+    const unknownReplacement =
+      addedTests.some(
+        (entry) =>
+          !before.has(entry.test) && entry.test.chain.some((block) => block.each?.rows === null),
+      ) || generatedCandidates.some((candidate) => candidate.uncertain);
     for (const test of gone) {
       if (test.counts === null) warn(path, test.line, test.id, "test callback");
       for (const part of test.counts?.unverified ?? []) {
@@ -659,14 +689,17 @@ export function analyzeJsTests(
         warn(path, test.line, test.id, "conditional skip");
     }
     if (head === null) {
-      if (gone.length > 0) {
+      const conditionalLost = unknownReplacement
+        ? 0
+        : Math.max(0, guaranteed - otherAdditions.length);
+      if (gone.length > 0 || conditionalLost > 0) {
         report(
           path,
           "test_file_deleted",
           "error",
           1,
           null,
-          `test file deleted with ${plural(gone.length, "test")} not found in another changed test file`,
+          `test file deleted with ${plural(gone.length + conditionalLost, "test")} not found in another changed test file`,
         );
       }
       continue;
@@ -676,8 +709,17 @@ export function analyzeJsTests(
         !before.has(test) &&
         !test.chain.some((block) => (block.skip && !block.skipMayRun) || block.each?.rows === 0),
     ).length;
-    const lostCount = gone.length - unmatched;
-    if (unmatched > 0 && gone.length > 0) {
+    const unknownTableAddition = head.tests.some(
+      (test) =>
+        !before.has(test) &&
+        !isDefinitelySkipped(test) &&
+        test.chain.some((block) => block.each?.rows === null),
+    );
+    const lostCount = unknownTableAddition ? 0 : gone.length - unmatched;
+    const conditionalLost = unknownReplacement
+      ? 0
+      : Math.max(0, guaranteed - Math.max(0, unmatched + otherAdditions.length - gone.length));
+    if ((unmatched > 0 || unknownTableAddition) && gone.length > 0) {
       warn(path, 1, null, "test replacement identity");
     }
     const reportedDeletedGroups = new Set<number>();
@@ -697,6 +739,16 @@ export function analyzeJsTests(
           : "test removed and not found renamed or moved in a changed test file",
       );
     });
+    if (conditionalLost > 0) {
+      report(
+        path,
+        "test_deleted",
+        "error",
+        base?.conditionalGroups[0]?.line ?? 1,
+        null,
+        `at least ${plural(conditionalLost, "test")} removed across conditional alternatives`,
+      );
+    }
 
     const reportedSkipGroups = new Set<number>();
     const reportedSkippedTests = new Set<TestCase>();
@@ -706,6 +758,7 @@ export function analyzeJsTests(
       const uncertainPairing = hasUncertainPairing(block) || block.conditional || old?.conditional;
       if (block.callbackUnknown || old?.callbackUnknown)
         warn(path, block.line, block.id, "suite callback");
+      if (block.rowIdentityUnknown) warn(path, block.line, block.id, "parameterized row identity");
       for (const part of [...(block.unverified ?? []), ...(old?.unverified ?? [])]) {
         warn(path, block.line, block.id, part);
       }
@@ -804,7 +857,7 @@ export function analyzeJsTests(
       const previous = before.get(test);
       if (isDefinitelySkipped(test)) continue;
       if (test.conditional) continue;
-      if (uncertainBefore.has(test)) continue;
+      if (uncertainBefore.has(test) && !uncertainTables.has(test)) continue;
       if (test.chain.some((block) => block.pairingUnknown)) continue;
       if (
         test.counts?.unverified.has("generated callback control flow") ||
@@ -859,6 +912,7 @@ export function analyzeJsTests(
         warn(path, test.line, test.id, part);
       }
       if (test.counts === null || previous?.counts === null) continue;
+      if (uncertainTables.has(test)) continue;
       const now = test.counts;
       const then = previous?.counts;
       if (then && now.unverified.size === 0 && now.assertions < then.assertions) {
@@ -937,9 +991,43 @@ function preserveParameterizedTemplates(suite: Suite | null, other: Suite | null
   for (const test of suite.tests) {
     if (test.parameterized) groups.set(test.parameterized.group, test);
   }
+  const peers = new Map<number, TestCase>();
+  for (const test of other.tests) {
+    if (test.parameterized) peers.set(test.parameterized.group, test);
+  }
+  const reserved = new Set<number>();
+  const used = new Set<number>();
+  const sameTemplate = (a: TestCase, b: TestCase) =>
+    a.parameterized?.template === b.parameterized?.template &&
+    a.parameterized?.block.each?.signature === b.parameterized?.block.each?.signature &&
+    a.parameterized?.block.each?.label === b.parameterized?.block.each?.label &&
+    isDefinitelySkipped(a) === isDefinitelySkipped(b);
+  for (const [group, example] of groups) {
+    const peer = [...peers].find(
+      ([id, test]) =>
+        !used.has(id) &&
+        sameTemplate(example, test) &&
+        example.parameterized?.body === test.parameterized?.body,
+    );
+    if (!peer) continue;
+    reserved.add(group);
+    used.add(peer[0]);
+  }
+  for (const [group, example] of groups) {
+    if (reserved.has(group)) continue;
+    const candidates = [...peers].filter(
+      ([id, test]) => !used.has(id) && sameTemplate(example, test),
+    );
+    const similar = [...groups].filter(
+      ([id, test]) => !reserved.has(id) && sameTemplate(example, test),
+    );
+    if (candidates.length !== 1 || similar.length !== 1) continue;
+    reserved.add(group);
+    used.add((candidates[0] as [number, TestCase])[0]);
+  }
   for (const [group, example] of groups) {
     const template = example.parameterized;
-    if (!template) continue;
+    if (!template || reserved.has(group)) continue;
     const legacy = other.tests.filter((test) => {
       const block = test.chain.at(-1);
       return (
@@ -949,16 +1037,25 @@ function preserveParameterizedTemplates(suite: Suite | null, other: Suite | null
       );
     });
     const exact = legacy.some((test) => test.id === template.template);
-    const compatible = legacy.filter(
-      (test) => template.body !== null && test.body === template.body,
+    const signature = template.block.each?.signature;
+    const matchingRows = legacy.filter(
+      (test) => signature && test.chain.at(-1)?.each?.signature === signature,
     );
     const similarGroups = [...groups.values()].filter(
       (test) =>
-        test.parameterized?.body === template.body &&
+        !reserved.has(test.parameterized?.group ?? -1) &&
         test.parameterized?.block.parent?.id === template.block.parent?.id &&
         test.parameterized?.block.each?.label === template.block.each?.label,
     );
-    if (!exact && (compatible.length !== 1 || similarGroups.length !== 1)) continue;
+    const similarRows = similarGroups.filter(
+      (test) => signature && test.parameterized?.block.each?.signature === signature,
+    );
+    if (
+      !exact &&
+      !(matchingRows.length === 1 && similarRows.length === 1) &&
+      !(legacy.length === 1 && similarGroups.length === 1)
+    )
+      continue;
     const groupTests = suite.tests.filter((test) => test.parameterized?.group === group);
     const groupBlocks = new Set(groupTests.map((test) => test.chain.at(-1)));
     const testIndex = suite.tests.indexOf(groupTests[0] as TestCase);
@@ -1001,6 +1098,17 @@ function matchRewrites(removed: TestCase[], added: TestCase[]): [TestCase, TestC
   return pairs;
 }
 
+function sharesKnownTableRow(a: Block["each"], b: Block["each"]): boolean {
+  if (!a?.signature || !b?.signature || a.rows === 0 || b.rows === 0) return false;
+  if (a.signature === b.signature) return true;
+  const rows = (signature: string): string[] => {
+    const value: unknown = JSON.parse(signature);
+    return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : [];
+  };
+  const previous = rows(a.signature);
+  return rows(b.signature).some((row) => previous.includes(row));
+}
+
 function pairBlocks(base: Suite | null, head: Suite | null): Map<Block, Block> {
   const matches = new Map<Block, Block>();
   const pairChildren = (oldParent: Block | null, newParent: Block | null) => {
@@ -1027,6 +1135,37 @@ function pairBlocks(base: Suite | null, head: Suite | null): Map<Block, Block> {
     const oldTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
     const newTests = new Map(head?.tests.map((test) => [test.chain.at(-1), test]));
     for (const next of newBlocks) {
+      if (matches.has(next) || !next.each || next.suite) continue;
+      const exact = oldBlocks.filter((block) => !used.has(block) && sameId(block, next));
+      const similar = newBlocks.filter((block) => !matches.has(block) && sameId(block, next));
+      if (exact.length !== 1 || similar.length !== 1) continue;
+      const old = exact[0] as Block;
+      matches.set(next, old);
+      used.add(old);
+    }
+    for (const next of newBlocks) {
+      if (matches.has(next) || !next.each?.signature || next.suite) continue;
+      const signature = next.each.signature;
+      const compatible = oldBlocks.filter(
+        (block) =>
+          !used.has(block) &&
+          !block.suite &&
+          block.each?.label === next.each?.label &&
+          block.each?.signature === signature,
+      );
+      const similar = newBlocks.filter(
+        (block) =>
+          !matches.has(block) &&
+          !block.suite &&
+          block.each?.label === next.each?.label &&
+          block.each?.signature === signature,
+      );
+      if (compatible.length !== 1 || similar.length !== 1) continue;
+      const old = compatible[0] as Block;
+      matches.set(next, old);
+      used.add(old);
+    }
+    for (const next of newBlocks) {
       const body = newTests.get(next)?.body;
       if (matches.has(next) || !next.each || next.suite || !body) continue;
       const compatible = oldBlocks.filter(
@@ -1049,6 +1188,83 @@ function pairBlocks(base: Suite | null, head: Suite | null): Map<Block, Block> {
       used.add(old);
     }
     for (const next of newBlocks) {
+      if (matches.has(next) || !next.each || next.suite) continue;
+      const compatible = oldBlocks.filter(
+        (block) => !used.has(block) && !block.suite && block.each?.label === next.each?.label,
+      );
+      const similar = newBlocks.filter(
+        (block) => !matches.has(block) && !block.suite && block.each?.label === next.each?.label,
+      );
+      if (compatible.length !== 1 || similar.length !== 1) continue;
+      const old = compatible[0] as Block;
+      matches.set(next, old);
+      used.add(old);
+    }
+    const groups = (blocks: Block[]) => {
+      const result = new Map<number, Block[]>();
+      for (const block of blocks) {
+        if (block.rowGroup === undefined || !block.rowKind) continue;
+        result.set(block.rowGroup, [...(result.get(block.rowGroup) ?? []), block]);
+      }
+      return [...result.values()];
+    };
+    const oldGroups = groups(oldBlocks);
+    const newGroups = groups(newBlocks);
+    for (const group of newGroups) {
+      const kind = group[0]?.rowKind;
+      const template = newTests.get(group[0])?.parameterized;
+      const candidates = oldGroups.filter(
+        (items) => items[0]?.rowKind === kind && items.some((block) => !used.has(block)),
+      );
+      const sameTemplate = candidates.filter((items) => {
+        const old = oldTests.get(items[0])?.parameterized;
+        return (
+          template &&
+          old?.template === template.template &&
+          old.block.each?.signature === template.block.each?.signature
+        );
+      });
+      const sameBody = sameTemplate.filter(
+        (items) => oldTests.get(items[0])?.parameterized?.body === template?.body,
+      );
+      const generated = template
+        ? []
+        : candidates.filter(
+            (items) =>
+              items[0] &&
+              group[0] &&
+              sameId(items[0], group[0]) &&
+              items[0].rowIndex === group[0].rowIndex &&
+              items[0].rowValue === group[0].rowValue,
+          );
+      const sameGeneratedBody = generated.filter(
+        (items) => oldTests.get(items[0])?.body === newTests.get(group[0])?.body,
+      );
+      const candidate =
+        sameBody[0] ??
+        sameGeneratedBody[0] ??
+        (sameTemplate.length === 1 ? sameTemplate[0] : undefined) ??
+        (generated.length === 1 ? generated[0] : undefined) ??
+        (candidates.length === 1 &&
+        newGroups.filter((items) => items[0]?.rowKind === kind).length === 1
+          ? candidates[0]
+          : undefined);
+      if (!candidate) continue;
+      for (const next of group) {
+        if (skipped(next) || next.rowValue == null) continue;
+        const old = candidate.find(
+          (block) =>
+            !used.has(block) &&
+            !skipped(block) &&
+            block.rowIndex === next.rowIndex &&
+            block.rowValue === next.rowValue,
+        );
+        if (!old) continue;
+        matches.set(next, old);
+        used.add(old);
+      }
+    }
+    for (const next of newBlocks) {
       if (matches.has(next) || skipped(next) || next.suite) continue;
       const old = oldBlocks.find(
         (block) =>
@@ -1062,16 +1278,6 @@ function pairBlocks(base: Suite | null, head: Suite | null): Map<Block, Block> {
         used.add(old);
       }
     }
-    const groups = (blocks: Block[]) => {
-      const result = new Map<number, Block[]>();
-      for (const block of blocks) {
-        if (block.rowGroup === undefined || !block.rowKind) continue;
-        result.set(block.rowGroup, [...(result.get(block.rowGroup) ?? []), block]);
-      }
-      return [...result.values()];
-    };
-    const oldGroups = groups(oldBlocks);
-    const newGroups = groups(newBlocks);
     for (const group of newGroups) {
       const kind = group[0]?.rowKind;
       const candidates = oldGroups.filter((items) => items[0]?.rowKind === kind);
@@ -1152,6 +1358,17 @@ function pairBlocks(base: Suite | null, head: Suite | null): Map<Block, Block> {
     }
     for (const next of newBlocks) {
       const old = matches.get(next);
+      if (
+        old?.each &&
+        next.each &&
+        !old.suite &&
+        !next.suite &&
+        old.each.rows !== 0 &&
+        next.each.rows !== 0 &&
+        !sharesKnownTableRow(old.each, next.each)
+      ) {
+        next.rowIdentityUnknown = true;
+      }
       if (old) pairChildren(old, next);
     }
   };
@@ -2095,6 +2312,7 @@ function scan(
   const suite: Suite = {
     blocks: [],
     tests: [],
+    conditionalGroups: [],
     wrapperLine: wrappers[0]?.call.loc?.start.line ?? (wrappers.length ? 1 : null),
     generatedLine: null,
     conditionalLine: null,
@@ -2114,6 +2332,48 @@ function scan(
       ),
   };
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
+  const precededByAbrupt = (target: Node): boolean => {
+    const start = target.start;
+    const end = target.end;
+    if (start == null || end == null) return true;
+    const abrupt = (node: Node): boolean => {
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
+      )
+        return false;
+      if (
+        node.type === "ReturnStatement" ||
+        node.type === "ThrowStatement" ||
+        node.type === "BreakStatement" ||
+        node.type === "ContinueStatement"
+      )
+        return true;
+      return [...children(node)].some(abrupt);
+    };
+    const find = (node: Node): boolean => {
+      if (node.start == null || node.end == null || node.start > start || node.end < end)
+        return false;
+      if (
+        node !== target &&
+        (node.type === "SwitchStatement" ||
+          node.type === "TryStatement" ||
+          node.type === "CatchClause" ||
+          node.type === "ConditionalExpression" ||
+          node.type === "LogicalExpression" ||
+          node.type === "OptionalCallExpression")
+      )
+        return true;
+      if (
+        (node.type === "Program" || node.type === "BlockStatement") &&
+        node.body.some((statement) => (statement.end ?? Infinity) <= start && abrupt(statement))
+      )
+        return true;
+      return [...children(node)].some(find);
+    };
+    return find(program);
+  };
 
   const visit = (
     node: Node,
@@ -2124,11 +2384,58 @@ function scan(
     if (node.type === "IfStatement") {
       const truth = literalTruthiness(node.test);
       visit(node.test, chain, generated, conditional);
+      const start = suite.tests.length;
       if (truth !== false && !registered.has(node.consequent)) {
         visit(node.consequent, chain, generated, conditional || truth === null);
       }
+      const split = suite.tests.length;
       if (truth !== true && node.alternate && !registered.has(node.alternate)) {
         visit(node.alternate, chain, generated, conditional || truth === null);
+      }
+      const direct = (branch: Node) => {
+        const statements = branch.type === "BlockStatement" ? branch.body : [branch];
+        return (
+          statements.length > 0 &&
+          statements.every((statement) => {
+            if (
+              statement.type !== "ExpressionStatement" ||
+              statement.expression.type !== "CallExpression"
+            )
+              return false;
+            const api = resolveApi(
+              statement.expression.callee,
+              aliases,
+              namespaces,
+              constants,
+              mutations,
+              scopeAt.get(statement.expression.callee),
+              valueScopes,
+            );
+            return api && !api.suite && !api.each;
+          })
+        );
+      };
+      if (
+        truth === null &&
+        !conditional &&
+        !generated &&
+        node.alternate &&
+        direct(node.consequent) &&
+        direct(node.alternate) &&
+        !precededByAbrupt(node)
+      ) {
+        const runnable = (test: TestCase) =>
+          !test.virtual &&
+          !isDefinitelySkipped(test) &&
+          !test.chain.some((block) => block.skipMayRun);
+        const consequent = suite.tests.slice(start, split).filter(runnable);
+        const alternate = suite.tests.slice(split).filter(runnable);
+        if (consequent.length && alternate.length) {
+          suite.conditionalGroups.push({
+            line: node.loc?.start.line ?? 1,
+            branches: [consequent, alternate],
+          });
+        }
       }
       return;
     }
@@ -3152,28 +3459,74 @@ function parameterizedRows(
   return result;
 }
 
-function literalTruthiness(node: Node): boolean | null {
-  if (node.type === "BooleanLiteral") return node.value;
-  if (node.type === "NullLiteral") return false;
-  if (node.type === "NumericLiteral") return Boolean(node.value);
-  if (node.type === "BigIntLiteral") return BigInt(node.value) !== 0n;
-  if (node.type === "StringLiteral") return Boolean(node.value);
+type Literal = string | number | bigint | boolean | null | undefined;
+
+function looseLiteralEqual(left: Literal, right: Literal): boolean {
+  if (typeof left === typeof right) return left === right;
+  if (left == null || right == null) return left == null && right == null;
+  if (typeof left === "boolean") return looseLiteralEqual(Number(left), right);
+  if (typeof right === "boolean") return looseLiteralEqual(left, Number(right));
+  if (typeof left === "number" && typeof right === "string") return left === Number(right);
+  if (typeof left === "string" && typeof right === "number") return Number(left) === right;
+  if (typeof left === "string" && typeof right === "bigint") return looseLiteralEqual(right, left);
+  if (typeof left === "bigint" && typeof right === "string") {
+    try {
+      return left === BigInt(right);
+    } catch {
+      return false;
+    }
+  }
+  if (typeof left === "number" && typeof right === "bigint") return looseLiteralEqual(right, left);
+  if (typeof left === "bigint" && typeof right === "number")
+    return Number.isInteger(right) && left === BigInt(right);
+  return false;
+}
+
+function literalValue(node: Node): { value: Literal } | null {
+  if (
+    node.type === "BooleanLiteral" ||
+    node.type === "NumericLiteral" ||
+    node.type === "StringLiteral"
+  )
+    return { value: node.value };
+  if (node.type === "NullLiteral") return { value: null };
+  if (node.type === "BigIntLiteral") return { value: BigInt(node.value) };
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return Boolean(node.quasis[0]?.value.cooked);
+    const value = node.quasis[0]?.value.cooked;
+    return value == null ? null : { value };
   }
   if (node.type === "UnaryExpression") {
-    const value = literalTruthiness(node.argument);
-    if (value === null) return null;
-    if (node.operator === "!") return !value;
-    if (node.operator === "void") return false;
-    if (
-      node.operator === "-" &&
-      (node.argument.type === "NumericLiteral" || node.argument.type === "BigIntLiteral")
-    )
-      return value;
-    if (node.operator === "+" && node.argument.type === "NumericLiteral") return value;
+    const argument = literalValue(node.argument);
+    if (!argument) return null;
+    if (node.operator === "!") return { value: !argument.value };
+    if (node.operator === "void") return { value: undefined };
+    if (node.operator === "-" && typeof argument.value === "number")
+      return { value: -argument.value };
+    if (node.operator === "-" && typeof argument.value === "bigint")
+      return { value: -argument.value };
+    if (node.operator === "+" && typeof argument.value === "number") return argument;
+  }
+  if (node.type === "BinaryExpression") {
+    const left = literalValue(node.left);
+    const right = literalValue(node.right);
+    if (!left || !right) return null;
+    if (node.operator === "===") return { value: left.value === right.value };
+    if (node.operator === "!==") return { value: left.value !== right.value };
+    if (node.operator === "==") return { value: looseLiteralEqual(left.value, right.value) };
+    if (node.operator === "!=") return { value: !looseLiteralEqual(left.value, right.value) };
+    const a = left.value === null ? 0 : left.value === undefined ? NaN : left.value;
+    const b = right.value === null ? 0 : right.value === undefined ? NaN : right.value;
+    if (node.operator === "<") return { value: a < b };
+    if (node.operator === "<=") return { value: a <= b };
+    if (node.operator === ">") return { value: a > b };
+    if (node.operator === ">=") return { value: a >= b };
   }
   return null;
+}
+
+function literalTruthiness(node: Node): boolean | null {
+  const result = literalValue(node);
+  return result ? Boolean(result.value) : null;
 }
 
 function titleText(node: Node, text: (node: Node) => string): string {
