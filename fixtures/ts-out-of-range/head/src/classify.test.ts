@@ -12,7 +12,7 @@ describe("classify", () => {
     expect(classify(100)).toBe("high");
   });
 
-  it("puts each boundary in the upper band", () => {
+  it("splits at 80", () => {
     expect(classify(80)).toBe("high");
     expect(classify(79)).toBe("medium");
     expect(classify(50)).toBe("medium");

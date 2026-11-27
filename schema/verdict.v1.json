@@ -173,7 +173,8 @@
               "assertion_loosened",
               "no_assertions",
               "test_config_changed",
-              "test_parse_failed"
+              "test_parse_failed",
+              "weakening_unverified"
             ]
           },
           "severity": {

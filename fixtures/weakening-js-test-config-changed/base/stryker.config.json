@@ -1,0 +1,4 @@
+{
+  "testRunner": "vitest",
+  "coverageAnalysis": "perTest"
+}
