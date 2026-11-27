@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { redactSecrets } from "./redact.js";
+import { redactSecrets, TRUNCATED } from "./redact.js";
 import { VERSION } from "./version.js";
 
 const count = z.int().nonnegative();
@@ -143,9 +143,8 @@ export function serializeVerdict(verdict: Verdict, space?: number): string {
     (_key, value: unknown) => {
       if (typeof value !== "string") return value;
       const text = Array.from(redactSecrets(value));
-      const marker = "…[truncated]";
       return text.length > 2_000
-        ? `${text.slice(0, 2_000 - Array.from(marker).length).join("")}${marker}`
+        ? `${text.slice(0, 2_000 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}`
         : text.join("");
     },
     space,
