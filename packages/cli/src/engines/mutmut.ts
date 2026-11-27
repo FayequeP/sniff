@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import type { ChangedFile, LineRange } from "../diff.js";
 import type { Mutant, MutantCounts, Skipped, VerdictError } from "../verdict.js";
 
@@ -22,6 +22,7 @@ export interface MutmutOptions {
   projectDir: string;
   files: readonly ChangedFile[];
   python?: string;
+  budget?: RunBudget;
 }
 
 export interface EngineResult {
@@ -78,6 +79,7 @@ export function mutmutGlob(path: string, name: string, cls: string | null): stri
 }
 
 export function runMutmut(options: MutmutOptions): EngineResult {
+  options.budget?.check();
   const python = options.python ?? "python3";
   const result: EngineResult = {
     version: null,
@@ -93,7 +95,12 @@ export function runMutmut(options: MutmutOptions): EngineResult {
 
   const root = realpathSync(options.root);
   const projectDir = realpathSync(options.projectDir);
-  const version = spawnSync(python, ["-c", VERSION_PROBE], { cwd: projectDir, encoding: "utf8" });
+  const version = spawnWithBudget(
+    python,
+    ["-c", VERSION_PROBE],
+    { cwd: projectDir, encoding: "utf8" },
+    options.budget,
+  );
   if (version.status !== 0) {
     return fail(
       "engine_missing",
@@ -125,9 +132,12 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   }
   if (rangesByFile.size === 0) return result;
 
-  const scanRun = helper(python, ["scan", projectDir], {
-    files: [...rangesByFile].map(([path, ranges]) => ({ path, ranges })),
-  });
+  const scanRun = helper(
+    python,
+    ["scan", projectDir],
+    { files: [...rangesByFile].map(([path, ranges]) => ({ path, ranges })) },
+    options.budget,
+  );
   if (scanRun.status !== 0)
     return fail(
       "engine_failed",
@@ -137,11 +147,12 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   result.skipped.push(...scan.skipped.map((entry) => ({ ...entry, file: toRoot(entry.file) })));
   if (scan.functions.length === 0) return result;
 
-  const probe = spawnSync(python, ["-c", SOURCE_PROBE], {
-    cwd: projectDir,
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER,
-  });
+  const probe = spawnWithBudget(
+    python,
+    ["-c", SOURCE_PROBE],
+    { cwd: projectDir, encoding: "utf8", maxBuffer: MAX_BUFFER },
+    options.budget,
+  );
   if (probe.status !== 0) {
     return fail("engine_failed", `sniff could not read mutmut's source selection:\n${tail(probe)}`);
   }
@@ -176,6 +187,7 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   let owned: { dev: number; ino: number } | undefined;
   let records: MutantRecord[] = [];
   let failure: string | undefined;
+  let expired: BudgetExceeded | undefined;
   try {
     if (hadMutants) {
       renameSync(mutants, backup);
@@ -184,16 +196,19 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     mkdirSync(mutants);
     const stat = lstatSync(mutants);
     owned = { dev: stat.dev, ino: stat.ino };
-    const run = spawnSync(
+    const run = spawnWithBudget(
       python,
       ["-c", MUTMUT_CLI, "run", "--max-children", String(availableParallelism()), ...globs],
       { cwd: projectDir, encoding: "utf8", maxBuffer: MAX_BUFFER },
+      options.budget,
     );
     if (run.error) throw new Error(`could not start mutmut: ${run.error.message}`);
-    const mapRun = helper(python, ["map", projectDir], {
-      files: [...new Set(functions.map((fn) => fn.file))],
-      globs,
-    });
+    const mapRun = helper(
+      python,
+      ["map", projectDir],
+      { files: [...new Set(functions.map((fn) => fn.file))], globs },
+      options.budget,
+    );
     if (mapRun.status !== 0)
       throw new Error(`sniff could not read mutmut's results:\n${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout) as MutantMap;
@@ -204,7 +219,8 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     }
     records = mapped.mutants;
   } catch (error) {
-    failure = (error as Error).message;
+    if (error instanceof BudgetExceeded) expired = error;
+    else failure = (error as Error).message;
   } finally {
     try {
       const current = lstatSync(mutants, { throwIfNoEntry: false });
@@ -229,6 +245,10 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     } catch (error) {
       failure = `could not clean up mutmut files: ${(error as Error).message}`;
     }
+  }
+  if (expired) {
+    if (failure) throw new BudgetExceeded(`${expired.message} Cleanup failed: ${failure}`);
+    throw expired;
   }
   if (failure) return fail("engine_failed", failure);
 
@@ -279,12 +299,17 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   return result;
 }
 
-function helper(python: string, args: string[], input?: unknown) {
-  return spawnSync(python, ["-I", HELPER, ...args], {
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER,
-    input: input === undefined ? "" : JSON.stringify(input),
-  });
+function helper(python: string, args: string[], input?: unknown, budget?: RunBudget) {
+  return spawnWithBudget(
+    python,
+    ["-I", HELPER, ...args],
+    {
+      encoding: "utf8",
+      maxBuffer: MAX_BUFFER,
+      input: input === undefined ? "" : JSON.stringify(input),
+    },
+    budget,
+  );
 }
 
 function lineList(ranges: readonly LineRange[]): number[] {

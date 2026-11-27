@@ -1,0 +1,461 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BudgetExceeded, RunBudget, spawnWithBudget } from "../src/budget.js";
+import { runCheck } from "../src/check.js";
+import { runMutmut } from "../src/engines/mutmut.js";
+import { Verdict } from "../src/verdict.js";
+import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
+import { createRepo, type Repo } from "./helpers/repo.js";
+
+const posix = process.platform !== "win32";
+const originalTmp = process.env.TMPDIR;
+const originalPath = process.env.PATH;
+let scratch: string;
+let repo: Repo;
+let marker: string;
+
+function sleeper(path: string, detached = false, grandchild = false): string {
+  const child = grandchild
+    ? `const { spawn } = require('node:child_process');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+require('node:fs').writeFileSync(${JSON.stringify(`${path}.grandchild`)}, String(child.pid));
+setInterval(() => {}, 1000);`
+    : "setInterval(() => {}, 1000)";
+  return `const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const child = spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore', detached: ${detached} });
+fs.writeFileSync(${JSON.stringify(path)}, JSON.stringify([process.pid, child.pid]));
+process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(`${path}.term`)}, 'SIGTERM'));
+setInterval(() => {}, 1000);`;
+}
+
+function fakePython(path: string, sleepy: string, realPython?: string): string {
+  return `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const code = args[1] || '';
+if (args[0] === '-I' && code.endsWith('sniff_pyscan.py')) {
+  process.exit(spawnSync(${JSON.stringify(realPython ?? "python3")}, args, { stdio: 'inherit' }).status ?? 1);
+}
+let stage = args[0] === '-I' ? args[2]
+  : code.includes('m.version') ? 'version'
+  : code.includes('walk_mutatable_files') ? 'source'
+  : 'run';
+if (stage === ${JSON.stringify(sleepy)}) { ${sleeper(path)} }
+else if (stage === 'version') console.log('3.8.1');
+else if (stage === 'scan') console.log(JSON.stringify({ functions: [{ file: 'src/a.py', class: null, name: 'f', lines: [1] }], skipped: [] }));
+else if (stage === 'source') console.log(JSON.stringify(['src/a.py']));
+else if (stage === 'map') console.log(JSON.stringify({ meta_files: 0, matched: 0, mutants: [] }));
+`;
+}
+
+function processes(path = marker): number[] {
+  let pids: number[] = [];
+  try {
+    pids = JSON.parse(readFileSync(path, "utf8")) as number[];
+  } catch {}
+  try {
+    pids.push(Number(readFileSync(`${path}.grandchild`, "utf8")));
+  } catch {}
+  return pids;
+}
+
+function expectDead(pids: number[], expected = 2): void {
+  expect(pids).toHaveLength(expected);
+  for (const pid of pids) {
+    expect(Number.isInteger(pid) && pid > 1).toBe(true);
+    const ps = spawnSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+    expect(
+      ps.status !== 0 || /^\s*Z/.test(ps.stdout),
+      `process ${pid} is alive: ${ps.stdout}`,
+    ).toBe(true);
+  }
+  rmSync(marker, { force: true });
+  rmSync(`${marker}.grandchild`, { force: true });
+}
+
+function assertCleanup(before: string): void {
+  expect(repo.git("worktree", "list", "--porcelain")).toBe(before);
+  expect(readdirSync(scratch).filter((name) => /^sniff-(head|stryker)-/.test(name))).toEqual([]);
+}
+
+beforeEach(() => {
+  scratch = mkdtempSync(join(tmpdir(), "sniff-budget-test-"));
+  process.env.TMPDIR = scratch;
+  repo = createRepo();
+  marker = join(scratch, "pids.json");
+});
+
+afterEach(() => {
+  if (existsSync(marker) || existsSync(`${marker}.grandchild`)) {
+    const pids = processes().filter((pid) => Number.isInteger(pid) && pid > 1);
+    for (const pid of pids) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {}
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  }
+  if (originalTmp === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmp;
+  if (originalPath === undefined) delete process.env.PATH;
+  else process.env.PATH = originalPath;
+  repo.cleanup();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+describe("Windows budget compatibility", () => {
+  it("keeps default runs working and rejects an explicit unsupported budget", () => {
+    repo.write("base.ts", "const x = 1;\n");
+    const base = repo.commit("base");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      expect(runCheck({ cwd: repo.dir, base, mutation: false }).status).toBe("skipped");
+      expect(runCheck({ cwd: repo.dir, base, maxMinutes: 1 })).toMatchObject({
+        status: "error",
+        error: {
+          code: "engine_failed",
+          message: expect.stringContaining("not supported on Windows"),
+        },
+      });
+    } finally {
+      if (platform) Object.defineProperty(process, "platform", platform);
+    }
+  });
+});
+
+describe.skipIf(!posix)("run budgets", () => {
+  it("rejects invalid budgets and preserves ordinary subprocess results", () => {
+    for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new RunBudget(value)).toThrow(RangeError);
+    }
+    const run = spawnWithBudget(
+      process.execPath,
+      ["-e", "process.stdout.write('ok'); process.stderr.write('warning')"],
+      { encoding: "utf8" },
+      new RunBudget(1),
+    );
+    expect(run).toMatchObject({ status: 0, stdout: "ok", stderr: "warning" });
+    const binary = spawnWithBudget(
+      process.execPath,
+      ["-e", "process.stdin.pipe(process.stdout)"],
+      { encoding: "latin1", input: "é🐶" },
+      new RunBudget(1),
+    );
+    expect(Buffer.from(binary.stdout, "latin1").toString("utf8")).toBe("é🐶");
+    const missing = spawnWithBudget(
+      "sniff-nonexistent-command",
+      [],
+      { encoding: "utf8" },
+      new RunBudget(1),
+    );
+    expect((missing.error as NodeJS.ErrnoException).code).toBe("ENOENT");
+  });
+
+  it("defaults runCheck to ten minutes and gives an actionable expiry hint", () => {
+    const now = process.hrtime.bigint();
+    const clock = vi.spyOn(process.hrtime, "bigint");
+    clock.mockReturnValueOnce(now - 600_000_000_001n).mockReturnValue(now);
+    try {
+      const verdict = runCheck({ cwd: repo.dir, base: "HEAD" });
+      expect(verdict).toMatchObject({
+        status: "budget_exceeded",
+        error: { code: "budget_exceeded", message: expect.stringContaining("raise --max-minutes") },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("kills the whole group and waits for descendants before returning", () => {
+    const start = performance.now();
+    expect(() =>
+      spawnWithBudget(
+        process.execPath,
+        ["-e", sleeper(marker, false, true)],
+        { encoding: "utf8" },
+        new RunBudget(0.02),
+      ),
+    ).toThrow(BudgetExceeded);
+    expect(performance.now() - start).toBeLessThan(10_000);
+    expect(readFileSync(`${marker}.term`, "utf8")).toBe("SIGTERM");
+    expectDead(processes(), 3);
+  }, 15_000);
+
+  it("still enforces the deadline when the group leader exits first", () => {
+    const script = `${sleeper(marker)}\nprocess.exit(0);`;
+    expect(() =>
+      spawnWithBudget(process.execPath, ["-e", script], { encoding: "utf8" }, new RunBudget(0.02)),
+    ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("kills a detached descendant outside the engine process group", () => {
+    expect(() =>
+      spawnWithBudget(
+        process.execPath,
+        ["-e", sleeper(marker, true)],
+        { encoding: "utf8" },
+        new RunBudget(0.025),
+      ),
+    ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("tracks a detached descendant after its parent exits", () => {
+    const script = `${sleeper(marker, true)}\nsetTimeout(() => process.exit(0), 300);`;
+    expect(() =>
+      spawnWithBudget(process.execPath, ["-e", script], { encoding: "utf8" }, new RunBudget(0.025)),
+    ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("cleans a running process group if output exceeds maxBuffer", () => {
+    const script = `${sleeper(marker)}\nprocess.stdout.write('x'.repeat(100_000));`;
+    const run = spawnWithBudget(
+      process.execPath,
+      ["-e", script],
+      { encoding: "utf8", maxBuffer: 1024 },
+      new RunBudget(1),
+    );
+    expect((run.error as NodeJS.ErrnoException).code).toBe("ENOBUFS");
+    expectDead(processes());
+  }, 15_000);
+
+  it("enforces the deadline during git preflight", () => {
+    repo.write("base.ts", "const x = 1;\n");
+    const base = repo.commit("base");
+    const bin = join(scratch, "bin");
+    const git = join(bin, "git");
+    mkdirSync(bin);
+    writeFileSync(git, `#!${process.execPath}\n${sleeper(marker)}\n`);
+    chmodSync(git, 0o755);
+    process.env.PATH = `${bin}:${originalPath}`;
+    const verdict = runCheck({ cwd: repo.dir, base, maxMinutes: 0.02 });
+    expect(verdict).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+      base: null,
+      head: null,
+    });
+    expect(Verdict.safeParse(verdict).success).toBe(true);
+    expectDead(processes());
+  }, 15_000);
+
+  it("removes a locked worktree if snapshot creation times out", () => {
+    repo.write("src/a.ts", "export const a = 1;\n");
+    const base = repo.commit("base");
+    repo.write("src/a.ts", "export const a = 2;\n");
+    const head = repo.commit("head");
+    const before = repo.git("worktree", "list", "--porcelain");
+    const bin = join(scratch, "bin");
+    mkdirSync(bin);
+    const git = join(bin, "git");
+    writeFileSync(
+      git,
+      `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const result = spawnSync('/usr/bin/git', args, { stdio: 'inherit' });
+if (result.status !== 0) process.exit(result.status ?? 1);
+if (args.includes('worktree') && args.includes('add')) {
+  const locked = spawnSync('/usr/bin/git', ['-C', ${JSON.stringify(repo.dir)}, 'worktree', 'lock', args.at(-2)], { stdio: 'inherit' });
+  if (locked.status !== 0) process.exit(locked.status ?? 1);
+  ${sleeper(marker)}
+}
+`,
+    );
+    chmodSync(git, 0o755);
+    process.env.PATH = `${bin}:${originalPath}`;
+    const verdict = runCheck({ cwd: repo.dir, base, head, maxMinutes: 0.075 });
+    expect(verdict).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+    });
+    expectDead(processes());
+    assertCleanup(before);
+  }, 20_000);
+
+  it("stops a slow Python weakening scanner before snapshot cleanup", () => {
+    repo.write("src/a.py", "def f(): return 1\n");
+    const base = repo.commit("base");
+    repo.write("src/a.py", "def f(): return 2\n");
+    const head = repo.commit("head");
+    const before = repo.git("worktree", "list", "--porcelain");
+    const bin = join(scratch, "bin");
+    mkdirSync(bin);
+    const python = join(bin, "python3");
+    writeFileSync(python, `#!${process.execPath}\n${sleeper(marker)}\n`);
+    chmodSync(python, 0o755);
+    process.env.PATH = `${bin}:${originalPath}`;
+    const verdict = runCheck({ cwd: repo.dir, base, head, maxMinutes: 0.09 });
+    expect(verdict).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+    });
+    expectDead(processes());
+    assertCleanup(before);
+  }, 20_000);
+
+  it("stops a sleepy Stryker in a snapshot before removing the worktree", () => {
+    repo.write("src/a.ts", "export const a = 1;\n");
+    const base = repo.commit("base");
+    repo.write("src/a.ts", "export const a = 2;\n");
+    const head = repo.commit("head");
+    installFakeStryker(repo.dir);
+    writeFileSync(
+      join(repo.dir, "node_modules/@stryker-mutator/core/bin/stryker.mjs"),
+      `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n${sleeper(marker, true)}\n`,
+    );
+    const before = repo.git("worktree", "list", "--porcelain");
+    const verdict = runCheck({ cwd: repo.dir, base, head, maxMinutes: 0.06 });
+    expect(verdict).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+      base,
+      head,
+    });
+    expect(verdict.durationMs).toBeGreaterThanOrEqual(3500);
+    expectDead(processes());
+    assertCleanup(before);
+  }, 20_000);
+
+  it.each(["version", "scan", "source", "run", "map"])(
+    "times out in mutmut %s and restores pre-existing files",
+    (stage) => {
+      repo.write("src/a.py", "def f(): return 1\n");
+      repo.write("mutants/original.txt", "keep me");
+      const python = join(scratch, "fake-python");
+      writeFileSync(python, fakePython(marker, stage));
+      chmodSync(python, 0o755);
+      expect(() =>
+        runMutmut({
+          root: repo.dir,
+          projectDir: repo.dir,
+          python,
+          files: [{ path: "src/a.py", status: "M", ranges: [{ start: 1, end: 1 }] }],
+          budget: new RunBudget(0.035),
+        }),
+      ).toThrow(BudgetExceeded);
+      expectDead(processes());
+      expect(readFileSync(join(repo.dir, "mutants/original.txt"), "utf8")).toBe("keep me");
+      expect(existsSync(join(repo.dir, "mutants.sniff-bak"))).toBe(false);
+    },
+    15_000,
+  );
+});
+
+describe.skipIf(!posix)("--max-minutes CLI", () => {
+  let build: string;
+  let bin: string;
+  beforeAll(() => {
+    build = mkdtempSync(join(tmpdir(), "sniff-budget-build-"));
+    const root = resolve(
+      dirname(fileURLToPath(new URL("../package.json", import.meta.url))),
+      "../..",
+    );
+    execFileSync(join(root, "node_modules/.bin/tsc"), [
+      "-p",
+      join(root, "packages/cli/tsconfig.json"),
+      "--outDir",
+      join(build, "dist"),
+      "--declaration",
+      "false",
+      "--sourceMap",
+      "false",
+    ]);
+    writeFileSync(join(build, "package.json"), '{"type":"module"}');
+    symlinkSync(join(root, "packages/cli/node_modules"), join(build, "node_modules"), "dir");
+    cpSync(join(root, "packages/cli/py"), join(build, "py"), { recursive: true });
+    bin = join(build, "dist/main.js");
+  });
+  afterAll(() => rmSync(build, { recursive: true, force: true }));
+
+  it("rejects invalid values and exits 2 with a budget verdict on expiry", () => {
+    for (const raw of ["", " ", "0", "-1", "Infinity", "NaN"]) {
+      const result = spawnSync(process.execPath, [bin, "check", `--max-minutes=${raw}`], {
+        cwd: repo.dir,
+        encoding: "utf8",
+      });
+      expect(result.status, raw).toBe(2);
+      expect(result.stderr).toContain("--max-minutes must be a positive finite number");
+    }
+    repo.write("src/a.ts", "const a = 1;\n");
+    const base = repo.commit("base");
+    const result = spawnSync(
+      process.execPath,
+      [bin, "check", "--base", base, "--max-minutes", "0.000000001"],
+      { cwd: repo.dir, encoding: "utf8" },
+    );
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+    });
+  }, 15_000);
+
+  it("exits 2 with completed Stryker results when mutmut times out", () => {
+    const realPython = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
+    repo.write("src/a.ts", "export const a = 1;\n");
+    repo.write("src/a.py", "def f(): return 1\n");
+    const base = repo.commit("base");
+    repo.write("src/a.ts", "export const a = 2;\n");
+    repo.write("src/a.py", "def f(): return 2\n");
+    repo.write(
+      "canned.json",
+      cannedReport("src/a.ts", "export const a = 2;\n", [
+        {
+          mutatorName: "NumberLiteral",
+          replacement: "0",
+          status: "Survived",
+          location: { start: { line: 1, column: 18 }, end: { line: 1, column: 19 } },
+        },
+      ]),
+    );
+    const head = repo.commit("head");
+    installFakeStryker(repo.dir);
+    const fakeBin = join(scratch, "bin");
+    mkdirSync(fakeBin);
+    const python = join(fakeBin, "python3");
+    writeFileSync(python, fakePython(marker, "run", realPython));
+    chmodSync(python, 0o755);
+    const before = repo.git("worktree", "list", "--porcelain");
+    process.env.PATH = `${fakeBin}:${originalPath}`;
+    const result = spawnSync(
+      process.execPath,
+      [bin, "check", "--base", base, "--head", head, "--max-minutes", "0.12"],
+      { cwd: repo.dir, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(2);
+    const verdict = JSON.parse(result.stdout);
+    expect(verdict).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+      score: { survived: 1 },
+      tool: { engines: { stryker: "10.1.1" } },
+    });
+    expect(verdict.mutants).toHaveLength(1);
+    expectDead(processes());
+    assertCleanup(before);
+  }, 25_000);
+});

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { BudgetExceeded, type RunBudget, spawnWithBudget } from "./budget.js";
 
 export type FileStatus = "A" | "M" | "D" | "R";
 
@@ -27,6 +28,7 @@ export interface DiffOptions {
   cwd: string;
   base: string;
   head?: string;
+  budget?: RunBudget;
 }
 
 export class GitError extends Error {}
@@ -42,45 +44,65 @@ const DIFF_FLAGS = [
   "-M",
 ];
 
-export function git(cwd: string, args: string[]): string {
+export function git(cwd: string, args: string[], budget?: RunBudget): string {
   try {
+    if (budget) {
+      const run = spawnWithBudget(
+        "git",
+        ["-C", cwd, "-c", "core.quotePath=false", ...args],
+        { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] },
+        budget,
+      );
+      if (run.error || run.status !== 0) {
+        throw Object.assign(run.error ?? new Error(`exit code ${run.status ?? run.signal}`), {
+          stderr: run.stderr,
+        });
+      }
+      return run.stdout;
+    }
     return execFileSync("git", ["-C", cwd, "-c", "core.quotePath=false", ...args], {
       encoding: "utf8",
       maxBuffer: 1 << 28,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
     const stderr = String((error as { stderr?: unknown }).stderr ?? "").trim();
     throw new GitError(`git ${args[0]} failed: ${stderr || (error as Error).message}`);
   }
 }
 
-export function computeDiff({ cwd, base, head }: DiffOptions): Diff {
-  const root = git(cwd, ["rev-parse", "--show-toplevel"]).trim();
-  const baseSha = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).trim();
-  const headSha = git(root, [
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    `${head ?? "HEAD"}^{commit}`,
-  ]).trim();
-  const mergeBase = git(root, ["merge-base", baseSha, headSha]).trim();
+export function computeDiff({ cwd, base, head, budget }: DiffOptions): Diff {
+  const root = git(cwd, ["rev-parse", "--show-toplevel"], budget).trim();
+  const baseSha = git(
+    root,
+    ["rev-parse", "--verify", "--quiet", `${base}^{commit}`],
+    budget,
+  ).trim();
+  const headSha = git(
+    root,
+    ["rev-parse", "--verify", "--quiet", `${head ?? "HEAD"}^{commit}`],
+    budget,
+  ).trim();
+  const mergeBase = git(root, ["merge-base", baseSha, headSha], budget).trim();
   const range = head ? [mergeBase, headSha] : [mergeBase];
 
-  const ranges = parsePatch(git(root, ["diff", ...DIFF_FLAGS, "-U0", ...range, "--"]));
+  const ranges = parsePatch(git(root, ["diff", ...DIFF_FLAGS, "-U0", ...range, "--"], budget));
   const binary = parseNumstatBinaries(
-    git(root, ["diff", ...DIFF_FLAGS, "--numstat", "-z", ...range, "--"]),
+    git(root, ["diff", ...DIFF_FLAGS, "--numstat", "-z", ...range, "--"], budget),
   );
   const files = parseNameStatus(
-    git(root, ["diff", ...DIFF_FLAGS, "--name-status", "-z", ...range, "--"]),
+    git(root, ["diff", ...DIFF_FLAGS, "--name-status", "-z", ...range, "--"], budget),
   )
     .filter((file) => !binary.has(file.path))
     .map((file) => ({ ...file, ranges: ranges.get(file.path) ?? [] }));
 
   if (!head) {
-    for (const path of git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split(
-      "\0",
-    )) {
+    for (const path of git(
+      root,
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      budget,
+    ).split("\0")) {
       const file = path && untrackedFile(root, path);
       if (file) files.push(file);
     }

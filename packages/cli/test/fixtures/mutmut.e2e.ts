@@ -14,6 +14,8 @@ import { delimiter, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { runMutmut } from "../../src/engines/mutmut.js";
+import { renderFixPrompt } from "../../src/prompt.js";
+import { renderMarkdown, renderText } from "../../src/render.js";
 import type { Verdict } from "../../src/verdict.js";
 import { buildFixtureRepo, FIXTURES_DIR, type FixtureRepo, runSniff } from "./harness.js";
 
@@ -71,7 +73,7 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     return verdict;
   }
 
-  it("py-pytest-weak: survivors match expected.json and module-level lines are skipped", () => {
+  it("py-pytest-weak: survivors match expected.json and module-level lines are skipped", async () => {
     const verdict = check("py-pytest-weak");
     const expected = fixture?.expected;
     expect(verdict.status).toBe(expected?.status);
@@ -85,13 +87,31 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
       lines: [1],
       reason: "outside_function",
     });
+    await expect(renderFixPrompt(verdict)).toMatchFileSnapshot(
+      "./golden/py-pytest-weak.mutation.prompt.txt",
+    );
+    await expect(renderText(verdict)).toMatchFileSnapshot(
+      "./golden/py-pytest-weak.mutation.text.txt",
+    );
+    await expect(renderMarkdown(verdict)).toMatchFileSnapshot(
+      "./golden/py-pytest-weak.mutation.markdown.txt",
+    );
   });
 
-  it("py-pytest-strong: every mutant is killed", () => {
+  it("py-pytest-strong: every mutant is killed", async () => {
     const verdict = check("py-pytest-strong");
     expect(verdict.status).toBe(fixture?.expected.status);
     expect(verdict.mutants).toEqual(fixture?.expected.survivors);
     expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
+    await expect(renderFixPrompt(verdict)).toMatchFileSnapshot(
+      "./golden/py-pytest-strong.mutation.prompt.txt",
+    );
+    await expect(renderText(verdict)).toMatchFileSnapshot(
+      "./golden/py-pytest-strong.mutation.text.txt",
+    );
+    await expect(renderMarkdown(verdict)).toMatchFileSnapshot(
+      "./golden/py-pytest-strong.mutation.markdown.txt",
+    );
   });
 
   it("runs against a project rooted at a symlinked path", () => {

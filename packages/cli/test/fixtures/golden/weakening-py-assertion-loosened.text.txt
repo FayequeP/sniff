@@ -1,0 +1,15 @@
+Sniff: pass
+Kill rate: n/a (threshold 80.0%)
+Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- None reported.
+
+Verify
+- tests/test_calc.py:13 — assertion_loosened (warning): strict assertions fell from 1 to 0 while loose ones rose from 0 to 1
+  Test: tests/test_calc.py::test_divide
+- tests/test_calc.py:28 — assertion_loosened (warning): strict assertions fell from 1 to 0 while loose ones rose from 0 to 1
+  Test: tests/test_calc.py::DivideCase::test_fraction

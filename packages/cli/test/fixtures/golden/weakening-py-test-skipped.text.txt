@@ -1,0 +1,19 @@
+Sniff: fail
+Kill rate: n/a (threshold 80.0%)
+Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- tests/test_calc.py:9 — test_skipped (error): test is newly skipped by pytest.mark.skip
+  Test: tests/test_calc.py::test_add
+- tests/test_calc.py:15 — test_skipped (error): test is newly skipped by pytest.mark.skipif(True)
+  Test: tests/test_calc.py::test_divide
+- tests/test_calc.py:20 — test_skipped (error): test is newly skipped by pytest.mark.xfail
+  Test: tests/test_calc.py::test_divide_by_zero
+- tests/test_calc.py:31 — test_skipped (error): test is newly skipped by self.skipTest()
+  Test: tests/test_calc.py::DivideCase::test_fraction
+
+Verify
+- None reported.

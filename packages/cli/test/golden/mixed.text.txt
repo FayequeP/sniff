@@ -1,0 +1,26 @@
+Sniff: fail
+Kill rate: 60.0% (threshold 80.0%)
+Killed: 3 · Survived: 1 · No coverage: 1 · Excluded: 0
+
+Surviving and uncovered mutants
+- src/cart.py:42 — EqualityOperator (no_coverage)
+  Original: "<"
+  Mutated: "<="
+- src/pricing.ts:42 — EqualityOperator (survived)
+  Original: "<"
+  Mutated: "<="
+  Covered by: pricing.test.ts > boundary
+
+Weakening errors
+- tests/pricing.test.ts:7 — assertions_removed (error): assertions fell from 3 to 1
+  Test: price boundary
+
+Verify
+- tests/pricing.test.ts:7 — census_unverified (warning): base suite could not be verified
+  Test: price boundary
+
+Not checked
+- src/config.py — outside_function
+
+Additional verdict information
+- census: {base: {tests: 7}, head: {tests: 6}, note: "verify registration"}

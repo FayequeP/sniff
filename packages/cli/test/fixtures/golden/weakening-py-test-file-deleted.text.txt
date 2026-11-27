@@ -1,0 +1,12 @@
+Sniff: fail
+Kill rate: n/a (threshold 80.0%)
+Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- tests/test_misc.py:1 — test_file_deleted (error): test file tests/test_misc.py was deleted
+
+Verify
+- None reported.
