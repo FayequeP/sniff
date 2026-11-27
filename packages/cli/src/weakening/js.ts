@@ -70,7 +70,7 @@ interface Counts {
   proofBody: Node | null;
   proofContext: string | null;
   proofWrites: boolean;
-  opaqueMatchers: { target: string; signature: string; chaiBoolean?: boolean }[];
+  opaqueMatchers: { target: string; signature: string; node: Node; chaiBoolean?: boolean }[];
   matchers: {
     target: string;
     signature: string;
@@ -1481,6 +1481,7 @@ export function analyzeJsTests(
       const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
       if (
         loosening === "unverified" ||
+        loosening === "retained_unverified" ||
         (!verifiedMatchers && (loosening === "proven" || loosening === "possible"))
       ) {
         const generated =
@@ -1502,7 +1503,7 @@ export function analyzeJsTests(
         verifiedMatchers &&
         (loosening === "proven" ||
           loosening === "possible" ||
-          (aggregateLoosening && loosening !== "retained"))
+          (aggregateLoosening && loosening !== "retained" && loosening !== "retained_unverified"))
       ) {
         const group = test.parameterized?.group;
         const key = `assertion_loosened:${group}`;
@@ -2006,10 +2007,17 @@ function matcherLoosening(
   before: Counts,
   after: Counts,
   warnUnmatched: boolean,
-): "proven" | "possible" | "unverified" | "retained" | "changed_setup" | null {
+):
+  | "proven"
+  | "possible"
+  | "unverified"
+  | "retained"
+  | "retained_unverified"
+  | "changed_setup"
+  | null {
   const remaining = [...after.matchers];
   const opaque = [...after.opaqueMatchers];
-  const sameOtherBody = (old: Counts["matchers"][number], next: Counts["matchers"][number]) => {
+  const sameOtherBody = (old: { node: Node }, next: { node: Node }) => {
     if (
       before.proofBody === null ||
       after.proofBody === null ||
@@ -2040,9 +2048,12 @@ function matcherLoosening(
     }
     const opaqueIndex = opaque.findIndex((next) => next.signature === matcher.signature);
     if (opaqueIndex < 0) return [{ matcher, position }];
+    const equivalent = opaque[opaqueIndex];
     if (
-      opaque[opaqueIndex]?.chaiBoolean &&
-      (before.proofContext === null || before.proofContext !== after.proofContext)
+      !equivalent ||
+      !sameOtherBody(matcher, equivalent) ||
+      (equivalent.chaiBoolean &&
+        (before.proofContext === null || before.proofContext !== after.proofContext))
     )
       return [{ matcher, position }];
     opaque.splice(opaqueIndex, 1);
@@ -2056,9 +2067,12 @@ function matcherLoosening(
     }
     const directIndex = remaining.findIndex((next) => next.signature === previous.signature);
     if (directIndex < 0) return true;
+    const equivalent = remaining[directIndex];
     if (
-      previous.chaiBoolean &&
-      (before.proofContext === null || before.proofContext !== after.proofContext)
+      !equivalent ||
+      !sameOtherBody(previous, equivalent) ||
+      (previous.chaiBoolean &&
+        (before.proofContext === null || before.proofContext !== after.proofContext))
     )
       return true;
     remaining.splice(directIndex, 1);
@@ -2147,9 +2161,11 @@ function matcherLoosening(
     return sameOtherBody(old, next);
   };
   let possible = false;
+  let retainedUnverified = false;
   for (const { matcher: old, position } of removed) {
     const sameConstraint = retained(old);
     if (sameConstraint) {
+      if (!sameOtherBody(old, sameConstraint)) retainedUnverified = true;
       if (
         (before.proofWrites || after.proofWrites) &&
         remaining.some(
@@ -2226,6 +2242,7 @@ function matcherLoosening(
   )
     possible = true;
   if (possible) return "possible";
+  if (retainedUnverified) return "retained_unverified";
   if (
     (remaining.length > 0 || opaque.length > 0) &&
     (removed.some(({ matcher }) => !retained(matcher)) || removedOpaque.length > 0)
@@ -5122,6 +5139,7 @@ function measure(
               node.arguments[0]?.type === "BooleanLiteral";
             counts.opaqueMatchers.push({
               target: canonical(target),
+              node,
               signature: assertionSignature(
                 node,
                 directBoolean && node.arguments[0]?.type === "BooleanLiteral"
@@ -5153,6 +5171,7 @@ function measure(
             : undefined);
         counts.opaqueMatchers.push({
           target: canonical(node.arguments[0]),
+          node,
           signature: assertionSignature(
             node,
             method && ["strictEqual", "notStrictEqual"].includes(method)
@@ -5275,6 +5294,7 @@ function measure(
           to.object === root;
         counts.opaqueMatchers.push({
           target: canonical(root.arguments[0]),
+          node,
           chaiBoolean: exactBoolean,
           signature: assertionSignature(
             node,

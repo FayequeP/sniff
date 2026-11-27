@@ -117,6 +117,24 @@ describe("round-twenty-two assertion changes", () => {
     );
   });
 
+  it("does not assume a stronger matcher retains a changed local input", () => {
+    const before = test("const price=Number(process.env.PRICE)===2;expect(price).toBeTruthy()");
+    const after = test("const price=true;expect(price).toBe(true)");
+    const result = analyzeJsTests([{ path: "invoice.test.mjs", base: before, head: after }]);
+    expect(result).toContainEqual(
+      expect.objectContaining({ rule: "weakening_unverified", severity: "warning" }),
+    );
+  });
+
+  it("does not assume an equivalent Chai assertion retains a changed local input", () => {
+    const before = test("const price=Number(process.env.PRICE)===2;expect(price).toBe(true)");
+    const after = test("const price=true;expect(price).to.be.true");
+    const result = analyzeJsTests([{ path: "invoice.test.mjs", base: before, head: after }]);
+    expect(result).toContainEqual(
+      expect.objectContaining({ rule: "weakening_unverified", severity: "warning" }),
+    );
+  });
+
   it("warns when an asynchronous assertion is no longer awaited", () => {
     const body = (assertion: string) => `test('invoice',async()=>{${assertion};});`;
     const result = analyzeJsTests([
