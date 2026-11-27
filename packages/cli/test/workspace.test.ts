@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -17,6 +18,9 @@ import { GitError } from "../src/diff.js";
 import { withWorkspace } from "../src/workspace.js";
 import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
+
+const hasMutmut =
+  spawnSync("python3", ["-I", "-c", "import mutmut"], { encoding: "utf8" }).status === 0;
 
 let repo: Repo;
 let base: string;
@@ -223,5 +227,42 @@ describe("a fixed-ref verdict", () => {
     }
   });
 
-  it.todo("cannot be flipped by uncommitted Python tests (enabled by the mutmut engine, M4)");
+  it.skipIf(!hasMutmut)(
+    "cannot be flipped by uncommitted Python tests",
+    { timeout: 120_000 },
+    () => {
+      repo.write(
+        "pyproject.toml",
+        '[tool.mutmut]\nsource_paths = ["app"]\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\npythonpath = ["."]\n',
+      );
+      repo.write("app/__init__.py", "");
+      repo.write(
+        "app/pricing.py",
+        "def discount(total):\n    if total >= 100:\n        return 10\n    return 0\n",
+      );
+      repo.write(
+        "tests/test_pricing.py",
+        "from app.pricing import discount\n\n\ndef test_discount():\n    assert discount(150) is not None\n",
+      );
+      repo.commit("python");
+      repo.write(
+        "tests/test_pricing.py",
+        "from app.pricing import discount\n\n\ndef test_discount():\n    assert discount(100) == 10\n    assert discount(99) == 0\n",
+      );
+      const python = (verdict: ReturnType<typeof runCheck>) =>
+        verdict.mutants.filter((mutant) => mutant.file === "app/pricing.py").length;
+      const fixed = runCheck({ cwd: repo.dir, base, head: "HEAD" });
+      expect(fixed).toMatchObject({ status: "fail", error: null });
+      expect(fixed.tool.engines).toMatchObject({ stryker: "10.1.1", mutmut: expect.any(String) });
+      expect(fixed.mutants.some((mutant) => mutant.file === "src/f.ts")).toBe(true);
+      expect(python(fixed)).toBeGreaterThan(0);
+      expect(fixed.score.survived).toBe(fixed.mutants.length);
+      expect(worktrees()).toBe(1);
+      const live = runCheck({ cwd: repo.dir, base });
+      expect(live).toMatchObject({ status: "pass", error: null });
+      expect(python(live)).toBe(0);
+      expect(worktrees()).toBe(1);
+      expect(existsSync(join(repo.dir, "mutants"))).toBe(false);
+    },
+  );
 });
