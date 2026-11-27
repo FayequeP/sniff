@@ -457,7 +457,7 @@ describe("certainty-based weakening comparisons", () => {
     [
       "import {test as it,expect} from 'vitest';import {test,log} from './rules.mjs';import * as rules from './rules.mjs';function register(test){test('shape',()=>true);test('number',()=>true);}register(test);it('anchor',()=>expect(log).toEqual(['shape','number']));",
       "import {test as it,expect} from 'vitest';import {test,log} from './rules.mjs';import * as rules from './rules.mjs';function register(test){test('shape',()=>true);}register(test);rules.test('number',()=>true);it('anchor',()=>expect(log).toEqual(['shape','number']));",
-      [],
+      ["weakening_unverified"],
     ],
   ])("checks the review case %# in live and fixed-head modes", (baseText, headText, rules) => {
     const repo = createRepo();
