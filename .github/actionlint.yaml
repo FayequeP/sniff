@@ -1,6 +1,6 @@
 self-hosted-runner:
   labels:
-    - namespace-profile-default
+    - namespace-profile-sniff-linux
     - namespace-profile-sniff-macos
     - nscloud-cache-allow-commit-from-main
     - nscloud-cache-allow-commit-from-default
