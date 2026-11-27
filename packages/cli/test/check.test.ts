@@ -9,7 +9,7 @@ let repo: Repo;
 let base: string;
 
 const vitestPackage = dirname(createRequire(import.meta.url).resolve("vitest/package.json"));
-const testFile = "import { expect, test } from 'vitest';\ntest('x', () => expect(1).toBe(1));\n";
+const testFile = "import { expect, it } from 'vitest';\nit('x', () => expect(1).toBe(1));\n";
 const vitestDependency = { devDependencies: { vitest: "*" } };
 
 function installVitest() {
@@ -79,6 +79,16 @@ describe("runCheck", { timeout: 30_000 }, () => {
         head: { state: "ok", tests: [] },
       },
       weakening: [
+        expect.objectContaining({
+          rule: "test_config_changed",
+          severity: "info",
+          file: "stryker.config.mjs",
+        }),
+        expect.objectContaining({
+          rule: "test_config_changed",
+          severity: "info",
+          file: "vitest.config.ts",
+        }),
         expect.objectContaining({
           rule: "census_unverified",
           severity: "warning",

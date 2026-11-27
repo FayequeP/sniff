@@ -464,6 +464,31 @@ export default {
     );
   });
 
+  it.each(["working", "fixed"] as const)(
+    "returns an unverified verdict for a broken default test symlink (%s)",
+    (mode) => {
+      setup("export default { test: { globals: true } };\n");
+      repo.write("cases.test.js", normal);
+      const base = repo.commit("base");
+      rmSync(join(repo.dir, "cases.test.js"));
+      symlinkSync("missing.js", join(repo.dir, "cases.test.js"));
+      const head = mode === "fixed" ? repo.commit("head") : undefined;
+      if (head) {
+        rmSync(join(repo.dir, "cases.test.js"));
+        repo.write("cases.test.js", normal);
+      }
+      const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
+      expect(result).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+      expect(result.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "weakening_unverified",
+          severity: "warning",
+          file: "cases.test.js",
+        }),
+      );
+    },
+  );
+
   it("fails closed instead of ignoring test-script runner flags", () => {
     setup();
     repo.write(

@@ -27,6 +27,7 @@ export const RULES = [
   "test_config_changed",
   "census_unverified",
   "test_parse_failed",
+  "weakening_unverified",
 ] as const;
 
 export const Score = z.object({

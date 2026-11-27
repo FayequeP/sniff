@@ -7,6 +7,7 @@ import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { ASSERTION_CONTRACT, buildVerdict, type Verdict } from "./verdict.js";
+import { jsWeakening } from "./weakening/js.js";
 import {
   discover,
   hasPytestConfig,
@@ -184,7 +185,16 @@ export function runCheck(options: CheckOptions): Verdict {
   );
   const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
     results.reduce((sum, result) => sum + result.counts[key], 0);
-  const staticFindings = (weakening?.findings ?? []).map((finding) => ({
+  const staticClassify = (path: string): Classification | undefined => {
+    const classification = classify(path) ?? classifyBase(path);
+    return classification && (census?.baseTestFiles.has(path) || census?.headTestFiles.has(path))
+      ? { ...classification, role: "test" }
+      : classification;
+  };
+  const staticFindings = [
+    ...(weakening?.findings ?? []),
+    ...jsWeakening(diff, staticClassify, options.head === undefined),
+  ].map((finding) => ({
     ...finding,
     severity:
       finding.rule !== "assertion_loosened" && finding.severity === "error"
