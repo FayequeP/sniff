@@ -36,27 +36,28 @@ export function listFixtures(): string[] {
     .sort();
 }
 
-export function installFixtureDependencies(cwd: string): void {
+export function installFixtureDependencies(cwd: string, lockfile: string): void {
+  let pins: string[] = [];
+  try {
+    const data = JSON.parse(readFileSync(lockfile, "utf8")) as {
+      packages?: Record<
+        string,
+        { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+      >;
+    };
+    const root = data.packages?.[""];
+    pins = Object.entries({ ...root?.dependencies, ...root?.devDependencies })
+      .filter(([, version]) => typeof version === "string")
+      .map(([name, version]) => `${name}@${version}`);
+  } catch {}
   const result = spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
     cwd,
     encoding: "utf8",
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: "ignore",
   });
   if (result.status === 0) return;
-  const stderr = result.stderr ?? "";
-  const code =
-    /(?:^|\n)npm (?:error|ERR!) code ([A-Z][A-Z0-9_]*)\s*(?:\r?\n|$)/i.exec(stderr)?.[1] ??
-    (result.error as NodeJS.ErrnoException | undefined)?.code;
-  const missing =
-    /(?:^|\n)npm (?:error|ERR!) notarget No matching version found for ((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@[0-9a-z.^~*<>=|+-]+)\.\s*(?:\r?\n|$)/i.exec(
-      stderr,
-    )?.[1];
-  const details = [
-    code && /^[A-Z][A-Z0-9_]*$/.test(code) ? `npm error code ${code}` : undefined,
-    missing ? `No matching version found for ${missing}` : undefined,
-  ].filter(Boolean);
   throw new Error(
-    `npm ci failed with exit status ${result.status ?? "unknown"}${details.length ? `: ${details.join("; ")}` : ""}`,
+    `npm ci failed with exit status ${result.status ?? "unknown"}${pins.length ? `; pinned fixture dependencies: ${pins.join(", ")}` : ""}`,
   );
 }
 
