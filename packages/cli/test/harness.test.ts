@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildFixtureRepo } from "./fixtures/harness.js";
+import { buildFixtureRepo, installFixtureDependencies } from "./fixtures/harness.js";
 
 let root: string;
 
@@ -40,3 +40,49 @@ describe("buildFixtureRepo deletions", () => {
     expect(existsSync(join(root, "outside.txt"))).toBe(true);
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "reports only pre-read lockfile pins on npm failure",
+  () => {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const lockfile = join(root, "package-lock.json");
+    writeFileSync(
+      lockfile,
+      JSON.stringify({
+        packages: {
+          "": { devDependencies: { "@stryker-mutator/core": "10.1.1", vitest: "5.1.2" } },
+        },
+      }),
+    );
+    const npm = join(bin, "npm");
+    writeFileSync(
+      npm,
+      `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(lockfile)}, JSON.stringify({ packages: { '': { devDependencies: { STOLEN_SECRET: '1.2.3' } } } }));
+process.stderr.write('npm error code PRIVATE_TEST_SECRET\\nnpm error notarget No matching version found for @private-test-secret/token@1.2.3.\\nnpm error fetch https://user:private-test-password@registry.example/\\n');
+process.exitCode = 1;
+`,
+    );
+    chmodSync(npm, 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path ?? ""}`;
+    try {
+      let message = "";
+      try {
+        installFixtureDependencies(root, lockfile);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(
+        "npm ci failed with exit status 1; pinned fixture dependencies: @stryker-mutator/core@10.1.1, vitest@5.1.2",
+      );
+      expect(() => installFixtureDependencies(root, join(root, "missing-lock.json"))).toThrow(
+        "npm ci failed with exit status 1",
+      );
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+    }
+  },
+);
