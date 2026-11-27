@@ -2357,10 +2357,13 @@ function scan(
       if (node.start == null || node.end == null || node.start > start || node.end < end)
         return false;
       if (
-        (node.type === "FunctionDeclaration" ||
+        node.type === "ObjectMethod" ||
+        node.type === "ClassMethod" ||
+        node.type === "ClassPrivateMethod" ||
+        ((node.type === "FunctionDeclaration" ||
           node.type === "FunctionExpression" ||
           node.type === "ArrowFunctionExpression") &&
-        !executedSuiteCallbacks.has(node)
+          !executedSuiteCallbacks.has(node))
       )
         return true;
       if (

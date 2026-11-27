@@ -119,6 +119,9 @@ describe("round-thirteen weakening regressions", () => {
       `function neverCalled(){${alternatives}}`,
       `const neverCalled=()=>{${alternatives}};`,
       `describe('suite',()=>{function neverCalled(){${alternatives}}});`,
+      `const registry={register(){${alternatives}}};`,
+      `class Registry{register(){${alternatives}}}`,
+      `class Registry{#register(){${alternatives}}}`,
     ]) {
       expect(errors(scan(`${anchor}${deferred}`, anchor))).toEqual([]);
     }
