@@ -35,12 +35,16 @@ import { readFileSync } from 'node:fs';
 const input = JSON.parse(readFileSync(0, 'utf8'));
 const { jsWeakening } = await import(input.analyzer);
 const { GitError } = await import(input.git);
+const { BudgetExceeded } = await import(input.budgetModule);
+const deadline = BigInt(input.deadline);
+const budget = { deadline, check() { if (process.hrtime.bigint() >= deadline) throw new BudgetExceeded(); } };
 const classifications = new Map(input.classifications);
 try {
-  process.stdout.write(JSON.stringify({ findings: jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree) }));
+  process.stdout.write(JSON.stringify({ findings: jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid) }));
 } catch (error) {
-  if (!(error instanceof GitError)) throw error;
-  process.stdout.write(JSON.stringify({ gitError: error.message }));
+  if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
+  else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
+  else throw error;
 }
 `;
 
@@ -86,6 +90,8 @@ function javascriptWeakening(
         workingTree,
         analyzer: analyzer.href,
         git: git.href,
+        budgetModule: new URL("../dist/budget.js", import.meta.url).href,
+        deadline: String(budget.deadline),
         classifications: paths.map((path) => [path, classify(path)]),
       }),
       maxBuffer: 1 << 28,
@@ -98,7 +104,9 @@ function javascriptWeakening(
   const result = JSON.parse(run.stdout) as {
     findings?: ReturnType<typeof jsWeakening>;
     gitError?: string;
+    budgetError?: string;
   };
+  if (result.budgetError) throw new BudgetExceeded(result.budgetError);
   if (result.gitError) throw new GitError(result.gitError);
   if (!result.findings) throw new Error("JavaScript analyzer returned invalid output");
   return result.findings;
@@ -153,6 +161,7 @@ export function runCheck(options: CheckOptions): Verdict {
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
   let jsFindings: ReturnType<typeof jsWeakening> = [];
   let budgetError: Verdict["error"] | undefined;
+  let analyzerError: Verdict["error"] | undefined;
   try {
     budget?.check();
     const classify = createClassifier(
@@ -195,7 +204,15 @@ export function runCheck(options: CheckOptions): Verdict {
         budget,
       );
     }
-    jsFindings = javascriptWeakening(diff, classify, options.head === undefined, budget);
+    try {
+      jsFindings = javascriptWeakening(diff, classify, options.head === undefined, budget);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      analyzerError =
+        error instanceof GitError
+          ? { code: "git", message: error.message }
+          : { code: "engine_failed", message: "JavaScript weakening analysis failed." };
+    }
     budget?.check();
   } catch (error) {
     if (error instanceof BudgetExceeded)
@@ -234,7 +251,12 @@ export function runCheck(options: CheckOptions): Verdict {
     mutants: results.flatMap((result) => result.mutants),
     weakening: [...(weakening?.findings ?? []), ...jsFindings],
     skipped: results.flatMap((result) => result.skipped),
-    error: budgetError ?? weakening?.error ?? results.find((result) => result.error)?.error ?? null,
+    error:
+      budgetError ??
+      analyzerError ??
+      weakening?.error ??
+      results.find((result) => result.error)?.error ??
+      null,
     durationMs: elapsed(),
   };
   const verdict = buildVerdict(input);
