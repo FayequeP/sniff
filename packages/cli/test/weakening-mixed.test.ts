@@ -24,7 +24,7 @@ describe("mixed-language weakening", () => {
             expect.objectContaining({
               file: "case.test.mjs",
               rule: "assertion_loosened",
-              severity: "error",
+              severity: "warning",
             }),
             expect.objectContaining({
               file: "tests/test_case.py",
@@ -33,6 +33,11 @@ describe("mixed-language weakening", () => {
             }),
           ]),
         );
+        expect(
+          verdict.weakening.some(
+            (finding) => finding.file === "case.test.mjs" && finding.severity === "error",
+          ),
+        ).toBe(false);
       }
     } finally {
       repo.cleanup();
