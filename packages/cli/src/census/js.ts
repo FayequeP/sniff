@@ -1,6 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -134,10 +142,47 @@ function sourceUnchanged(file: string, source: string): boolean {
   }
 }
 
-function mayWriteSource(evidence: ReturnType<typeof assertionEvidence>, file: string): boolean {
-  return Boolean(
-    evidence && (evidence.sourceWrites === null || evidence.sourceWrites.includes(file)),
-  );
+function canonicalWriteTarget(target: string): string | null {
+  const missing: string[] = [];
+  let current = target;
+  for (;;) {
+    try {
+      return path.resolve(realpathSync(current), ...missing);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      try {
+        lstatSync(current);
+        return null;
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      missing.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function sourceEvidence(file: string, cwd: string) {
+  const fallback = assertionEvidence(file, cwd);
+  let writes: string[] | null = fallback?.sourceWrites === null ? null : [];
+  for (const target of fallback?.sourceWrites ?? []) {
+    const resolved = canonicalWriteTarget(target);
+    if (!resolved) {
+      writes = null;
+      break;
+    }
+    writes?.push(resolved);
+  }
+  return { fallback, writes, realFile: realpathSync(file), source: readFileSync(file, "utf8") };
+}
+
+function mayWriteSource(
+  evidence: ReturnType<typeof sourceEvidence> | undefined,
+  file: string,
+): boolean {
+  return Boolean(evidence && (evidence.writes === null || evidence.writes.includes(file)));
 }
 
 function runVitest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
@@ -151,15 +196,7 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
   const setup = helper("vitest-setup.mjs");
   if (!existsSync(driver) || !existsSync(setup))
     return unverified("Vitest census helpers are missing");
-  const evidence = new Map(
-    [...files.keys()].map((file) => [
-      file,
-      {
-        fallback: assertionEvidence(file, cwd),
-        source: readFileSync(file, "utf8"),
-      },
-    ]),
-  );
+  const evidence = new Map([...files.keys()].map((file) => [file, sourceEvidence(file, cwd)]));
   const result = run(driver, [], cwd, {
     ...process.env,
     SNIFF_CENSUS_INPUT: JSON.stringify({
@@ -208,6 +245,7 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
   for (const file of files.keys()) {
     const fileTests = parsed.data.tests.filter((test) => test.file === file);
     const source = evidence.get(file);
+    const realFile = source?.realFile ?? file;
     const masks = matchAssertionEvidence(
       source?.fallback ?? null,
       fileTests.map((test) => ({
@@ -231,13 +269,13 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
       fileTests.some((test) => test.fileUnobservable) ||
       !source ||
       !sourceUnchanged(file, source.source) ||
-      mayWriteSource(source.fallback, file) ||
+      mayWriteSource(source, realFile) ||
       (fileTests.some((test) => test.unattributedNativeAssertion) &&
         !source?.fallback?.collectionUnsupported) ||
       [...evidence.entries()].some(
         ([other, item]) =>
           other !== file &&
-          (item.fallback?.crossFileSafe === false || mayWriteSource(item.fallback, file)),
+          (item.fallback?.crossFileSafe === false || mayWriteSource(item, realFile)),
       );
     for (const [index, test] of fileTests.entries()) {
       tests.push({
@@ -278,15 +316,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
   try {
     standardEnvironment = jestRequire.resolve("jest-environment-node");
   } catch {}
-  const evidence = new Map(
-    [...files.keys()].map((file) => [
-      file,
-      {
-        fallback: assertionEvidence(file, cwd),
-        source: readFileSync(file, "utf8"),
-      },
-    ]),
-  );
+  const evidence = new Map([...files.keys()].map((file) => [file, sourceEvidence(file, cwd)]));
   const cacheDirectory = path.join(directory, "jest-cache");
   const cacheOptions = ["--no-cache", `--cacheDirectory=${cacheDirectory}`];
   const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd);
@@ -420,7 +450,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       ([name, item]) =>
         name === file.name ||
         (item.fallback?.crossFileSafe !== false &&
-          !mayWriteSource(item.fallback, file.name) &&
+          !mayWriteSource(item, fileEvidence.realFile) &&
           initialTransforms.get(name) &&
           transformSafe(name) &&
           sourceUnchanged(name, item.source)),
@@ -435,7 +465,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       initialTransforms.get(file.name) &&
       transformSafe(file.name) &&
       sourceUnchanged(file.name, fileEvidence.source) &&
-      !mayWriteSource(fallback, file.name) &&
+      !mayWriteSource(fileEvidence, fileEvidence.realFile) &&
       standardEnvironment !== undefined &&
       project.testEnvironment === standardEnvironment &&
       (!observation.data.nativeAssertion || fallback?.collectionUnsupported === true) &&
