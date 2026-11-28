@@ -3,7 +3,7 @@ import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "../../cli/dist/chunk-SLPJQILP.js";
+} from "../../cli/dist/chunk-XYZAPKXT.js";
 import "../../cli/dist/chunk-OT4JGNBZ.js";
 export {
   matchCensusFacts,
