@@ -12,6 +12,14 @@ Human-readable verdicts show only explicitly supported fields and replace runtim
 
 Library callers can set `presentation: true` on `runCheck` to verify source titles before passing its result to a renderer. This provenance is in-memory only and does not change the JSON verdict.
 
+## Vitest mutation runs
+
+When the selected Stryker runner is Vitest, Sniff requires `@stryker-mutator/vitest-runner` 10.1.0 or newer and defaults Stryker's `vitest.pool` to `forks`. Install matching versions of `@stryker-mutator/core` and `@stryker-mutator/vitest-runner` if the runner is older or its installed version cannot be identified.
+
+Sniff checks the runner package resolved from the selected project. If a custom Stryker `plugins` entry loads a runner from a different location, make sure that runner is also 10.1.0 or newer and matches the project's installed version; an incompatible plugin can instead cause a generic Stryker configuration failure.
+
+Stryker's pool setting overrides the normal Vitest `test.pool`, so a project that normally uses `threads` will still use `forks` for mutation testing unless its Stryker config explicitly selects a pool. To use threads in both, for example, set `"vitest": { "pool": "threads" }` in the Stryker config as well. Sniff preserves an explicit Stryker pool; choosing a different pool can cause the mutation run and normal suite to execute differently. Matching pools does not guarantee identical test selection or execution in every Vitest project. When Sniff supplies the default, the CLI reports it on stderr. The Action suppresses engine stderr, so this notice does not appear in the Action log or check summary.
+
 ## GitHub Action
 
 The Action runs the packaged CLI against the pull request's head and base commits. Install the project's test dependencies and mutation engine before invoking it; Sniff does not install them. The following example uses the Namespace runner configured for this repository. Replace the runner and Action ref with those available to your project; a `v1` release tag has not yet been published.
