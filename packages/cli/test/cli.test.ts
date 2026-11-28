@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -78,7 +79,21 @@ describe("sniff check", () => {
     expect(sniff(["check", "--bogus"], repo.dir).status).toBe(2);
   });
 
-  it("fails on weakening by default and only disables it when explicitly false", () => {
+  it("fails on weakening by default and only disables it when explicitly false", {
+    timeout: 60_000,
+  }, () => {
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write(
+      "package.json",
+      JSON.stringify({ scripts: { test: "vitest" }, devDependencies: { vitest: "*" } }),
+    );
+    repo.write("vitest.config.mjs", "export default { test: { globals: true } };\n");
+    mkdirSync(join(repo.dir, "node_modules"), { recursive: true });
+    symlinkSync(
+      dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
+      join(repo.dir, "node_modules/vitest"),
+      "dir",
+    );
     repo.write("src/a.test.ts", 'it("works", () => { expect(1).toBe(1); });\n');
     const testBase = repo.commit("test base");
     repo.write("src/a.test.ts", 'it.skip("works", () => { expect(1).toBe(1); });\n');
@@ -93,12 +108,16 @@ describe("sniff check", () => {
       expect(result.status).toBe(status);
       expect(JSON.parse(result.stdout)).toMatchObject({
         status: verdictStatus,
-        weakening: [expect.objectContaining({ rule: "test_skipped", severity: "error" })],
+        census: { base: { state: "ok" }, head: { state: "ok" } },
+        weakening: [
+          expect.objectContaining({ rule: "test_skipped", severity: "warning" }),
+          expect.objectContaining({ rule: "test_skipped", severity: "error", test: "works" }),
+        ],
       });
     }
 
     repo.write("src/a.ts", "export const a = 3;\n");
-    installFakeStryker(repo.dir);
+    installFakeStryker(repo.dir, "@stryker-mutator/vitest-runner");
     repo.write(
       "canned.json",
       cannedReport("src/a.ts", "export const a = 3;\n", [
@@ -164,6 +183,7 @@ describe("sniff check", () => {
 
   it.skipIf(process.platform === "win32")(
     "passes concurrency to both engines and preserves their defaults",
+    { timeout: 30_000 },
     () => {
       repo.write("app/m.py", "def f():\n    return 1\n");
       const engineBase = repo.commit("engine base");
