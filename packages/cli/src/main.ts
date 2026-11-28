@@ -9,11 +9,13 @@ import { VERSION } from "./version.js";
 const USAGE = `Usage:
   sniff check [--base <ref>] [--head <ref>] [--threshold <0-1>] [--max-minutes <minutes>]
               [--format json|text|markdown|prompt] [--no-mutation]
+              [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
   sniff --version
 
 check   Compare the working tree (or --head) against its merge-base with --base
         (default origin/HEAD). The default output is a sniff.verdict/v1 JSON verdict.
         On POSIX, the run budget defaults to 10 minutes; override it with --max-minutes.
+        Weakening fails by default; engine concurrency is unchanged unless specified.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 `;
 
@@ -50,6 +52,8 @@ function check(argv: string[]): number {
       head: { type: "string" },
       threshold: { type: "string" },
       "max-minutes": { type: "string" },
+      "fail-on-weakening": { type: "string", default: "true" },
+      concurrency: { type: "string" },
       format: { type: "string", default: "json" },
       mutation: { type: "boolean", default: true },
     },
@@ -70,6 +74,18 @@ function check(argv: string[]): number {
   ) {
     throw new UsageError(`--max-minutes must be a positive finite number, got "${rawMinutes}"`);
   }
+  const failOnWeakening = values["fail-on-weakening"];
+  if (failOnWeakening !== "true" && failOnWeakening !== "false") {
+    throw new UsageError(`--fail-on-weakening must be true or false, got "${failOnWeakening}"`);
+  }
+  const rawConcurrency = values.concurrency;
+  const concurrency = rawConcurrency === undefined ? undefined : Number(rawConcurrency);
+  if (
+    rawConcurrency !== undefined &&
+    (!/^\d+$/.test(rawConcurrency) || !Number.isSafeInteger(concurrency) || concurrency === 0)
+  ) {
+    throw new UsageError(`--concurrency must be a positive integer, got "${rawConcurrency}"`);
+  }
   if (!["json", "text", "markdown", "prompt"].includes(values.format)) {
     throw new UsageError(
       `--format must be json, text, markdown, or prompt, got "${values.format}"`,
@@ -80,6 +96,8 @@ function check(argv: string[]): number {
     base: values.base,
     head: values.head,
     threshold,
+    failOnWeakening: failOnWeakening === "true",
+    concurrency,
     mutation: values.mutation,
     maxMinutes,
     presentation: values.format !== "json",

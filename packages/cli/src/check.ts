@@ -18,6 +18,7 @@ export interface CheckOptions {
   head?: string;
   threshold?: number;
   failOnWeakening?: boolean;
+  concurrency?: number;
   mutation?: boolean;
   testGlobs?: string[];
   maxMinutes?: number;
@@ -195,9 +196,22 @@ export function runCheck(options: CheckOptions): Verdict {
             });
           }
           if (mutate) {
-            if (scripts.length > 0) stryker = runStryker({ ...at, files: scripts, budget });
+            if (scripts.length > 0) {
+              stryker = runStryker({
+                ...at,
+                files: scripts,
+                concurrency: options.concurrency,
+                budget,
+              });
+            }
             if (python.length > 0) {
-              mutmut = runMutmut({ root: at.root, projectDir: at.cwd, files: python, budget });
+              mutmut = runMutmut({
+                root: at.root,
+                projectDir: at.cwd,
+                files: python,
+                concurrency: options.concurrency,
+                budget,
+              });
             }
           }
         },
