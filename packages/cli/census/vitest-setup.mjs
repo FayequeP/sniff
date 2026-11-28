@@ -10,9 +10,12 @@ const {
 const active = new Set();
 const activeTests = new Set();
 const chaiTests = new Set();
+const nativeTests = new Set();
+const finishedMetadata = [];
 const expectations = new Map();
 let unsafeConcurrentExpect = false;
 let nativeAssertion = false;
+let unattributedNativeAssertion = false;
 let unattributedChaiAssertion = false;
 let instrumented = false;
 const states = globalThis[Symbol.for("matchers-object")];
@@ -59,14 +62,24 @@ const hooks = nativeInstrumentation
           /(?:^|\/)node_modules\/(?:chai|should|power-assert|@power-assert\/[^/]+)(?:\/|$)/.test(
             request,
           )
-        )
+        ) {
           nativeAssertion = true;
+          if (activeTests.size === 1 && active.size === 0)
+            nativeTests.add(activeTests.values().next().value);
+          else unattributedNativeAssertion = true;
+        }
         return nextResolve(specifier, context);
       },
     })
   : null;
 
-afterAll(() => hooks?.deregister());
+afterAll(() => {
+  for (const meta of finishedMetadata) {
+    meta.nativeAssertion = nativeAssertion;
+    meta.unattributedNativeAssertion = unattributedNativeAssertion;
+  }
+  hooks?.deregister();
+});
 
 if (states instanceof WeakMap && states.get(globalExpect) === state) {
   states.set(
@@ -111,6 +124,8 @@ beforeEach((context) => {
       unsafeConcurrentExpect,
       instrumented,
       nativeAssertion,
+      nativeAssertionDuringTest: nativeTests.has(context.task.id),
+      unattributedNativeAssertion,
       nativeInstrumentation,
       matcherInstrumentation:
         matcherInstrumentation &&
@@ -120,9 +135,11 @@ beforeEach((context) => {
       unattributedChaiAssertion,
       matchersVerified: Array.isArray(records) && records.length === globalCount + localCount,
     };
+    finishedMetadata.push(context.task.meta.__sniffCensus);
     expectations.delete(context.task.id);
     active.delete(context.task.id);
     activeTests.delete(context.task.id);
     chaiTests.delete(context.task.id);
+    nativeTests.delete(context.task.id);
   });
 });
