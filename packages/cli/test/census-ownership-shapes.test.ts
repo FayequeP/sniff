@@ -192,7 +192,7 @@ const shapes: readonly [Shape, Mode, boolean][] = [
 describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) => {
   describe.skipIf(!runners[runner])("installed runner", { timeout: 120_000 }, () => {
     it.each(shapes)(
-      "retains a sibling assertion loss for %s (%s, owner first: %s)",
+      "warns for a sibling assertion loss for %s (%s, owner first: %s)",
       (shape, mode, ownerFirst) => {
         const repo = fixture(runner, true);
         if (shape === "re-export" || shape === "helper") addChaiModules(repo, runner);
@@ -211,15 +211,12 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, shape, mode, ownerFirst, verdict })).toMatchObject(
           {
-            status: shape === "re-export" || shape === "helper" ? "pass" : "fail",
+            status: "pass",
             error: null,
             census: { base: { state: "ok" }, head: { state: "ok" } },
           },
         );
-        for (const [side, count] of [
-          ["base", 2],
-          ["head", 1],
-        ] as const) {
+        for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "external")).toMatchObject({
             status: "passed",
@@ -227,48 +224,21 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
           });
           expect(tests.find((test) => test.name === "supported")).toMatchObject({
             status: "passed",
-            assertions: shape === "re-export" ? null : count,
+            assertions: null,
           });
         }
-        if (shape === "re-export" || shape === "helper") {
-          expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
-          const warnings = verdict.weakening.filter(
-            (finding) => finding.rule === "assertion_count_unverified",
-          );
-          expect(warnings).toHaveLength(1);
-          expect([...(warnings[0]?.tests ?? [])].sort()).toEqual(
-            shape === "re-export" ? ["external", "supported"] : ["external"],
-          );
-          if (shape === "re-export") {
-            expect(warnings[0]).toMatchObject({ severity: "warning", test: null });
-          } else {
-            expect(verdict.weakening).toContainEqual(
-              expect.objectContaining({
-                rule: "assertions_removed",
-                severity: "warning",
-                test: "supported",
-                detail:
-                  "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
-              }),
-            );
-          }
-        } else {
-          expect(verdict.weakening).toContainEqual(
-            expect.objectContaining({
-              rule: "assertions_removed",
-              severity: "error",
-              test: "supported",
-              detail:
-                "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
-            }),
-          );
-        }
-        expectUnobservableWarning(verdict, "external", shape === "re-export");
+        expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
+        const warnings = verdict.weakening.filter(
+          (finding) => finding.rule === "assertion_count_unverified",
+        );
+        expect(warnings).toHaveLength(1);
+        expect([...(warnings[0]?.tests ?? [])].sort()).toEqual(["external", "supported"]);
+        expectUnobservableWarning(verdict, "external", true);
       },
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "blocks an independent loss beside an unchanged Node-assert helper (%s)",
+      "warns for an independent loss beside an unchanged Node-assert helper (%s)",
       (mode) => {
         const repo = fixture(runner, false);
         const helper = runner === "vitest" ? "native-helper.js" : "native-helper.cjs";
@@ -294,14 +264,11 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, mode, verdict })).toMatchObject({
-          status: "fail",
+          status: "pass",
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
-        for (const [side, count] of [
-          ["base", 2],
-          ["head", 1],
-        ] as const) {
+        for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "external")).toMatchObject({
             status: "passed",
@@ -309,24 +276,24 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
           });
           expect(tests.find((test) => test.name === "supported")).toMatchObject({
             status: "passed",
-            assertions: count,
+            assertions: null,
           });
         }
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "error",
+            severity: "warning",
             test: "supported",
             detail:
-              "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
+              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
           }),
         );
-        expectUnobservableWarning(verdict, "external");
+        expectUnobservableWarning(verdict, "external", true);
         expect(
           verdict.weakening
             .filter((finding) => finding.rule === "assertion_count_unverified")
             .map((finding) => finding.tests),
-        ).toEqual([["external"]]);
+        ).toEqual([["external", "supported"]]);
       },
     );
 
@@ -352,7 +319,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "subject")?.assertions).toBeNull();
-          expect(tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
+          expect(tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
         }
         expectUnobservableWarning(verdict, "subject");
         expect(verdict.weakening).toContainEqual(
@@ -371,7 +338,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "retains a sibling assertion loss beside inactive assertion tests (%s)",
+      "warns for a sibling assertion loss beside inactive assertion tests (%s)",
       (mode) => {
         const repo = fixture(runner, false);
         const skipped =
@@ -389,14 +356,11 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         const head = mode === "fixed" ? repo.commit("head") : undefined;
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
         expect(verdict).toMatchObject({
-          status: "fail",
+          status: "pass",
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
-        for (const [side, count] of [
-          ["base", 2],
-          ["head", 1],
-        ] as const) {
+        for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "inactive")).toMatchObject({
             status: "skipped",
@@ -411,19 +375,19 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
           ).toMatchObject({ status: "skipped", assertions: null });
           expect(tests.find((test) => test.name === "supported")).toMatchObject({
             status: "passed",
-            assertions: count,
+            assertions: null,
           });
         }
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "error",
+            severity: "warning",
             test: "supported",
           }),
         );
-        expect(verdict.weakening).not.toContainEqual(
-          expect.objectContaining({ rule: "assertion_count_unverified" }),
-        );
+        expect(
+          verdict.weakening.find((finding) => finding.rule === "assertion_count_unverified")?.tests,
+        ).toEqual(["supported"]);
       },
     );
 
@@ -458,12 +422,12 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
           });
           expect(tests.find((test) => test.name === laterName)).toMatchObject({
             status: "passed",
-            assertions: side === "base" ? 2 : null,
+            assertions: null,
           });
           if (withPureSibling) {
             expect(tests.find((test) => test.name === "pure")).toMatchObject({
               status: "passed",
-              assertions: 2,
+              assertions: null,
             });
           } else {
             expect(tests).toHaveLength(2);
@@ -473,20 +437,15 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(
           verdict.weakening.filter((finding) => finding.rule === "assertions_removed"),
         ).toEqual([]);
-        expectUnobservableWarning(verdict, "loader", !withPureSibling);
-        expectUnobservableWarning(verdict, laterName, !withPureSibling);
+        expectUnobservableWarning(verdict, "loader", true);
+        expectUnobservableWarning(verdict, laterName, true);
         if (withPureSibling) {
-          expect(
-            verdict.weakening.filter(
-              (finding) =>
-                finding.rule === "assertion_count_unverified" && finding.tests?.includes("pure"),
-            ),
-          ).toEqual([]);
+          expectUnobservableWarning(verdict, "pure", true);
         }
       },
     );
 
-    it("keeps deferred assertion callback owners unobservable without hiding a pure sibling", () => {
+    it("masks a pure sibling beside deferred assertion callbacks", () => {
       const repo = fixture(runner, false);
       const source = (extraExpect: string) =>
         `${imports(runner)}let deferred;\n` +
@@ -513,7 +472,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         }
         expect(tests.find((test) => test.name === "pure")).toMatchObject({
           status: "passed",
-          assertions: 2,
+          assertions: null,
         });
       }
       expect(verdict.weakening).not.toContainEqual(
@@ -521,6 +480,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
       );
       expectUnobservableWarning(verdict, "captures");
       expectUnobservableWarning(verdict, "invokes");
+      expectUnobservableWarning(verdict, "pure", true);
     });
   });
 });

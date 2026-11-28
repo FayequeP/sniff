@@ -4,7 +4,7 @@ import {
   parse,
   parseExpression,
   scanCensusFacts
-} from "./chunk-2EW2EIB7.js";
+} from "./chunk-ZQEZXBXE.js";
 import {
   GitError,
   computeDiff,
@@ -2000,7 +2000,7 @@ var Census = external_exports.object({
       "One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs."
     ),
     attribution: external_exports.literal(ASSERTION_CONTRACT.attribution).optional().describe(
-      "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership."
+      "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory."
     ),
     comparison: external_exports.literal(ASSERTION_CONTRACT.comparison).describe(
       "A runtime count drop requires a positive observable base count and an observable head count."
@@ -3614,7 +3614,6 @@ var factSchema = external_exports.object({
   ),
   unknownRegistrations: external_exports.boolean(),
   collectionUnsupported: external_exports.boolean(),
-  onlyAfterAllUnsupported: external_exports.boolean(),
   sourceWrites: external_exports.array(external_exports.string().refine(path2.isAbsolute)).nullable()
 });
 var factWorker = `
@@ -3903,7 +3902,7 @@ function runVitest(cwd, files, directory, budget) {
         unsupported: test.nativeAssertionDuringTest || test.status === "passed" && test.assertions === null
       }))
     );
-    const unobservable = fileTests.some((test) => test.fileUnobservable) || !source || !sourceUnchanged(file, source.source) || mayWriteSource(source, realFile) || fileTests.some((test) => test.unattributedNativeAssertion) && !source?.fallback?.collectionUnsupported && !source?.fallback?.onlyAfterAllUnsupported || [...evidence.entries()].some(
+    const unobservable = fileTests.some((test) => test.fileUnobservable) || !source || !sourceUnchanged(file, source.source) || mayWriteSource(source, realFile) || fileTests.some((test) => test.unattributedNativeAssertion) && !source?.fallback?.collectionUnsupported || [...evidence.entries()].some(
       ([other, item]) => other !== file && mayWriteSource(item, realFile)
     );
     for (const [index, test] of fileTests.entries()) {

@@ -179,7 +179,44 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "keeps opaque hook references scoped while an unrelated loss blocks (%s)",
+      "warns for hook registrations and sibling losses in a mixed file (%s)",
+      (mode) => {
+        const registrations = [
+          "const register = () => beforeEach(() => check(1, 1)); register();",
+          ...(runner === "jest"
+            ? ["let setup; ({ beforeEach: setup } = globalThis); setup(() => check(1, 1));"]
+            : []),
+        ];
+        for (const registration of registrations) {
+          const source =
+            `${imports(runner)}${runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : ""}let check;\n` +
+            "test('loader', () => { check = require('node:assert/strict').equal; check(1, 1); });\n" +
+            `describe('affected', () => { ${registration} test('invoice', () => { ${two} }); });\n` +
+            `test('unrelated', () => { ${two} });\n`;
+          const verdict = check(
+            fixture(runner, { [file]: source }),
+            { [file]: source.replaceAll(two, one) },
+            mode,
+          );
+          expect(verdict.status, JSON.stringify({ runner, mode, registration, verdict })).toBe(
+            "pass",
+          );
+          expect(countErrors(verdict)).toEqual([]);
+          for (const side of ["base", "head"] as const) {
+            expect(
+              verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
+                ?.assertions,
+            ).toBeNull();
+            expect(observed(verdict, side, "unrelated")?.assertions).toBeNull();
+          }
+          expect(warningFor(verdict, "invoice")).toBe(true);
+          expect(warningFor(verdict, "unrelated")).toBe(true);
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "warns for opaque hook references and unrelated losses in mixed files (%s)",
       (mode) => {
         for (const form of [
           "alias",
@@ -225,21 +262,16 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
             { [file]: source.replaceAll(two, one) },
             mode,
           );
-          if (form === "alias" || form === "after") {
-            expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe("fail");
-            expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
-          } else if (countErrors(verdict).length > 0) {
-            expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
-          } else {
-            expect(warningFor(verdict, "unrelated")).toBe(true);
-          }
+          expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe("pass");
+          expect(countErrors(verdict)).toEqual([]);
+          expect(warningFor(verdict, "unrelated")).toBe(true);
           expect(warningFor(verdict, "invoice")).toBe(true);
           for (const side of ["base", "head"] as const) {
             expect(
               verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
                 ?.assertions,
             ).toBeNull();
-            expect(observed(verdict, side, "unrelated")?.assertions).toBe(side === "base" ? 2 : 1);
+            expect(observed(verdict, side, "unrelated")?.assertions).toBeNull();
           }
         }
       },
@@ -308,6 +340,50 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       },
     );
 
+    it("keeps an unproved clean loss advisory beside an ordinary callback", () => {
+      const helper = runner === "vitest" ? "helper.mjs" : "helper.cjs";
+      const load =
+        runner === "vitest"
+          ? "import { prepare } from './helper.mjs';"
+          : "const { prepare } = require('./helper.cjs');";
+      const helperSource =
+        runner === "vitest"
+          ? "export { prepare } from './child.mjs';"
+          : "module.exports = { prepare() {} };";
+      const source =
+        `${imports(runner)}${load} [1].forEach(() => prepare());\n` +
+        `test('subject', () => { const facade = { should: { equal() {} } }; facade.should.equal(1); ${two} });\n`;
+      const verdict = check(
+        fixture(runner, {
+          [file]: source,
+          [helper]: helperSource,
+          ...(runner === "vitest" ? { "child.mjs": "export function prepare() {}" } : {}),
+        }),
+        { [file]: source.replace(two, one) },
+      );
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
+      expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
+      expect(warningFor(verdict, "subject")).toBe(true);
+      expect(countErrors(verdict)).toEqual([]);
+    });
+
+    it("keeps a nonliteral afterAll assertion loss advisory", () => {
+      const load =
+        runner === "vitest"
+          ? "afterAll(async () => { const { equal } = await import(['node:', 'assert/strict'].join('')); equal(1, 1); });"
+          : "afterAll(() => { const { equal } = require(['node:', 'assert/strict'].join('')); equal(1, 1); });";
+      const source = `${imports(runner)}${load}\ntest('subject', () => { ${two} });\n`;
+      const verdict = check(fixture(runner, { [file]: source }), {
+        [file]: source.replace(two, one),
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(observed(verdict, "base", "subject")?.assertions).toBe(runner === "vitest" ? null : 2);
+      expect(observed(verdict, "head", "subject")?.assertions).toBe(runner === "vitest" ? null : 1);
+      expect(warningFor(verdict, "subject")).toBe(true);
+      expect(countErrors(verdict)).toEqual([]);
+    });
+
     it.each<Mode>(["working", "fixed"])(
       "does not block when a cached assertion is used by a per-test hook (%s)",
       (mode) => {
@@ -345,7 +421,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
               expect(
                 observed(verdict, side, "unrelated")?.assertions,
                 JSON.stringify({ runner, hook, callback, side, verdict }),
-              ).toBe(2);
+              ).toBeNull();
             }
             expect(warningFor(verdict, "invoice")).toBe(true);
           }
@@ -383,7 +459,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
                 verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
                   ?.assertions,
               ).toBeNull();
-              expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+              expect(observed(verdict, side, "unrelated")?.assertions).toBeNull();
             }
           }
         }
@@ -391,7 +467,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "blocks an unrelated sibling beside an object-cached assertion hook (%s)",
+      "warns for an unrelated sibling beside an object-cached assertion hook (%s)",
       (mode) => {
         const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
         const source =
@@ -406,16 +482,17 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
           },
           mode,
         );
-        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
-        expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("pass");
+        expect(countErrors(verdict)).toEqual([]);
         expect(warningFor(verdict, "invoice")).toBe(true);
-        expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
-        expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
+        expect(warningFor(verdict, "unrelated")).toBe(true);
+        expect(observed(verdict, "base", "unrelated")?.assertions).toBeNull();
+        expect(observed(verdict, "head", "unrelated")?.assertions).toBeNull();
       },
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "keeps a no-call hook observable beside an unsupported reference (%s)",
+      "masks a no-call hook beside an unsupported reference (%s)",
       (mode) => {
         const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
         const source =
@@ -429,19 +506,20 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
           },
           mode,
         );
-        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("pass");
         const names = verdict.census?.base.tests
           .filter((test) => test.name.endsWith("subject"))
           .map((test) => test.name);
         expect(names).toHaveLength(1);
         const name = names?.[0] as string;
-        expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: name })]);
-        expect(observed(verdict, "base", name)?.assertions).toBe(2);
-        expect(observed(verdict, "head", name)?.assertions).toBe(1);
+        expect(countErrors(verdict)).toEqual([]);
+        expect(warningFor(verdict, name)).toBe(true);
+        expect(observed(verdict, "base", name)?.assertions).toBeNull();
+        expect(observed(verdict, "head", name)?.assertions).toBeNull();
       },
     );
 
-    it("retains an independent sibling loss beside a cached-assertion hook", () => {
+    it("warns for an independent sibling loss beside a cached-assertion hook", () => {
       const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
       const source =
         `${imports(runner)}${hookImport}let check;\n` +
@@ -450,15 +528,16 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
         `test('unrelated', () => { ${two} });\n`;
       const after = source.replaceAll(two, one);
       const verdict = check(fixture(runner, { [file]: source }), { [file]: after });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
-      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(countErrors(verdict)).toEqual([]);
       expect(warningFor(verdict, "invoice")).toBe(true);
-      expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
-      expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
+      expect(warningFor(verdict, "unrelated")).toBe(true);
+      expect(observed(verdict, "base", "unrelated")?.assertions).toBeNull();
+      expect(observed(verdict, "head", "unrelated")?.assertions).toBeNull();
     });
 
     it.each<Mode>(["working", "fixed"])(
-      "blocks an independent sibling loss beside a direct native-assertion hook (%s)",
+      "warns for an independent sibling loss beside a direct native-assertion hook (%s)",
       (mode) => {
         for (const hook of ["beforeEach", "afterEach"] as const) {
           const hookImport = runner === "vitest" ? `import { ${hook} } from 'vitest';\n` : "";
@@ -473,11 +552,12 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
             },
             mode,
           );
-          expect(verdict.status, JSON.stringify({ runner, hook, mode, verdict })).toBe("fail");
-          expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+          expect(verdict.status, JSON.stringify({ runner, hook, mode, verdict })).toBe("pass");
+          expect(countErrors(verdict)).toEqual([]);
           expect(warningFor(verdict, "invoice")).toBe(true);
-          expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
-          expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
+          expect(warningFor(verdict, "unrelated")).toBe(true);
+          expect(observed(verdict, "base", "unrelated")?.assertions).toBeNull();
+          expect(observed(verdict, "head", "unrelated")?.assertions).toBeNull();
         }
       },
     );
@@ -503,7 +583,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
               verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
                 ?.assertions,
             ).toBeNull();
-            expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+            expect(observed(verdict, side, "unrelated")?.assertions).toBeNull();
           }
           expect(warningFor(verdict, "invoice")).toBe(true);
         }
@@ -511,7 +591,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "keeps an imported cached-assertion hook scoped to its suite (%s)",
+      "masks siblings beside an imported cached-assertion hook (%s)",
       (mode) => {
         for (const hook of ["beforeEach", "afterEach"] as const) {
           const helperName = runner === "vitest" ? "hook.js" : "hook.cjs";
@@ -543,7 +623,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
               test.name.endsWith("invoice"),
             );
             expect(invoice?.assertions).toBeNull();
-            expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+            expect(observed(verdict, side, "unrelated")?.assertions).toBeNull();
           }
           expect(warningFor(verdict, "invoice")).toBe(true);
         }
@@ -609,7 +689,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
         for (const side of ["base", "head"] as const) {
           expect(observed(verdict, side, "owner")?.assertions).toBeNull();
           expect(observed(verdict, side, "subject")?.assertions).toBeNull();
-          expect(observed(verdict, side, "sibling")?.assertions).toBe(1);
+          expect(observed(verdict, side, "sibling")?.assertions).toBeNull();
         }
         expect(countErrors(verdict)).toEqual([]);
         expect(verdict.weakening).toContainEqual(
@@ -667,7 +747,7 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       },
     );
 
-    it("keeps an unsupported assertion local while blocking the clean sibling", () => {
+    it("warns for a clean sibling beside an unsupported assertion", () => {
       const load =
         runner === "vitest"
           ? "const { equal } = await import('node:assert/strict');"
@@ -676,13 +756,14 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       const verdict = check(fixture(runner, { [file]: source }), {
         [file]: source.replace(two, one),
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
       expect(observed(verdict, "base", "unsupported")?.assertions).toBeNull();
       expect(observed(verdict, "head", "unsupported")?.assertions).toBeNull();
       expect(warningFor(verdict, "unsupported"), JSON.stringify(verdict.weakening)).toBe(true);
-      expect(observed(verdict, "base", "subject")?.assertions).toBe(2);
-      expect(observed(verdict, "head", "subject")?.assertions).toBe(1);
-      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "subject" })]);
+      expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
+      expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
+      expect(warningFor(verdict, "subject")).toBe(true);
+      expect(countErrors(verdict)).toEqual([]);
     });
 
     it.each<Mode>(["working", "fixed"])(
@@ -876,7 +957,7 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
     });
 
     it.each<Mode>(["working", "fixed"])(
-      "scopes an extensionless TypeScript helper's Node assertion to its owner (%s)",
+      "masks siblings beside an extensionless TypeScript helper's Node assertion (%s)",
       (mode) => {
         const owner =
           runner === "vitest"
@@ -895,9 +976,10 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
         expect(observed(verdict, "base", "owner")?.assertions).toBeNull();
         expect(observed(verdict, "head", "owner")?.assertions).toBeNull();
         expect(warningFor(verdict, "owner"), JSON.stringify(verdict.weakening)).toBe(true);
-        expect(observed(verdict, "base", "subject")?.assertions).toBe(2);
-        expect(observed(verdict, "head", "subject")?.assertions).toBe(1);
-        expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "subject" })]);
+        expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
+        expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
+        expect(warningFor(verdict, "subject")).toBe(true);
+        expect(countErrors(verdict)).toEqual([]);
       },
     );
 
@@ -947,6 +1029,57 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
       expect(countErrors(verdict)).toEqual([]);
     });
 
+    it.each(["deleted", "skipped", "focused", "failed", "unverified", "config"] as const)(
+      "preserves the %s outcome in a mixed file",
+      (kind) => {
+        const owner = "test('owner', () => require('node:assert/strict').equal(1, 1));\n";
+        const subject = `test('subject', () => { ${two} });\n`;
+        const anchor = `test('anchor', () => { ${one} });\n`;
+        const source = `${imports(runner)}${owner}${subject}${anchor}`;
+        const config = runner === "vitest" ? "vitest.config.mjs" : "jest.config.cjs";
+        const configSource =
+          runner === "vitest" ? "export default {};\n" : "module.exports = {};\n";
+        const project = fixture(runner, { [file]: source, [config]: configSource });
+        const after =
+          kind === "deleted"
+            ? source.replace(subject, "")
+            : kind === "skipped"
+              ? source.replace("test('subject'", "test.skip('subject'")
+              : kind === "focused"
+                ? source.replace("test('subject'", "test.only('subject'")
+                : kind === "failed"
+                  ? source.replace(two, "expect(1).toBe(9);")
+                  : kind === "unverified"
+                    ? source.replace(subject, "test('subject', () => {\n")
+                    : source.replace(two, one);
+        const verdict = check(project, {
+          [file]: after,
+          ...(kind === "config" ? { [config]: `${configSource}\n` } : {}),
+        });
+        if (kind === "failed" || kind === "unverified" || kind === "config") {
+          expect(verdict.status, JSON.stringify(verdict)).toBe("error");
+          expect(verdict.error?.code).toBe(kind === "failed" ? "test_failed" : "census_unverified");
+        } else {
+          expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+          expect(verdict.weakening).toContainEqual(
+            expect.objectContaining({
+              rule: `test_${kind}`,
+              severity: "error",
+            }),
+          );
+        }
+        if (kind === "config") {
+          expect(verdict.weakening).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ rule: "test_config_changed" }),
+              expect.objectContaining({ rule: "census_unverified" }),
+            ]),
+          );
+        }
+        expect(countErrors(verdict)).toEqual([]);
+      },
+    );
+
     it.each(["ordinary", "nonordinary"] as const)(
       "keeps static matcher loosening separate from counts with %s changed paths",
       (kind) => {
@@ -973,7 +1106,7 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
 
 describe.skipIf(!runners.jest)("Jest counter interference", { timeout: 120_000 }, () => {
   it.each<Mode>(["working", "fixed"])(
-    "blocks an independent loss when only afterAll uses a native assertion (%s)",
+    "warns for an independent loss when afterAll uses a native assertion (%s)",
     (mode) => {
       const source =
         "afterAll(() => require('node:assert/strict').equal(1, 1));\n" +
@@ -987,12 +1120,13 @@ describe.skipIf(!runners.jest)("Jest counter interference", { timeout: 120_000 }
         mode,
       );
 
-      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
-      expect(observed(verdict, "base", "subject")?.assertions).toBe(2);
-      expect(observed(verdict, "head", "subject")?.assertions).toBe(1);
-      expect(observed(verdict, "base", "sibling")?.assertions).toBe(1);
-      expect(observed(verdict, "head", "sibling")?.assertions).toBe(1);
-      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "subject" })]);
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
+      expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
+      expect(observed(verdict, "base", "sibling")?.assertions).toBeNull();
+      expect(observed(verdict, "head", "sibling")?.assertions).toBeNull();
+      expect(warningFor(verdict, "subject")).toBe(true);
+      expect(countErrors(verdict)).toEqual([]);
     },
   );
 

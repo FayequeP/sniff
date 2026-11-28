@@ -130,7 +130,7 @@ export const Census = z.object({
       .literal(ASSERTION_CONTRACT.attribution)
       .optional()
       .describe(
-        "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership.",
+        "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory.",
       ),
     comparison: z
       .literal(ASSERTION_CONTRACT.comparison)
