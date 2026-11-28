@@ -228,6 +228,11 @@ async function execute(
 }
 
 describe("isolated Action bundle integration", () => {
+  it("does not duplicate Babel traversal in the Action wrapper", () => {
+    const action = readFileSync(join(sourceDist, "action.js"), "utf8");
+    expect(action).not.toContain("@babel/traverse");
+  });
+
   it.runIf(hasMutmut)(
     "keeps failing pytest diagnostics out of all Action outputs",
     { timeout: 120_000 },

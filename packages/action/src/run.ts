@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
-import { renderMarkdown, serializeVerdict, Verdict } from "@sniffci/cli";
+import { renderMarkdown, serializeVerdict, Verdict } from "@sniffci/cli/output";
 
 type Result = Verdict;
 type Octokit = ReturnType<typeof github.getOctokit>;

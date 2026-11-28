@@ -43309,7 +43309,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
     if (runnerModule(literalRequest(value))) return true;
     if (value?.type !== "Identifier") return false;
     const binding = scope2.getBinding(value.name);
-    if (!binding) return ["globalThis", "global", "window", "self"].includes(value.name);
+    if (!binding) return false;
     const declaration = binding.path;
     if ((declaration.isImportNamespaceSpecifier() || declaration.isImportDefaultSpecifier()) && declaration.parentPath?.isImportDeclaration())
       return runnerModule(declaration.parentPath.node.source.value);
