@@ -212,7 +212,10 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
                 test.name.endsWith("invoice"),
               );
               expect(invoice?.assertions).toBeNull();
-              expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+              expect(
+                observed(verdict, side, "unrelated")?.assertions,
+                JSON.stringify({ runner, hook, callback, side, verdict }),
+              ).toBe(2);
             }
             expect(warningFor(verdict, "invoice")).toBe(true);
           }
@@ -235,6 +238,31 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
       expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
     });
+
+    it.each<Mode>(["working", "fixed"])(
+      "blocks an independent sibling loss beside a direct native-assertion hook (%s)",
+      (mode) => {
+        for (const hook of ["beforeEach", "afterEach"] as const) {
+          const hookImport = runner === "vitest" ? `import { ${hook} } from 'vitest';\n` : "";
+          const source =
+            `${imports(runner)}${hookImport}` +
+            `describe('affected', () => { ${hook}(() => require('node:assert/strict').equal(1, 1)); test('invoice', () => { ${two} }); });\n` +
+            `test('unrelated', () => { ${two} });\n`;
+          const verdict = check(
+            fixture(runner, { [file]: source }),
+            {
+              [file]: source.replaceAll(two, one),
+            },
+            mode,
+          );
+          expect(verdict.status, JSON.stringify({ runner, hook, mode, verdict })).toBe("fail");
+          expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+          expect(warningFor(verdict, "invoice")).toBe(true);
+          expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
+          expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
+        }
+      },
+    );
 
     it.each<Mode>(["working", "fixed"])(
       "does not block for an initialized cached assertion in a hook (%s)",

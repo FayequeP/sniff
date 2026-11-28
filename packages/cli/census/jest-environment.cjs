@@ -97,7 +97,7 @@ module.exports = class CensusEnvironment extends Base {
     this.handleTestEvent = (event, state) => {
       if (event.name === "hook_start") activeHook = event.hook.type;
       if (event.name === "hook_success" || event.name === "hook_failure") activeHook = undefined;
-      if (event.name === "test_fn_start") {
+      if (event.name === "test_start") {
         const names = [event.test.name];
         let parent = event.test.parent;
         while (parent && parent.name !== "ROOT_DESCRIBE_BLOCK") {
@@ -106,8 +106,7 @@ module.exports = class CensusEnvironment extends Base {
         }
         activeTest = JSON.stringify(names);
       }
-      if (["test_fn_success", "test_fn_failure", "test_done"].includes(event.name))
-        activeTest = undefined;
+      if (["test_done", "test_skip", "test_todo"].includes(event.name)) activeTest = undefined;
       if (event.name === "run_start") {
         const focused = [];
         const cases = [];

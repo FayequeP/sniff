@@ -998,6 +998,32 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     });
   }, 30_000);
 
+  it.each(["skip", "todo"])(
+    "does not attribute a later suite-level native assertion to a %s test",
+    (mode) => {
+      const p = project("jest");
+      const skipped = mode === "skip" ? "test.skip('ignored', () => {});" : "test.todo('ignored');";
+      const source = `${skipped}
+        describe('suite', () => {
+          beforeAll(() => { const name = ['node:', 'assert/strict'].join(''); module.require(name).equal(1, 1); });
+          test('inside', () => expect(1).toBe(1));
+        });
+        test('outside', () => expect(1).toBe(1));`;
+      p.write("skipped.test.cjs", source);
+      expect(p.census("skipped.test.cjs")).toMatchObject({
+        state: "ok",
+        tests: [
+          { name: "ignored", assertions: null },
+          { name: "suite inside", assertions: null },
+          { name: "outside", assertions: null },
+        ],
+      });
+      p.write("skipped.test.cjs", source.replace("module.require(name).equal(1, 1)", "void name"));
+      expect(p.census("skipped.test.cjs").tests.at(-1)?.assertions).toBe(1);
+    },
+    30_000,
+  );
+
   it("distinguishes test failures from hook and collection failures", () => {
     const p = project("jest");
     p.write("fail.test.cjs", `test('red', () => expect(1).toBe(2));`);
