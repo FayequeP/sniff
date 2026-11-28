@@ -179,6 +179,136 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
     );
 
     it.each<Mode>(["working", "fixed"])(
+      "keeps opaque hook references scoped while an unrelated loss blocks (%s)",
+      (mode) => {
+        for (const form of [
+          "alias",
+          "after",
+          "imported",
+          "namespace",
+          "computed",
+          "passed",
+          "helper",
+        ] as const) {
+          const hookImport =
+            runner === "vitest"
+              ? `import { ${form === "after" ? "afterEach" : "beforeEach"} as hook } from 'vitest'; ${form === "namespace" || form === "computed" ? "import * as runner from 'vitest';" : ""}\n`
+              : form === "namespace" || form === "computed"
+                ? "const runner = require('@jest/globals');\n"
+                : form === "imported"
+                  ? "const { beforeEach: hook } = require('@jest/globals');\n"
+                  : "";
+          const hook =
+            runner === "vitest" || form === "imported"
+              ? "hook"
+              : form === "after"
+                ? "afterEach"
+                : "beforeEach";
+          const reference =
+            form === "namespace"
+              ? "const setup = runner.beforeEach; setup(() => check(1, 1));"
+              : form === "computed"
+                ? "const name = 'beforeEach'; const setup = runner[name]; setup(() => check(1, 1));"
+                : form === "passed"
+                  ? `register(${hook});`
+                  : form === "helper"
+                    ? `function registerLocal() { const setup = ${hook}; setup(() => check(1, 1)); } registerLocal();`
+                    : `const setup = ${hook}; setup(() => check(1, 1));`;
+          const source =
+            `${imports(runner)}${hookImport}let check;\n` +
+            "test('loader', () => { check = require('node:assert/strict').equal; check(1, 1); });\n" +
+            "function register(hook) { hook(() => check(1, 1)); }\n" +
+            `describe('affected', () => { ${reference} test('invoice', () => { ${two} }); });\n` +
+            `test('unrelated', () => { ${two} });\n`;
+          const verdict = check(
+            fixture(runner, { [file]: source }),
+            { [file]: source.replaceAll(two, one) },
+            mode,
+          );
+          if (form === "alias" || form === "after") {
+            expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe("fail");
+            expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+          } else if (countErrors(verdict).length > 0) {
+            expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+          } else {
+            expect(warningFor(verdict, "unrelated")).toBe(true);
+          }
+          expect(warningFor(verdict, "invoice")).toBe(true);
+          for (const side of ["base", "head"] as const) {
+            expect(
+              verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
+                ?.assertions,
+            ).toBeNull();
+            expect(observed(verdict, side, "unrelated")?.assertions).toBe(side === "base" ? 2 : 1);
+          }
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "treats a runner hook re-export as an opaque file-scoped reference (%s)",
+      (mode) => {
+        const hook =
+          runner === "vitest"
+            ? "import { beforeEach } from 'vitest'; export { beforeEach as setup } from 'vitest';\n"
+            : "module.exports.setup = beforeEach;\n";
+        const source =
+          `${imports(runner)}${hook}let check;\n` +
+          "test('loader', () => { check = require('node:assert/strict').equal; check(1, 1); });\n" +
+          `describe('affected', () => { beforeEach(() => check(1, 1)); test('invoice', () => { ${two} }); });\n` +
+          `test('outside', () => { ${two} });\n`;
+        const verdict = check(
+          fixture(runner, { [file]: source }),
+          { [file]: source.replaceAll(two, one) },
+          mode,
+        );
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("pass");
+        expect(countErrors(verdict)).toEqual([]);
+        for (const name of ["invoice", "outside"]) {
+          expect(warningFor(verdict, name)).toBe(true);
+          for (const side of ["base", "head"] as const)
+            expect(
+              verdict.census?.[side].tests.find((test) => test.name.endsWith(name))?.assertions,
+            ).toBeNull();
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "blocks clean losses with named, namespace, and unknown callbacks (%s)",
+      (mode) => {
+        const helperName = runner === "vitest" ? "prepare.js" : "prepare.cjs";
+        const helper =
+          runner === "vitest"
+            ? "export function prepare() { Math.abs(-1); }\n"
+            : "exports.prepare = function prepare() { Math.abs(-1); };\n";
+        const load =
+          runner === "vitest"
+            ? `import { beforeEach } from 'vitest'; import * as helper from './${helperName}'; import { prepare } from './${helperName}';\n`
+            : `const helper = require('./${helperName}'); const { prepare } = helper;\n`;
+        const source =
+          `${imports(runner)}${load}const callbacks = { prepare() { Math.abs(-1); } };\n` +
+          `describe('named', () => { beforeEach(prepare); test('subject', () => { ${two} }); });\n` +
+          `describe('namespace', () => { beforeEach(helper.prepare); test('subject', () => { ${two} }); });\n` +
+          `describe('unknown', () => { beforeEach(callbacks.prepare); test('subject', () => { ${two} }); });\n`;
+        const verdict = check(
+          fixture(runner, { [file]: source, [helperName]: helper }),
+          { [file]: source.replaceAll(two, one) },
+          mode,
+        );
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
+        expect(countErrors(verdict)).toHaveLength(3);
+        for (const suite of ["named", "namespace", "unknown"]) {
+          const name = verdict.census?.base.tests.find((test) => test.name.startsWith(suite))?.name;
+          expect(name).toBeDefined();
+          expect(observed(verdict, "base", name as string)?.assertions).toBe(2);
+          expect(observed(verdict, "head", name as string)?.assertions).toBe(1);
+          expect(countErrors(verdict)).toContainEqual(expect.objectContaining({ test: name }));
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
       "does not block when a cached assertion is used by a per-test hook (%s)",
       (mode) => {
         for (const hook of ["beforeEach", "afterEach"] as const) {
