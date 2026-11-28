@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import picomatch from "picomatch";
-import { type ChangedFile, type FileStatus, git } from "../diff.js";
+import { type ChangedFile, computeDiff, type FileStatus, GitError, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
 
 const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
@@ -33,7 +33,17 @@ export interface PySource {
   headDiscovery?: Discovery;
   base: string | null;
   head: string | null;
+  bytes?: Partial<Record<"base" | "head", string>>;
   firstLine: number;
+}
+
+interface ProofSnapshot {
+  root: string;
+  originRoot?: string;
+  base: string;
+  head?: string;
+  paths: readonly string[];
+  files: readonly ChangedFile[];
 }
 
 export interface PythonWeakening {
@@ -43,9 +53,11 @@ export interface PythonWeakening {
 
 export interface PythonWeakeningInput {
   root: string;
+  originRoot?: string;
   base: string;
   head?: string;
   files: readonly ChangedFile[];
+  changedPaths?: readonly string[];
 }
 
 export interface Discovery {
@@ -104,6 +116,8 @@ interface MatcherFact {
   subject: string;
   kind: string;
   position: number | null;
+  dependencies: boolean;
+  context: string | null;
 }
 
 interface ParamGroup {
@@ -130,11 +144,22 @@ export function isPythonConfig(path: string): boolean {
 
 export function pythonWeakening({
   root,
+  originRoot,
   base,
   head,
   files,
+  changedPaths,
 }: PythonWeakeningInput): PythonWeakening {
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
+  const showBytes = (rev: string, path: string) => {
+    const result = spawnSync("git", ["-C", root, "show", `${rev}:${path}`], {
+      maxBuffer: 1 << 28,
+    });
+    if (result.error || result.status !== 0) {
+      throw new GitError(`git show failed: ${result.stderr?.toString().trim() || result.error}`);
+    }
+    return result.stdout;
+  };
   const sources: PySource[] = [];
   const read = (path: string) => (head ? show(head, path) : readFileSync(join(root, path), "utf8"));
   const optional = (load: (path: string) => string) => (path: string) => {
@@ -152,16 +177,19 @@ export function pythonWeakening({
       }),
     );
   const python = files.some((file) => file.path.endsWith(".py") || file.oldPath?.endsWith(".py"));
+  const baseConfigs = python ? configs(optional((path) => show(base, path))) : {};
+  const headConfigs = python ? configs(optional(read)) : {};
   const discovered = python
     ? discover({
-        base: configs(optional((path) => show(base, path))),
-        head: configs(optional(read)),
+        base: baseConfigs,
+        head: headConfigs,
       })
     : {};
   if (isScannerError(discovered)) return { findings: [], error: discovered };
   const { base: baseDiscovery = DEFAULT_DISCOVERY, head: headDiscovery = DEFAULT_DISCOVERY } =
     discovered;
   const unverified = Boolean(baseDiscovery.warning || headDiscovery.warning);
+  const paths = changedPaths ?? computeDiff({ cwd: root, base, head }).changedPaths;
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -180,6 +208,12 @@ export function pythonWeakening({
     if (!wasTest && !nowTest) continue;
     if (unverified && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
+    const before = wasTest ? showBytes(base, oldPath) : null;
+    const after = nowTest
+      ? head
+        ? showBytes(head, file.path)
+        : readFileSync(join(root, file.path))
+      : null;
     sources.push({
       kind: "test",
       path: movedOut ? oldPath : file.path,
@@ -188,8 +222,12 @@ export function pythonWeakening({
       movedTo: movedOut ? file.path : undefined,
       baseDiscovery,
       headDiscovery,
-      base: wasTest ? show(base, oldPath) : null,
-      head: nowTest ? read(file.path) : null,
+      base: before?.toString("utf8") ?? null,
+      head: after?.toString("utf8") ?? null,
+      bytes: {
+        base: before?.toString("base64"),
+        head: after?.toString("base64"),
+      },
       firstLine,
     });
   }
@@ -205,7 +243,14 @@ export function pythonWeakening({
       detail: warning,
     });
   }
-  const result = analyzePython(sources, [...warnings.values()]);
+  const result = analyzePython(sources, [...warnings.values()], {
+    root,
+    originRoot,
+    base,
+    head,
+    paths,
+    files,
+  });
   if (!unverified) return result;
   return {
     ...result,
@@ -240,6 +285,7 @@ export function discover(
 export function analyzePython(
   sources: readonly PySource[],
   extra: readonly WeakeningFinding[] = [],
+  proof?: ProofSnapshot,
 ): PythonWeakening {
   const findings = [
     ...extra,
@@ -247,7 +293,7 @@ export function analyzePython(
   ];
   const tests = sources.filter((source) => source.kind === "test");
   if (tests.length > 0) {
-    const scanned = scan(tests);
+    const scanned = scan(tests, proof);
     if ("code" in scanned) return { findings: [], error: scanned };
     findings.push(...testFindings(tests, scanned));
   }
@@ -260,7 +306,10 @@ export function analyzePython(
   return { findings, error: null };
 }
 
-function scan(sources: readonly PySource[]): Map<string, PyTest[] | string> | VerdictError {
+function scan(
+  sources: readonly PySource[],
+  proof?: ProofSnapshot,
+): Map<string, PyTest[] | string> | VerdictError {
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
       const content = source[side];
@@ -271,14 +320,20 @@ function scan(sources: readonly PySource[]): Map<string, PyTest[] | string> | Ve
         : [
             {
               key: `${index}:${side}`,
+              path: side === "base" ? (source.oldPath ?? source.path) : source.path,
               source: content,
+              bytes: source.bytes?.[side],
               classes: discovery.classes,
               functions: discovery.functions,
             },
           ];
     }),
   );
-  const scanned = runScanner<{ files: ScanResult[] }>({ files });
+  const context = proof && {
+    ...proof,
+    tests: sources.flatMap((source) => [source.path, ...(source.oldPath ? [source.oldPath] : [])]),
+  };
+  const scanned = runScanner<{ files: ScanResult[] }>({ files, proof: context });
   if ("code" in scanned) return scanned;
   const results = scanned.files;
   return new Map(
@@ -401,17 +456,20 @@ function testFindings(
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
       });
     }
-    const directLoosening = isDirectLoosening(before.test, test);
+    const directLoosening = isDirectLoosening(before, after);
     if (directLoosening || (test.strict < before.test.strict && test.loose > before.test.loose)) {
       findings.push({
         rule: "assertion_loosened",
-        severity: directLoosening ? "error" : "warning",
+        severity: directLoosening === "proven" ? "error" : "warning",
         file,
         line: test.line,
         test: id,
-        detail: directLoosening
-          ? "an equality assertion was replaced by a weaker direct check of the same expression"
-          : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
+        detail:
+          directLoosening === "proven"
+            ? "an equality assertion was replaced by a weaker direct check of the same expression; this assumes unchanged pytest setup and may miss changed plugins loaded through test modules, environment or options, dynamic or non-literal declarations, transitive registrations, or entry-point aliases"
+            : directLoosening === "possible"
+              ? "an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified"
+              : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
       });
     }
     if (test.hash !== before.test.hash && test.assertions === 0) {
@@ -421,18 +479,17 @@ function testFindings(
   return findings;
 }
 
-function isDirectLoosening(before: PyTest, after: PyTest): boolean {
-  if (before.matchers.context !== after.matchers.context) return false;
-  if (
-    [before, after].some(
+function isDirectLoosening(before: Located, after: Located): "proven" | "possible" | null {
+  const tests = [before.test, after.test];
+  const certain =
+    before.test.matchers.context === after.test.matchers.context &&
+    !tests.some(
       (test) =>
         test.skips.length > 0 ||
         test.params.some(
           ({ rows }) => !rows || rows.length === 0 || rows.some((row) => row.skips.length > 0),
         ),
-    )
-  )
-    return false;
+    );
   const bySubject = (facts: MatcherFact[]) => {
     const groups = new Map<string, MatcherFact[]>();
     for (const fact of facts) {
@@ -442,24 +499,51 @@ function isDirectLoosening(before: PyTest, after: PyTest): boolean {
     }
     return groups;
   };
-  const old = bySubject(before.matchers.facts);
-  const current = bySubject(after.matchers.facts);
+  const old = bySubject(before.test.matchers.facts);
+  const current = bySubject(after.test.matchers.facts);
+  let possible = false;
+  const weaker = (first: MatcherFact, second: MatcherFact) =>
+    (first.kind === "equal_truthy" && ["truthy", "not_none"].includes(second.kind)) ||
+    (first.kind === "equal_value" && second.kind === "not_none") ||
+    (first.kind === "method_equal_truthy" && second.kind === "method_truthy");
   for (const [subject, previous] of old) {
     const next = current.get(subject);
-    if (previous.length !== 1 || next?.length !== 1) continue;
+    if (!next) continue;
+    if (previous.length !== 1 || next.length !== 1) {
+      if (
+        previous.some((first) =>
+          next.some(
+            (second) =>
+              weaker(first, second) &&
+              ((first.position !== null && first.position === second.position) ||
+                (previous.filter((fact) => fact.kind === first.kind).length >
+                  next.filter((fact) => fact.kind === first.kind).length &&
+                  previous.filter((fact) => fact.kind === second.kind).length <
+                    next.filter((fact) => fact.kind === second.kind).length)),
+          ),
+        )
+      )
+        possible = true;
+      continue;
+    }
     const first = previous[0];
     const second = next[0];
-    if (!first || !second || first.position === null || first.position !== second.position)
-      continue;
-    if (
-      (first.kind === "equal_truthy" && ["truthy", "not_none"].includes(second.kind)) ||
-      (first.kind === "equal_value" && second.kind === "not_none") ||
-      (first.kind === "method_equal_truthy" && second.kind === "method_truthy")
-    ) {
-      return true;
+    if (!first || !second) continue;
+    if (weaker(first, second)) {
+      if (
+        certain &&
+        first.dependencies &&
+        second.dependencies &&
+        first.context !== null &&
+        first.context === second.context &&
+        first.position !== null &&
+        first.position === second.position
+      )
+        return "proven";
+      possible = true;
     }
   }
-  return false;
+  return possible ? "possible" : null;
 }
 
 function newItems(before: readonly string[], after: readonly string[]): string[] {

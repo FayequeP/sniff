@@ -151,9 +151,11 @@ export function runCheck(options: CheckOptions): Verdict {
         if (needsPythonWeakening) {
           weakening = pythonWeakening({
             root: at.root,
+            originRoot: diff.root,
             base: diff.base,
             head: options.head ? diff.head : undefined,
             files: diff.files,
+            changedPaths: diff.changedPaths,
           });
         }
         if (mutate) {
