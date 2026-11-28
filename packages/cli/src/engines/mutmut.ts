@@ -22,6 +22,7 @@ export interface MutmutOptions {
   projectDir: string;
   files: readonly ChangedFile[];
   python?: string;
+  concurrency?: number;
   budget?: RunBudget;
 }
 
@@ -198,7 +199,14 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     owned = { dev: stat.dev, ino: stat.ino };
     const run = spawnWithBudget(
       python,
-      ["-c", MUTMUT_CLI, "run", "--max-children", String(availableParallelism()), ...globs],
+      [
+        "-c",
+        MUTMUT_CLI,
+        "run",
+        "--max-children",
+        String(options.concurrency ?? availableParallelism()),
+        ...globs,
+      ],
       { cwd: projectDir, encoding: "utf8", maxBuffer: MAX_BUFFER },
       options.budget,
     );

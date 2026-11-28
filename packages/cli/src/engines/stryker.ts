@@ -58,6 +58,7 @@ export interface StrykerOptions {
   root: string;
   cwd: string;
   files: readonly ChangedFile[];
+  concurrency?: number;
   budget?: RunBudget;
 }
 
@@ -69,7 +70,13 @@ export interface StrykerResult {
   error: VerdictError | null;
 }
 
-export function runStryker({ root, cwd, files, budget }: StrykerOptions): StrykerResult {
+export function runStryker({
+  root,
+  cwd,
+  files,
+  concurrency,
+  budget,
+}: StrykerOptions): StrykerResult {
   budget?.check();
   const counts: MutantCounts = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
   const fail = (code: VerdictError["code"], message: string, version: string | null = null) => ({
@@ -138,6 +145,7 @@ export function runStryker({ root, cwd, files, budget }: StrykerOptions): Stryke
       reporters: ["json", "clear-text"],
       jsonReporter: { fileName: reportFile },
       incremental: false,
+      ...(concurrency === undefined ? {} : { concurrency }),
       ...(runner ? { testRunner: runner } : {}),
     };
     writeFileSync(

@@ -1,0 +1,53 @@
+name: Action integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-integration-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  bundled-action:
+    runs-on:
+      - namespace-profile-sniff-linux
+      - nscloud-cache-allow-commit-from-main
+      - ${{ github.event_name == 'push' && 'nscloud-cache-allow-commit-from-default' || 'nscloud-cache-exp-do-not-commit' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install Python fixture dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/sniff-venv"
+          "$RUNNER_TEMP/sniff-venv/bin/python" -m pip install -r fixtures/py-pytest-weak/base/requirements-dev.txt
+          echo "$RUNNER_TEMP/sniff-venv/bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Exercise the bundle and measure its 2-vCPU p50
+        env:
+          SNIFF_ACTION_BENCHMARK: "1"
+          SNIFF_ALL_ACTION_FIXTURES: "1"
+        run: |
+          python3 - <<'PY'
+          import os
+          cpus = sorted(os.sched_getaffinity(0))
+          if len(cpus) < 2:
+              raise SystemExit("The benchmark requires two available CPUs")
+          os.sched_setaffinity(0, cpus[:2])
+          os.execvp("pnpm", ["pnpm", "exec", "vitest", "run", "--config", "vitest.fixtures.config.ts", "packages/action/test/bundle.e2e.ts"])
+          PY

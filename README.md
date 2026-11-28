@@ -12,6 +12,42 @@ Human-readable verdicts show only explicitly supported fields and replace runtim
 
 Library callers can set `presentation: true` on `runCheck` to verify source titles before passing its result to a renderer. This provenance is in-memory only and does not change the JSON verdict.
 
+## GitHub Action
+
+The Action runs the packaged CLI against the pull request's head and base commits. Install the project's test dependencies and mutation engine before invoking it; Sniff does not install them. The following example uses the Namespace runner configured for this repository. Replace the runner and Action ref with those available to your project; a `v1` release tag has not yet been published.
+
+```yaml
+on: pull_request
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  sniff:
+    runs-on: namespace-profile-sniff-linux
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: npm ci
+      - uses: FayequeP/sniff@<pinned-ref>
+        id: sniff
+        with:
+          threshold: "0.8"
+```
+
+For Python, install the project's dependencies and `mutmut==3.8.*` in the Python environment instead. Use `working-directory` for one package in a monorepo; run the Action separately for each package. The optional `base` input overrides the PR base and is required outside a PR. The other inputs are `fail-on-weakening` (default `true`), `mode` (`gate` or `advisory`), `max-minutes` (default `10`), `concurrency` (an optional positive integer applied to both engines), and `token` (default `${{ github.token }}`).
+
+The Action creates a **Sniff** check on the PR head. A passing verdict succeeds, a skipped verdict is neutral, and a failure fails the check and step. Advisory mode makes an ordinary failure neutral; errors and budget expiry still fail. The outputs are `status`, `kill-rate` (empty when unavailable), `verdict-path` (the complete masked JSON in the runner's temporary directory), and `check-run-id`. Upload the verdict file during the same job if it is needed afterward.
+
+Fork pull requests normally have a read-only job token, so the Action falls back to the job summary and workflow annotations if GitHub denies check creation. In that case `check-run-id` is empty and the job result is the gate; workflow annotations are limited to ten warnings and ten errors. Check-run annotations are limited to 200. Findings whose location exists only in the base, including deleted tests, remain in the summary rather than being attached to a misleading head line.
+
+Sniff executes the checked-out project's test and mutation tooling. Do not run it on untrusted PR code with privileged credentials or use `pull_request_target`; the Action rejects that event. The Action removes its token from the CLI subprocess environment and suppresses raw engine logs, but masking remains best effort and arbitrary project code can still access other credentials made available to the job.
+
 ## Development
 
 Requires Node 22.12+ and pnpm (the version is pinned in `package.json`).
