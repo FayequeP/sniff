@@ -799,6 +799,165 @@ describe("census facts from the JavaScript weakening scan", () => {
     expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, false, false]);
   });
 
+  it("treats non-call hook references as opaque within their active lexical suite", () => {
+    for (const [declaration, reference] of [
+      ["", "const setup = beforeEach; setup(() => touch());"],
+      ["", "register(afterEach);"],
+      ["", "const hooks = { beforeEach };"],
+      ["", "const setup = aroundEach.bind(null);"],
+      ["import { beforeEach as hook } from 'vitest';", "const setup = hook;"],
+      ["const { afterEach: hook } = require('@jest/globals');", "register(hook);"],
+      ["import * as runner from 'vitest';", "const setup = runner.beforeEach;"],
+      ["const runner = require('@jest/globals');", "register(runner['afterEach']);"],
+      ["import * as runner from 'vitest';", "const { beforeEach: setup } = runner;"],
+      ["", "const setup = require('@jest/globals').beforeEach;"],
+      ["", "function register() { const setup = beforeEach; setup(() => touch()); } register();"],
+      ["", "let register = () => { const setup = beforeEach; }; register();"],
+    ]) {
+      const result = facts(`${declaration}
+        test('load', () => require('node:assert/strict'));
+        describe('affected', () => { ${reference} test('inside', () => expect(1).toBe(1)); });
+        describe('sibling', () => { test('outside', () => expect(1).toBe(1)); });`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        `${declaration} ${reference}`,
+      ).toEqual([true, true, false]);
+    }
+  });
+
+  it("treats runner hook re-exports as file-scoped opaque registrations", () => {
+    for (const declaration of [
+      "import { beforeEach as setup } from 'vitest'; export { setup };",
+      "export { beforeEach as setup } from 'vitest';",
+      "export * from 'vitest';",
+      "export * as runner from 'vitest';",
+    ]) {
+      const result = facts(`${declaration}
+        test('load', () => require('node:assert/strict'));
+        describe('first', () => test('inside', () => expect(1).toBe(1)));
+        test('outside', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        declaration,
+      ).toEqual([true, true, true]);
+    }
+  });
+
+  it("uses the lexical scope of opaque helper references without following calls", () => {
+    const result = facts(`test('load', () => require('node:assert/strict'));
+      describe('outer', () => {
+        const register = () => { const setup = beforeEach; setup(() => touch()); };
+        describe('inner', () => { register(); test('inside', () => expect(1).toBe(1)); });
+        test('outer sibling', () => expect(1).toBe(1));
+      });
+      describe('other', () => {
+        function unused() { const setup = beforeEach; }
+        test('outside', () => expect(1).toBe(1));
+      });
+      test('sibling', () => expect(1).toBe(1));`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true, true, false]);
+    const fileHelper = facts(`test('load', () => require('node:assert/strict'));
+      function register() { const setup = beforeEach; setup(() => touch()); }
+      describe('affected', () => { register(); test('inside', () => expect(1).toBe(1)); });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(fileHelper?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
+    const shadowed = facts(`test('load', () => require('node:assert/strict'));
+      describe('clean', () => { const beforeEach = () => {};
+        function register() { const setup = beforeEach; } register();
+        test('inside', () => expect(1).toBe(1)); });`);
+    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+  });
+
+  it("ignores dormant, skipped, shadowed, and non-reference hook names", () => {
+    const result = facts(`import * as runner from 'vitest';
+      test('load', () => require('node:assert/strict'));
+      function dormant() { beforeEach(() => touch()); }
+      describe.skip('skipped', () => { const setup = beforeEach; test('inside', () => {}); });
+      describe('shadowed', () => {
+        const beforeEach = () => {}; const runner = { beforeEach: () => {} };
+        const setup = beforeEach; register(runner.beforeEach);
+        test('inside', () => expect(1).toBe(1));
+      });
+      describe('lookalikes', () => {
+        const object = { beforeEach: 1 }; object.beforeEach;
+        function dormant() { afterEach(() => touch()); }
+        const named = function beforeEach() { const setup = beforeEach; };
+        const facade = { run(beforeEach) { const setup = beforeEach; } };
+        try {} catch (beforeEach) { const setup = beforeEach; }
+        for (const beforeEach of []) { const setup = beforeEach; }
+        if (false) { const setup = afterEach; }
+        test('inside', () => expect(1).toBe(1));
+      });
+      describe('hoisted', () => {
+        if (false) { var beforeEach = () => {}; }
+        const setup = beforeEach; test('inside', () => expect(1).toBe(1));
+      });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    const testBody = facts(`test('load', () => require('node:assert/strict'));
+      test('body', () => { const setup = beforeEach; expect(1).toBe(1); });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(testBody?.tests.map((test) => test.unsupported)).toEqual([true, false, false]);
+    const rootShadowed = facts(`const beforeEach = () => {};
+      test('load', () => require('node:assert/strict'));
+      const setup = beforeEach; test('outside', () => expect(1).toBe(1));`);
+    expect(rootShadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    const rootHoisted = facts(`if (false) { var beforeEach = () => {}; }
+      test('load', () => require('node:assert/strict'));
+      const setup = beforeEach; test('outside', () => expect(1).toBe(1));`);
+    expect(rootHoisted?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    const nestedShadowed = facts(`test('load', () => require('node:assert/strict'));
+      describe('clean', () => { { const beforeEach = () => {}; const setup = beforeEach; }
+        test('inside', () => expect(1).toBe(1)); });`);
+    expect(nestedShadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+  });
+
+  it("does not mask clean tests for unknown or indirect hook callbacks", () => {
+    for (const callback of ["unknown", "helper.prepare", "helper['prepare']", "() => unknown()"]) {
+      const result = facts(`import * as helper from './clean.js';
+        describe('clean', () => { beforeEach(${callback}); test('inside', () => expect(1).toBe(1)); });
+        test('outside', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        callback,
+      ).toEqual([false, false]);
+    }
+    for (const reference of ["const setup = beforeEach;", "register(beforeEach);"]) {
+      const result = facts(`${reference} test('clean', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        reference,
+      ).toEqual([false]);
+    }
+  });
+
+  it("distinguishes direct TypeScript hook calls from cast hook references", () => {
+    const source = `test('load', () => require('node:assert/strict'));
+      describe('direct', () => {
+        (beforeEach as typeof beforeEach)(() => {});
+        (globalThis as typeof globalThis).beforeEach(() => {});
+        test('inside', () => expect(1).toBe(1));
+      });
+      describe('indirect', () => {
+        const setup = beforeEach as typeof beforeEach;
+        test('inside', () => expect(1).toBe(1));
+      });
+      describe('member', () => {
+        const setup = (globalThis as typeof globalThis).beforeEach;
+        test('inside', () => expect(1).toBe(1));
+      });
+      test('outside', () => expect(1).toBe(1));`;
+    const result = scanCensusFacts(source, "/repo/sample.test.ts", "/repo", () => null);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, false, true, true, false]);
+  });
+
   it("scopes namespace hook registrations and ignores shadowed namespaces", () => {
     for (const declaration of [
       "import * as runner from 'vitest';",
@@ -814,6 +973,49 @@ describe("census facts from the JavaScript weakening scan", () => {
         declaration,
       ).toEqual([true, true, false, false]);
     }
+  });
+
+  it("recognizes global-object hook references and respects global-object shadows", () => {
+    const result = facts(`test('load', () => require('node:assert/strict'));
+      describe('globalThis', () => { const setup = globalThis.beforeEach;
+        test('inside', () => expect(1).toBe(1)); });
+      describe('computed', () => { register(globalThis['afterEach']);
+        test('inside', () => expect(1).toBe(1)); });
+      describe('node global', () => { const setup = global.beforeEach;
+        test('inside', () => expect(1).toBe(1)); });
+      describe('direct', () => { globalThis.beforeEach(() => {});
+        test('inside', () => expect(1).toBe(1)); });
+      describe('shadowed', () => { const globalThis = { beforeEach() {} };
+        const setup = globalThis.beforeEach; test('inside', () => expect(1).toBe(1)); });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("treats computed runner hook references as opaque within their scope", () => {
+    const result = facts(`import * as runner from 'vitest';
+      test('load', () => require('node:assert/strict'));
+      describe('affected', () => { const name = 'beforeEach'; const setup = runner[name];
+        test('inside', () => expect(1).toBe(1)); });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    const clean = facts(`import * as runner from 'vitest';
+      const name = 'beforeEach'; const setup = runner[name];
+      test('inside', () => expect(1).toBe(1));`);
+    expect(clean?.tests.map((test) => test.unsupported)).toEqual([false]);
+    const globals = facts(`test('load', () => require('node:assert/strict'));
+      describe('affected', () => { const name = 'beforeEach'; const setup = globalThis[name];
+        test('inside', () => expect(1).toBe(1)); });
+      describe('shadowed', () => { const globalThis = {}; const name = 'beforeEach';
+        const setup = globalThis[name]; test('inside', () => expect(1).toBe(1)); });`);
+    expect(globals?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
   });
 
   it("uses imported hook bodies for the conservative calling-hook rule", () => {
@@ -907,6 +1109,18 @@ describe("census facts from the JavaScript weakening scan", () => {
       facts(`${after} test('unsupported', () => require('node:assert/strict').equal(1, 1));`)
         ?.onlyAfterAllUnsupported,
     ).toBe(false);
+    const vitestShould = `import { should } from 'vitest'; should();
+      afterAll(() => (1).should.equal(1));
+      test('clean', () => expect(1).toBe(1));`;
+    expect(facts(vitestShould)?.onlyAfterAllUnsupported).toBe(true);
+    for (const hook of ["beforeEach(unknown);", "afterEach(helper.prepare);"]) {
+      const mixed = facts(`${hook} ${vitestShould}`);
+      expect(
+        mixed?.tests.map((test) => test.unsupported),
+        hook,
+      ).toEqual([false]);
+      expect(mixed?.onlyAfterAllUnsupported, hook).toBe(true);
+    }
   });
 
   it("tracks destructured writes to shared assertion bindings without tainting shadows", () => {
@@ -957,6 +1171,11 @@ describe("census facts from the JavaScript weakening scan", () => {
       facts("const fs = require('fs'); test('writer', () => fs.writeFileSync(__filename, 'x'));")
         ?.sourceWrites,
     ).toEqual(["/repo/sample.test.js"]);
+    const hookWriter = facts(`const fs = require('node:fs');
+      beforeEach(() => fs.writeFileSync('sample.test.js', 'changed'));
+      test('subject', () => expect(1).toBe(1));`);
+    expect(hookWriter?.tests.map((test) => test.unsupported)).toEqual([false]);
+    expect(hookWriter?.sourceWrites).toEqual(["/repo/sample.test.js"]);
   });
 });
 
