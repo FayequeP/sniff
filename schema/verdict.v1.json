@@ -51,7 +51,8 @@
         "pass",
         "fail",
         "skipped",
-        "error"
+        "error",
+        "budget_exceeded"
       ]
     },
     "threshold": {

@@ -5,6 +5,8 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClassifier } from "../../src/classify.js";
 import { computeDiff } from "../../src/diff.js";
+import { renderFixPrompt } from "../../src/prompt.js";
+import { renderMarkdown, renderText } from "../../src/render.js";
 import type { Verdict } from "../../src/verdict.js";
 import { jsWeakening } from "../../src/weakening/js.js";
 import { pythonWeakening } from "../../src/weakening/py.js";
@@ -15,6 +17,7 @@ import {
   listFixtures,
   ruleSet,
   runSniff,
+  type SniffRun,
 } from "./harness.js";
 
 const schema = JSON.parse(
@@ -113,6 +116,7 @@ const censusExpectations: Record<
 
 describe.each(listFixtures())("%s", (name) => {
   let fixture: FixtureRepo;
+  let run: SniffRun | undefined;
 
   beforeAll(() => {
     fixture = buildFixtureRepo(name);
@@ -120,19 +124,9 @@ describe.each(listFixtures())("%s", (name) => {
 
   afterAll(() => fixture?.repo.cleanup());
 
-  it("becomes a temp git repo with a base commit and a head commit", () => {
-    const { repo, base, deleted } = fixture;
-    expect(repo.git("rev-list", "--count", "HEAD").trim()).toBe("2");
-    expect(repo.git("rev-parse", "HEAD~1").trim()).toBe(base);
-    expect(repo.git("status", "--porcelain")).toBe("");
-    const tracked = repo.git("ls-files").split("\n");
-    for (const path of deleted) expect(tracked).not.toContain(path);
-  });
-
-  it("runs sniff check end to end and matches the expected weakening rules", {
-    timeout: 300_000,
-  }, () => {
-    const { repo, base, head, expected } = fixture;
+  function fixtureRun(): SniffRun {
+    if (run) return run;
+    const { repo, base } = fixture;
     const lockfile = join(repo.dir, "package-lock.json");
     if (existsSync(lockfile)) {
       installFixtureDependencies(repo.dir, lockfile);
@@ -153,7 +147,24 @@ describe.each(listFixtures())("%s", (name) => {
         },
       );
     }
-    const run = runSniff(repo.dir, ["--base", base, "--head", "HEAD", "--no-mutation"]);
+    run = runSniff(repo.dir, ["--base", base, "--head", "HEAD", "--no-mutation"]);
+    return run;
+  }
+
+  it("becomes a temp git repo with a base commit and a head commit", () => {
+    const { repo, base, deleted } = fixture;
+    expect(repo.git("rev-list", "--count", "HEAD").trim()).toBe("2");
+    expect(repo.git("rev-parse", "HEAD~1").trim()).toBe(base);
+    expect(repo.git("status", "--porcelain")).toBe("");
+    const tracked = repo.git("ls-files").split("\n");
+    for (const path of deleted) expect(tracked).not.toContain(path);
+  });
+
+  it("runs sniff check end to end and matches the expected weakening rules", {
+    timeout: 300_000,
+  }, () => {
+    const { repo, base, head, expected } = fixture;
+    const run = fixtureRun();
     const census = censusExpectations[name];
     const status = census?.status ?? (expected.rules.length === 0 ? "skipped" : expected.status);
     expect(run.exitCode, `${run.stderr}\n${JSON.stringify(run.verdict)}`).toBe(
@@ -285,5 +296,14 @@ describe.each(listFixtures())("%s", (name) => {
         expect(verdict.weakening).toContainEqual(expect.objectContaining(finding));
       }
     }
+  });
+
+  it("renders the fixture verdict in every human-readable format", {
+    timeout: 300_000,
+  }, async () => {
+    const verdict = fixtureRun().verdict as Verdict;
+    await expect(renderFixPrompt(verdict)).toMatchFileSnapshot(`./golden/${name}.prompt.txt`);
+    await expect(renderText(verdict)).toMatchFileSnapshot(`./golden/${name}.text.txt`);
+    await expect(renderMarkdown(verdict)).toMatchFileSnapshot(`./golden/${name}.markdown.txt`);
   });
 });
