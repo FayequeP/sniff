@@ -381,6 +381,69 @@ def test_invoice():
     },
   );
 
+  it.each([
+    ["comma string", '"support_a,support_b"', "working"],
+    ["comma string", '"support_a,support_b"', "fixed"],
+    ["list", '["support_a", "support_b"]', "working"],
+    ["list", '["support_a", "support_b"]', "fixed"],
+  ] as const)(
+    "keeps a directly registered changed plugin advisory with %s %s (%s)",
+    (_form, declaration, mode) => {
+      repo = createRepo();
+      const before = `import os
+
+def reading():
+    return int(os.environ.get("PRICE", "2"))
+
+def test_invoice():
+    assert reading() == 2
+`;
+      repo.write("conftest.py", `pytest_plugins = ${declaration}\n`);
+      repo.write(
+        "support_a.py",
+        `import os
+import support_b
+
+def pytest_runtest_setup(item):
+    if support_b.ADAPT_ASSERTION:
+        item.module.reading = lambda: int(os.environ.get("PRICE", "2")) == 2
+`,
+      );
+      repo.write("support_b.py", "ADAPT_ASSERTION = False\n");
+      repo.write("test_invoice.py", before);
+      const base = repo.commit("base");
+      expectPrices(repo, [0, 1]);
+      repo.write("support_b.py", "ADAPT_ASSERTION = True\n");
+      repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+      const head = mode === "fixed" ? repo.commit("head") : undefined;
+      expectPrices(repo, [0, 1]);
+      if (head) {
+        repo.write("support_b.py", "ADAPT_ASSERTION = False\n");
+        repo.write("test_invoice.py", "def test_invoice():\n    assert False\n");
+      }
+      vi.stubEnv("PRICE", "2");
+      const status = repo.git("status", "--porcelain", "--untracked-files=all");
+      const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
+      expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
+      expect(result).toMatchObject({
+        status: "pass",
+        error: null,
+        census: {
+          base: { state: "ok", tests: [{ name: "test_invoice", status: "passed", assertions: 1 }] },
+          head: { state: "ok", tests: [{ name: "test_invoice", status: "passed", assertions: 1 }] },
+        },
+      });
+      expect(result.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity: "warning",
+          test: "test_invoice.py::test_invoice",
+        }),
+      );
+      expect(result.weakening).not.toContainEqual(expect.objectContaining({ severity: "error" }));
+    },
+  );
+
   it("reports the accepted false block from a recursively registered changed plugin", () => {
     repo = createRepo();
     const before = `import os

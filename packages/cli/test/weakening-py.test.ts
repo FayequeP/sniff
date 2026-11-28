@@ -867,6 +867,55 @@ class CartCase(unittest.TestCase):
     }
   });
 
+  it.each([
+    ["second name in string", '"support_a,support_b"', "support_b", "conftest.py", "warning"],
+    ["first name in string", '"support_a,support_b"', "support_a", "conftest.py", "warning"],
+    ["single string", '"support_b"', "support_b", "conftest.py", "warning"],
+    ["empty string", '""', "support_b", "conftest.py", "error"],
+    ["whitespace in string", '"support_a, support_b"', "support_b", "conftest.py", "error"],
+    ["list", '["support_a", "support_b"]', "support_b", "conftest.py", "warning"],
+    ["tuple", '("support_a", "support_b")', "support_b", "conftest.py", "warning"],
+    ["comma in list entry", '["support_a,support_b"]', "support_b", "conftest.py", "error"],
+    ["comma in tuple entry", '("support_a,support_b",)', "support_b", "conftest.py", "error"],
+    ["applicable conftest", '"support_a,support_b"', "support_b", "tests/conftest.py", "warning"],
+    ["unrelated conftest", '"support_a,support_b"', "support_b", "elsewhere/conftest.py", "error"],
+  ] as const)(
+    "classifies a direct plugin declaration: %s",
+    (_case, declaration, changed, conftest, severity) => {
+      const project = createRepo();
+      try {
+        const before =
+          "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n";
+        project.write(PATH, before);
+        project.write(conftest, `pytest_plugins = ${declaration}\n`);
+        project.write("support_a.py", "VALUE = 2\n");
+        project.write("support_b.py", "VALUE = 2\n");
+        const base = project.commit("base");
+        project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+        project.write(`${changed}.py`, "VALUE = 3\n");
+        const diff = computeDiff({ cwd: project.dir, base });
+        const result = pythonWeakening({
+          root: project.dir,
+          base,
+          files: diff.files,
+          changedPaths: diff.changedPaths,
+        });
+        expect(result.error).toBeNull();
+        expect(result.findings).toContainEqual(
+          expect.objectContaining({ rule: "assertion_loosened", severity }),
+        );
+        expect(result.findings).not.toContainEqual(
+          expect.objectContaining({
+            rule: "assertion_loosened",
+            severity: severity === "warning" ? "error" : "warning",
+          }),
+        );
+      } finally {
+        project.cleanup();
+      }
+    },
+  );
+
   it("blocks alongside an unrelated changed Python file with a PEP 263 encoding", () => {
     const project = createRepo();
     try {

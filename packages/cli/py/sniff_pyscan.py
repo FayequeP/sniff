@@ -519,7 +519,7 @@ class ProofSnapshot:
                     except (ValueError, TypeError):
                         continue
                     if isinstance(names, str):
-                        names = [names]
+                        names = names.split(",") if names else []
                     if not isinstance(names, (list, tuple)):
                         continue
                     for name in names:
