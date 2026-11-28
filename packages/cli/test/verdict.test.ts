@@ -4,6 +4,7 @@ import {
   buildVerdict,
   computeScore,
   decideStatus,
+  serializeVerdict,
   Verdict,
   verdictJsonSchema,
   type WeakeningFinding,
@@ -91,6 +92,110 @@ describe("buildVerdict", () => {
       threshold: 0.8,
       durationMs: 13,
       error: null,
+    });
+  });
+
+  it("preserves ordinary multiline error messages and the v1 error shape", () => {
+    const message = "The engine could not start.\nCheck the local installation.";
+    const verdict = buildVerdict({
+      base: "a",
+      head: "b",
+      durationMs: 1,
+      error: { code: "engine_failed", message },
+    });
+    expect(verdict.error).toEqual({ code: "engine_failed", message });
+    expect(Verdict.parse(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
+  });
+
+  it("masks common credential patterns in JSON diagnostics", () => {
+    const verdict = buildVerdict({
+      base: "a",
+      head: "b",
+      durationMs: 1,
+      error: {
+        code: "engine_failed",
+        message:
+          'password="not-a-real-password"\nBearer sample-token-value\nhttps://user:password123@example.test',
+      },
+    });
+    expect(verdict.error?.message).toBe(
+      'password="[redacted]"\nBearer [redacted]\nhttps://user:[redacted]@example.test',
+    );
+    expect(Verdict.parse(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
+  });
+
+  it("bounds JSON diagnostics by Unicode code points including the truncation marker", () => {
+    const make = (message: string) =>
+      buildVerdict({
+        base: "a",
+        head: "b",
+        durationMs: 1,
+        error: { code: "engine_failed", message },
+      }).error?.message ?? "";
+    expect(make("🐕".repeat(2_000))).toBe("🐕".repeat(2_000));
+    const truncated = make(`${"🐕".repeat(2_001)} password=secret-value`);
+    expect(Array.from(truncated)).toHaveLength(2_000);
+    expect(truncated).toMatch(/…\[truncated\]$/);
+    expect(truncated).not.toContain("\uFFFD");
+    expect(truncated).not.toContain("secret-value");
+  });
+
+  it("masks and bounds every free-text value in a JSON verdict", () => {
+    const diagnostic = `password=example-secret-value ${"🐕".repeat(2_001)}`;
+    const verdict = buildVerdict({
+      base: "a",
+      head: "b",
+      durationMs: 1,
+      error: { code: "engine_failed", message: diagnostic },
+      weakening: [{ ...finding("warning"), detail: diagnostic }],
+      skipped: [{ file: "test.py", lines: [1], reason: diagnostic }],
+      mutants: [
+        {
+          file: "src/a.ts",
+          line: 1,
+          endLine: 1,
+          status: "survived",
+          mutator: "NumberLiteral",
+          original: diagnostic,
+          replacement: "0",
+          tests: [diagnostic],
+        },
+      ],
+    });
+    const json = JSON.parse(JSON.stringify(verdict));
+    const values = [
+      json.error.message,
+      json.weakening[0].detail,
+      json.skipped[0].reason,
+      json.mutants[0].original,
+      json.mutants[0].tests[0],
+    ];
+    for (const value of values) {
+      expect(value).toContain("password=[redacted]");
+      expect(value).not.toContain("example-secret-value");
+      expect(Array.from(value as string)).toHaveLength(2_000);
+      expect(value).toMatch(/…\[truncated\]$/);
+    }
+    expect(Verdict.parse(json)).toEqual(verdict);
+  });
+
+  it("sanitizes additive nested string values at the JSON boundary", () => {
+    const diagnostic = `Bearer sample-token-value ${"🐕".repeat(2_001)}`;
+    const verdict = Object.assign(buildVerdict({ base: "a", head: "b", durationMs: 1 }), {
+      future: { detail: diagnostic, nested: [null, 3, true, { note: diagnostic }] },
+    });
+    verdict.error = { code: "engine_failed", message: diagnostic };
+    const json = JSON.parse(serializeVerdict(verdict, 2));
+    for (const value of [json.error.message, json.future.detail, json.future.nested[3].note]) {
+      expect(value).toContain("Bearer [redacted]");
+      expect(value).not.toContain("sample-token-value");
+      expect(Array.from(value as string)).toHaveLength(2_000);
+      expect(value).toMatch(/…\[truncated\]$/);
+    }
+    expect(json.future.nested.slice(0, 3)).toEqual([null, 3, true]);
+    expect(Verdict.parse(json)).toEqual({
+      ...Verdict.parse(verdict),
+      error: { code: "engine_failed", message: json.error.message },
     });
   });
 });

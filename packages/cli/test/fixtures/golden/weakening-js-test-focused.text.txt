@@ -1,0 +1,13 @@
+Sniff: fail
+Kill rate: n/a (threshold 80.0%)
+Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- src/math.test.ts:5 — test_focused (error): it.only added; the other tests in the file are silently skipped
+  Test: src/math.test.ts (dynamic test name)
+
+Verify
+- None reported.

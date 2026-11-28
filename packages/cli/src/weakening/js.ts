@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
 import type { CallExpression, Node, OptionalCallExpression, TemplateLiteral } from "@babel/types";
+import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import type { Classification } from "../classify.js";
 import { type ChangedFile, type Diff, git } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
@@ -316,7 +317,11 @@ export function jsWeakening(
   diff: Diff,
   classify: (path: string) => Classification | undefined,
   workingTree: boolean,
+  budget?: RunBudget,
+  supervisedGroup?: number,
 ): WeakeningFinding[] {
+  budget?.check();
+  const gitBudget = supervisedGroup ? undefined : budget;
   const isJsTest = (path: string | undefined): path is string => {
     const kind = path === undefined ? undefined : classify(path);
     return kind?.role === "test" && kind.language !== "py";
@@ -325,12 +330,14 @@ export function jsWeakening(
   for (const file of diff.files) {
     const basePath = file.status === "A" ? undefined : (file.oldPath ?? file.path);
     const headPath = file.status === "D" ? undefined : file.path;
-    const base = isJsTest(basePath) ? git(diff.root, ["show", `${diff.base}:${basePath}`]) : null;
+    const base = isJsTest(basePath)
+      ? git(diff.root, ["show", `${diff.base}:${basePath}`], gitBudget)
+      : null;
     let head: string | null = null;
     if (isJsTest(headPath)) {
       head = workingTree
         ? readFileSync(join(diff.root, headPath), "utf8")
-        : git(diff.root, ["show", `${diff.head}:${headPath}`]);
+        : git(diff.root, ["show", `${diff.head}:${headPath}`], gitBudget);
     }
     const path = head !== null ? headPath : basePath;
     if (path !== undefined && (base !== null || head !== null)) {
@@ -345,8 +352,12 @@ export function jsWeakening(
       if (!links) {
         const entries =
           side === "head" && workingTree
-            ? git(diff.root, ["ls-files", "--stage", "-z"])
-            : git(diff.root, ["ls-tree", "-r", "-z", side === "base" ? diff.base : diff.head]);
+            ? git(diff.root, ["ls-files", "--stage", "-z"], gitBudget)
+            : git(
+                diff.root,
+                ["ls-tree", "-r", "-z", side === "base" ? diff.base : diff.head],
+                gitBudget,
+              );
         links = new Set(
           entries
             .split("\0")
@@ -363,7 +374,8 @@ export function jsWeakening(
         if (entry?.isSymbolicLink()) return true;
       }
       return false;
-    } catch {
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
       return true;
     }
   };
@@ -382,12 +394,14 @@ export function jsWeakening(
             source = readFileSync(actual, "utf8");
           }
         } else {
-          source = git(diff.root, [
-            "show",
-            `${side === "base" ? diff.base : diff.head}:${candidate}`,
-          ]);
+          source = git(
+            diff.root,
+            ["show", `${side === "base" ? diff.base : diff.head}:${candidate}`],
+            gitBudget,
+          );
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof BudgetExceeded) throw error;
         source = null;
       }
       moduleCache.set(key, source);
@@ -504,14 +518,16 @@ export function jsWeakening(
     if (cached) return cached;
     const paths =
       side === "head" && workingTree
-        ? git(diff.root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
-        : git(diff.root, [
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "-z",
-            side === "base" ? diff.base : diff.head,
-          ]);
+        ? git(
+            diff.root,
+            ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            gitBudget,
+          )
+        : git(
+            diff.root,
+            ["ls-tree", "-r", "--name-only", "-z", side === "base" ? diff.base : diff.head],
+            gitBudget,
+          );
     const result = new Set(paths.split("\0").filter(Boolean));
     snapshotCache.set(side, result);
     return result;
@@ -674,7 +690,8 @@ export function jsWeakening(
       const context = JSON.stringify(records);
       configCache.set(key, context);
       return context;
-    } catch {
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
       return unverified();
     }
   };
@@ -724,22 +741,51 @@ export function jsWeakening(
       try {
         if (!resolvedCache.has(key)) {
           const path = join(physicalRoot, from);
-          const output = execFileSync(
-            process.execPath,
-            [
-              "--preserve-symlinks",
-              "--experimental-import-meta-resolve",
-              "--input-type=module",
-              "--eval",
-              mode === "require"
-                ? "import {createRequire} from 'node:module';process.stdout.write(createRequire(process.argv[2]).resolve(process.argv[1]))"
-                : "process.stdout.write(import.meta.resolve(process.argv[1],process.argv[2]))",
-              "--",
-              specifier,
-              mode === "require" ? path : pathToFileURL(path).href,
-            ],
-            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 },
-          );
+          const args = [
+            "--preserve-symlinks",
+            "--experimental-import-meta-resolve",
+            "--input-type=module",
+            "--eval",
+            mode === "require"
+              ? "import {createRequire} from 'node:module';process.stdout.write(createRequire(process.argv[2]).resolve(process.argv[1]))"
+              : "process.stdout.write(import.meta.resolve(process.argv[1],process.argv[2]))",
+            "--",
+            specifier,
+            mode === "require" ? path : pathToFileURL(path).href,
+          ];
+          let output: string;
+          if (budget) {
+            const resolverBudget = new RunBudget(5 / 60);
+            const limit = resolverBudget.deadline < budget.deadline ? resolverBudget : budget;
+            try {
+              const run = spawnWithBudget(
+                process.execPath,
+                args,
+                { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+                limit,
+                supervisedGroup,
+              );
+              if (run.error || run.status !== 0) throw run.error ?? new Error("Resolver failed");
+              output = run.stdout;
+            } catch (error) {
+              if (
+                error instanceof BudgetExceeded &&
+                limit !== budget &&
+                error.message === new BudgetExceeded().message
+              ) {
+                budget.check();
+                resolvedCache.set(key, null);
+                return null;
+              }
+              throw error;
+            }
+          } else {
+            output = execFileSync(process.execPath, args, {
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+              timeout: 5000,
+            });
+          }
           resolvedCache.set(key, mode === "require" ? output : fileURLToPath(output));
         }
         const target = resolvedCache.get(key);
@@ -766,7 +812,15 @@ export function jsWeakening(
           if (directory === dirname(directory)) break;
         }
         return realpathSync(target);
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof BudgetExceeded ||
+          (supervisedGroup &&
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ESUPERVISOR")
+        )
+          throw error;
         resolvedCache.set(key, null);
         return null;
       }
@@ -833,7 +887,7 @@ export function jsWeakening(
     }
     return null;
   };
-  return [
+  const findings = [
     ...analyzeJsTests(files, readModule, readProofModule, readProofConfig),
     ...configFindings(diff.files),
   ].sort(
@@ -842,6 +896,8 @@ export function jsWeakening(
       a.line - b.line ||
       (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
   );
+  budget?.check();
+  return findings;
 }
 
 function isLocalSpecifier(specifier: string): boolean {

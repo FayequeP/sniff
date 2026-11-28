@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import type { ChangedFile, LineRange } from "../diff.js";
 import type { Mutant, MutantCounts, Skipped, VerdictError } from "../verdict.js";
 
@@ -58,6 +58,7 @@ export interface StrykerOptions {
   root: string;
   cwd: string;
   files: readonly ChangedFile[];
+  budget?: RunBudget;
 }
 
 export interface StrykerResult {
@@ -68,7 +69,8 @@ export interface StrykerResult {
   error: VerdictError | null;
 }
 
-export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult {
+export function runStryker({ root, cwd, files, budget }: StrykerOptions): StrykerResult {
+  budget?.check();
   const counts: MutantCounts = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
   const fail = (code: VerdictError["code"], message: string, version: string | null = null) => ({
     version,
@@ -113,6 +115,7 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
   };
   const scratch = mkdtempSync(join(tmpdir(), "sniff-stryker-"));
   let report: z.infer<typeof Report>;
+  let failure: unknown;
   try {
     const reportFile = join(scratch, "mutation.json");
     const configFile = join(scratch, "stryker.config.mjs");
@@ -147,10 +150,11 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
         "export default config;\n",
       ].join("\n"),
     );
-    const run = spawnSync(
+    const run = spawnWithBudget(
       process.execPath,
       [join(dirname(corePath), core.bin.stryker), "run", configFile],
-      { cwd, stdio: ["ignore", 2, 2] },
+      { cwd, stdio: ["ignore", 2, 2], encoding: "utf8" },
+      budget,
     );
     if (run.status !== 0 || !existsSync(reportFile)) {
       const reason = run.error ? run.error.message : `exit code ${run.status ?? run.signal}`;
@@ -179,8 +183,11 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
       );
     }
     report = parsed.data;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    removeScratch(scratch, failure);
   }
 
   const testNames = new Map(
@@ -249,6 +256,17 @@ export function runStryker({ root, cwd, files }: StrykerOptions): StrykerResult 
     reason: "stryker_no_mutants",
   }));
   return { version: core.version, counts, mutants, skipped, error: null };
+}
+
+function removeScratch(scratch: string, failure: unknown): void {
+  try {
+    rmSync(scratch, { recursive: true, force: true });
+  } catch (error) {
+    if (failure instanceof BudgetExceeded) {
+      throw new BudgetExceeded(`${failure.message} Cleanup failed: ${(error as Error).message}`);
+    }
+    throw error;
+  }
 }
 
 function readDependencies(cwd: string): Record<string, string> {

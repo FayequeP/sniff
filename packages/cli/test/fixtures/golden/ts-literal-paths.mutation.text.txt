@@ -1,0 +1,30 @@
+Sniff: fail
+Kill rate: 0.0% (threshold 80.0%)
+Killed: 0 · Survived: 5 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- src/a,b.ts:1 — ArrayDeclaration (survived)
+  Original: "[   \"s\",   \"m\", ]"
+  Mutated: "[]"
+- src/routes/[id]/price.ts:2 — ConditionalExpression (survived)
+  Original: "n > 0"
+  Mutated: "false"
+  Covered by: src/routes/[id]/price.ts (dynamic test name)
+- src/routes/[id]/price.ts:2 — ConditionalExpression (survived)
+  Original: "n > 0"
+  Mutated: "true"
+  Covered by: src/routes/[id]/price.ts (dynamic test name)
+- src/routes/[id]/price.ts:2 — EqualityOperator (survived)
+  Original: "n > 0"
+  Mutated: "n <= 0"
+  Covered by: src/routes/[id]/price.ts (dynamic test name)
+- src/routes/[id]/price.ts:2 — EqualityOperator (survived)
+  Original: "n > 0"
+  Mutated: "n >= 0"
+  Covered by: src/routes/[id]/price.ts (dynamic test name)
+
+Weakening errors
+- None reported.
+
+Verify
+- None reported.

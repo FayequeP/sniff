@@ -1,0 +1,23 @@
+Sniff: fail
+Kill rate: 60.0% (threshold 80.0%)
+Killed: 3 · Survived: 1 · No coverage: 1 · Excluded: 0
+
+Surviving and uncovered mutants
+- src/cart.py:42 — EqualityOperator (no_coverage)
+  Original: "<"
+  Mutated: "<="
+- src/pricing.ts:42 — EqualityOperator (survived)
+  Original: "<"
+  Mutated: "<="
+  Covered by: src/pricing.ts (dynamic test name)
+
+Weakening errors
+- tests/pricing.test.ts:7 — assertions_removed (error): assertions fell from 3 to 1
+  Test: tests/pricing.test.ts (dynamic test name)
+
+Verify
+- tests/pricing.test.ts:7 — census_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
+  Test: tests/pricing.test.ts (dynamic test name)
+
+Not checked
+- src/config.py — outside_function

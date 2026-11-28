@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { renderFixPrompt } from "../../src/prompt.js";
+import { renderMarkdown, renderText } from "../../src/render.js";
 import type { Verdict } from "../../src/verdict.js";
 import {
   buildFixtureRepo,
@@ -44,7 +46,7 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
     );
   });
 
-  it("matches the pinned survivors, status and score", { timeout: 300_000 }, () => {
+  it("matches the pinned survivors, status and score", { timeout: 300_000 }, async () => {
     const { repo, base, expected } = fixture;
     installFixtureDependencies(repo.dir, join(FIXTURES_DIR, name, "base", "package-lock.json"));
     const started = performance.now();
@@ -70,5 +72,12 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
       expect(verdict.score.killRate).toBeNull();
       expect(verdict.skipped.map((entry) => entry.reason)).toContain("stryker_no_mutants");
     }
+    await expect(renderFixPrompt(verdict)).toMatchFileSnapshot(
+      `./golden/${name}.mutation.prompt.txt`,
+    );
+    await expect(renderText(verdict)).toMatchFileSnapshot(`./golden/${name}.mutation.text.txt`);
+    await expect(renderMarkdown(verdict)).toMatchFileSnapshot(
+      `./golden/${name}.mutation.markdown.txt`,
+    );
   });
 });
