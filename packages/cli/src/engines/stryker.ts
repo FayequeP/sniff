@@ -13,6 +13,7 @@ const CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryk
 );
 const RUNNERS = ["vitest", "jest", "mocha"] as const;
 const CORE = "@stryker-mutator/core";
+const VITEST_RUNNER = "@stryker-mutator/vitest-runner";
 
 const Position = z.object({ line: z.int().positive(), column: z.int().positive() });
 
@@ -58,6 +59,7 @@ export interface StrykerOptions {
   root: string;
   cwd: string;
   files: readonly ChangedFile[];
+  concurrency?: number;
   budget?: RunBudget;
 }
 
@@ -69,7 +71,13 @@ export interface StrykerResult {
   error: VerdictError | null;
 }
 
-export function runStryker({ root, cwd, files, budget }: StrykerOptions): StrykerResult {
+export function runStryker({
+  root,
+  cwd,
+  files,
+  concurrency,
+  budget,
+}: StrykerOptions): StrykerResult {
   budget?.check();
   const counts: MutantCounts = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
   const fail = (code: VerdictError["code"], message: string, version: string | null = null) => ({
@@ -104,7 +112,7 @@ export function runStryker({ root, cwd, files, budget }: StrykerOptions): Stryke
   if (missing.length > 0) {
     return fail(
       "engine_missing",
-      `StrykerJS is not installed in this project; install it with: ${installCommand(root, cwd, missing)}`,
+      `StrykerJS is not installed in this project; install it with: ${installCommand(root, cwd, missing)}${missing.includes(VITEST_RUNNER) ? ". The Vitest runner must be version 10.1.0 or newer and match @stryker-mutator/core." : ""}`,
     );
   }
 
@@ -119,6 +127,8 @@ export function runStryker({ root, cwd, files, budget }: StrykerOptions): Stryke
   try {
     const reportFile = join(scratch, "mutation.json");
     const configFile = join(scratch, "stryker.config.mjs");
+    const poolErrorFile = join(scratch, "vitest-pool-error");
+    const customPluginsFile = join(scratch, "vitest-custom-plugins");
     let user = "const user = {};";
     if (configName?.endsWith(".json")) {
       try {
@@ -138,14 +148,41 @@ export function runStryker({ root, cwd, files, budget }: StrykerOptions): Stryke
       reporters: ["json", "clear-text"],
       jsonReporter: { fileName: reportFile },
       incremental: false,
+      ...(concurrency === undefined ? {} : { concurrency }),
       ...(runner ? { testRunner: runner } : {}),
     };
     writeFileSync(
       configFile,
       [
+        'import { readFileSync as sniffRead, writeFileSync as sniffWrite } from "node:fs";',
+        'import { createRequire as sniffCreateRequire } from "node:module";',
         user,
         `const config = { ...user, ...${JSON.stringify(overrides)}, thresholds: { high: 80, low: 60, ...user.thresholds, break: null } };`,
-        'if (config.testRunner === "vitest") config.vitest = { ...config.vitest, related: false };',
+        String.raw`if (typeof config.testRunner === "string" && config.testRunner.toLowerCase() === "vitest") {
+  let version;
+  try {
+    const require = sniffCreateRequire(${JSON.stringify(join(cwd, "package.json"))});
+    const metadata = JSON.parse(sniffRead(require.resolve(${JSON.stringify(`${VITEST_RUNNER}/package.json`)}), "utf8"));
+    if (metadata.name === ${JSON.stringify(VITEST_RUNNER)}) version = metadata.version;
+  } catch {}
+  const match = typeof version === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  const parts = match && match.slice(1, 4).map(Number);
+  const supported = parts
+    && parts.every(Number.isSafeInteger)
+    && (!match[4] || match[4].split(".").every((part) => !/^0\d+$/.test(part)))
+    && (parts[0] > 10
+      || (parts[0] === 10 && (parts[1] > 1
+        || (parts[1] === 1 && (parts[2] > 0 || !match[4])))));
+  if (!supported) {
+    sniffWrite(${JSON.stringify(poolErrorFile)}, "unsupported");
+    throw new Error("Sniff could not verify a Vitest runner that supports pool selection");
+  }
+  if (config.vitest?.pool === undefined) {
+    process.stderr.write("Sniff: using Stryker vitest.pool=forks; this can differ from the normal Vitest pool. Set vitest.pool in the Stryker config to choose another pool.\n");
+  }
+  if (config.plugins !== undefined && config.plugins !== null) sniffWrite(${JSON.stringify(customPluginsFile)}, "1");
+  config.vitest = { ...config.vitest, pool: config.vitest?.pool === undefined ? "forks" : config.vitest.pool, related: false };
+}`,
         'if (config.testRunner === "jest") config.jest = { ...config.jest, enableFindRelatedTests: false };',
         "export default config;\n",
       ].join("\n"),
@@ -156,11 +193,18 @@ export function runStryker({ root, cwd, files, budget }: StrykerOptions): Stryke
       { cwd, stdio: ["ignore", 2, 2], encoding: "utf8" },
       budget,
     );
+    if (existsSync(poolErrorFile)) {
+      return fail(
+        "engine_failed",
+        `Cannot verify a Vitest runner that supports pool selection: ${VITEST_RUNNER} is missing, unidentifiable, or older than 10.1.0. Install matching @stryker-mutator/core and ${VITEST_RUNNER} versions 10.1.0 or newer, for example: ${installCommand(root, cwd, [`${CORE}@latest`, `${VITEST_RUNNER}@latest`])}`,
+        core.version,
+      );
+    }
     if (run.status !== 0 || !existsSync(reportFile)) {
       const reason = run.error ? run.error.message : `exit code ${run.status ?? run.signal}`;
       return fail(
         "engine_failed",
-        `Stryker ${core.version} failed (${reason}); see its output above.`,
+        `Stryker ${core.version} failed (${reason}); see its output above.${existsSync(customPluginsFile) ? ` If Stryker loads a different Vitest runner via plugins, ensure it is ${VITEST_RUNNER} 10.1.0 or newer and matches @stryker-mutator/core.` : ""}`,
         core.version,
       );
     }

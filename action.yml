@@ -1,0 +1,39 @@
+name: Sniff
+description: Check changed code for surviving mutants and weakened tests
+inputs:
+  threshold:
+    description: Minimum mutation kill rate between 0 and 1
+    default: "0.8"
+  fail-on-weakening:
+    description: Fail for error-severity weakening findings
+    default: "true"
+  mode:
+    description: gate fails the step on a failing verdict; advisory reports neutral
+    default: gate
+  max-minutes:
+    description: Global execution budget in minutes
+    default: "10"
+  working-directory:
+    description: Project directory relative to the checkout
+    default: .
+  base:
+    description: Base commit or ref (defaults to the pull request base SHA)
+    required: false
+  concurrency:
+    description: Optional positive integer limiting engine workers
+    required: false
+  token:
+    description: GitHub App installation token with checks write permission
+    default: ${{ github.token }}
+outputs:
+  status:
+    description: Sniff verdict status
+  kill-rate:
+    description: Mutation kill rate between 0 and 1, or empty when unavailable
+  verdict-path:
+    description: Path to the complete masked JSON verdict
+  check-run-id:
+    description: GitHub check run ID, or empty when using the job-summary fallback
+runs:
+  using: node24
+  main: dist/index.js
