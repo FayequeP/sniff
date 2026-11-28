@@ -92,9 +92,13 @@ it("reproduces and fixes the Vitest pool false survivor with the real CLI and en
   );
   expect(result.stderr).not.toContain("using Stryker vitest.pool=forks");
 
+  const changedAnswer = readFileSync(join(repo.dir, "src/answer.js"), "utf8");
+  repo.write("src/answer.js", repo.git("show", `${base}:src/answer.js`));
   repo.write("stryker.config.json", JSON.stringify(config));
   repo.write("vitest.config.js", 'export default { test: { pool: "threads" } };\n');
-  repo.commit("configure the normal suite to use threads");
+  base = repo.commit("configure the normal suite to use threads at baseline");
+  repo.write("src/answer.js", changedAnswer);
+  repo.commit("change the answer under configured threads");
   expect(vitest()).toMatchObject({ numPassedTests: 1, numPendingTests: 1 });
   result = sniff();
   expect(result.exitCode).toBe(0);

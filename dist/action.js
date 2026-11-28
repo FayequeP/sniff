@@ -55159,6 +55159,9 @@ ${serializeVerdict(value).replaceAll("`", "\\u0060")}
   let text = wrap(verdict);
   if (Buffer.byteLength(text) <= LIMIT) return text;
   let reduced = { ...verdict, truncated: true };
+  delete reduced.census;
+  text = wrap(reduced);
+  if (Buffer.byteLength(text) <= LIMIT) return text;
   for (const key of ["mutants", "weakening", "skipped"]) {
     const items = reduced[key];
     let low = 0;
