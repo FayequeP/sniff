@@ -331,6 +331,46 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
     );
 
     it.each<Mode>(["working", "fixed"])(
+      "keeps a Chai should owner unobservable beside a static matcher loss (%s)",
+      (mode) => {
+        const repo = fixture(runner, true);
+        const setup =
+          runner === "vitest"
+            ? "import { should } from 'chai'; should();\n"
+            : "const { should } = require('chai'); should();\n";
+        const source =
+          `${imports(runner)}${setup}` +
+          "test('subject', () => { (1).should.equal(1); expect(1).toBe(1); expect(2).toBe(2); });\n" +
+          "test('sibling', () => expect(1).toBe(1));\n";
+        repo.write("ownership.test.js", source);
+        const base = repo.commit("base");
+        repo.write("ownership.test.js", source.replace(" expect(2).toBe(2);", ""));
+        const head = mode === "fixed" ? repo.commit("head") : undefined;
+        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+
+        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+        for (const side of ["base", "head"] as const) {
+          const tests = verdict.census?.[side].tests ?? [];
+          expect(tests.find((test) => test.name === "subject")?.assertions).toBeNull();
+          expect(tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
+        }
+        expectUnobservableWarning(verdict, "subject");
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "assertions_removed",
+            severity: "warning",
+            test: "subject",
+            detail:
+              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+          }),
+        );
+        expect(verdict.weakening).not.toContainEqual(
+          expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+        );
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
       "retains a sibling assertion loss beside inactive assertion tests (%s)",
       (mode) => {
         const repo = fixture(runner, false);

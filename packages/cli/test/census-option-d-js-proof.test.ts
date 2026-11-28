@@ -507,6 +507,18 @@ describe("census facts from the JavaScript weakening scan", () => {
     ]);
   });
 
+  it("treats recursive local helpers as unobservable without affecting siblings", () => {
+    for (const declarations of [
+      "function first() { first(); }",
+      "function first() { second(); } function second() { first(); }",
+    ]) {
+      const result = facts(`${declarations}
+        test('recursive', () => first());
+        test('clean', () => expect(1).toBe(1));`);
+      expect(result?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    }
+  });
+
   it("does not invent identities for tables, dynamic names, or duplicates", () => {
     const result = facts(`test.each([[1], [2]])('row %i', value => expect(value).toBe(1));
       test(dynamicName, () => {});
