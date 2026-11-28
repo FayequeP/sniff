@@ -11,6 +11,7 @@ Each fixture is a small real project described as two overlays:
 | Fixture | What it pins |
 |---|---|
 | `ts-vitest-weak` | `classify(score)` with `toBeDefined()` tests on Vitest 5. The survivor set was recorded from StrykerJS 10.1.1 (`--mutate src/classify.ts:1-10`): 4 killed, 16 survived, 3 no coverage. |
+| `vitest-pool` | A timezone-sensitive killing assertion runs in forks but is skipped in threads; the separately covered BooleanLiteral mutant falsely survives in threads. Its dedicated end-to-end test reuses the pinned `ts-vitest-weak` dependencies and checks both Stryker pool precedence and Sniff's CLI. |
 | `ts-jest-strong` | The same code with boundary-asserting tests on Jest 30 (Babel 8). Stryker 10.1.1 kills all 23 mutants. |
 | `ts-out-of-range` | An untouched, weakly tested `src/legacy.ts` next to a strongly tested change; nothing from `legacy.ts` may appear. The original test identity is retained in the changed test file. |
 | `py-pytest-weak` | Boundary and return-value survivors in `discount`/`shipping` plus a module-level constant change that belongs in `skipped`. The survivor set was recorded from mutmut 3.8.1 on Python 3.11 and 3.13: 8 of 8 in-range mutants survive (mutmut names no mutators, so `mutator` is `mutmut`). |

@@ -74,7 +74,7 @@ describe("runStryker", () => {
     expect(run().error).toEqual({
       code: "engine_missing",
       message:
-        "StrykerJS is not installed in this project; install it with: npm install --save-dev @stryker-mutator/core @stryker-mutator/vitest-runner",
+        "StrykerJS is not installed in this project; install it with: npm install --save-dev @stryker-mutator/core @stryker-mutator/vitest-runner. The Vitest runner must be version 10.1.0 or newer and match @stryker-mutator/core.",
     });
   });
 
@@ -105,8 +105,171 @@ describe("runStryker", () => {
       reporters: ["json", "clear-text"],
       incremental: false,
       testRunner: "vitest",
+      vitest: { pool: "forks", related: false },
       thresholds: { high: 80, low: 60, break: null },
     });
+  });
+
+  it.each(["10.1.0", "10.1.0+build.5", "10.1.1-beta.1", "10.2.0-rc.1", "11.0.0"])(
+    "accepts Vitest runner %s with an auto-detected runner",
+    (version) => {
+      installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+      write(
+        "node_modules/@stryker-mutator/vitest-runner/package.json",
+        JSON.stringify({ name: "@stryker-mutator/vitest-runner", version }),
+      );
+      canned([]);
+      expect(run().error).toBeNull();
+      expect(config()).toMatchObject({ testRunner: "vitest", vitest: { pool: "forks" } });
+    },
+  );
+
+  it.each(["9.99.0", "10.0.99", "10.1.0-rc.1", "10.01.0", "10.1.0-beta.01", "garbage"])(
+    "fails closed for Vitest runner version %s even with an explicit pool",
+    (version) => {
+      installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+      write(
+        "node_modules/@stryker-mutator/vitest-runner/package.json",
+        JSON.stringify({ name: "@stryker-mutator/vitest-runner", version }),
+      );
+      write(
+        "stryker.config.json",
+        JSON.stringify({ testRunner: "vitest", vitest: { pool: "threads" } }),
+      );
+      canned([]);
+      expect(run().error).toMatchObject({
+        code: "engine_failed",
+        message: expect.stringMatching(/10\.1\.0 or newer.*@stryker-mutator\/vitest-runner@latest/),
+      });
+      expect(existsSync(join(dir, "config.dump.json"))).toBe(false);
+    },
+  );
+
+  it.each(["10.0.0", undefined, "not-a-version"])(
+    "fails closed for auto-detected Vitest with runner version %s",
+    (version) => {
+      installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+      write(
+        "node_modules/@stryker-mutator/vitest-runner/package.json",
+        JSON.stringify({ name: "@stryker-mutator/vitest-runner", version }),
+      );
+      canned([]);
+      expect(run().error).toMatchObject({
+        code: "engine_failed",
+        message: expect.stringContaining("10.1.0 or newer"),
+      });
+      expect(existsSync(join(dir, "config.dump.json"))).toBe(false);
+    },
+  );
+
+  it("gives upgrade guidance when an auto-detected Vitest runner is missing", () => {
+    installFakeStryker(dir);
+    expect(run().error).toMatchObject({
+      code: "engine_missing",
+      message: expect.stringContaining("Vitest runner must be version 10.1.0 or newer"),
+    });
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["invalid JSON", "{"],
+    ["missing version", JSON.stringify({ name: "@stryker-mutator/vitest-runner" })],
+    ["non-string version", JSON.stringify({ name: "@stryker-mutator/vitest-runner", version: 10 })],
+    ["wrong package", JSON.stringify({ name: "other", version: "10.1.1" })],
+  ])("fails closed with %s Vitest package metadata", (_label, metadata) => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    const path = "node_modules/@stryker-mutator/vitest-runner/package.json";
+    if (metadata === undefined) rmSync(join(dir, path));
+    else write(path, metadata);
+    write("stryker.config.mjs", 'export default { testRunner: "vitest" };');
+    canned([]);
+    expect(run().error).toMatchObject({
+      code: "engine_failed",
+      message: expect.stringContaining("missing, unidentifiable, or older than 10.1.0"),
+    });
+    expect(existsSync(join(dir, "config.dump.json"))).toBe(false);
+  });
+
+  it.each(["threads", "forks", "vmThreads", "vmForks"])(
+    "preserves explicit Stryker Vitest pool %s from a JavaScript config",
+    (pool) => {
+      installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+      write(
+        "stryker.config.mjs",
+        `export default { testRunner: "VITEST", vitest: { pool: ${JSON.stringify(pool)}, related: true, dir: "specs" } };`,
+      );
+      canned([]);
+      expect(run().error).toBeNull();
+      expect(config()).toMatchObject({
+        testRunner: "VITEST",
+        vitest: { pool, related: false, dir: "specs" },
+      });
+    },
+  );
+
+  it("uses forks when the JavaScript config leaves the pool undefined", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    write(
+      "stryker.config.mjs",
+      'export default { testRunner: "vitest", vitest: { pool: undefined } };',
+    );
+    canned([]);
+    expect(run().error).toBeNull();
+    expect(config()).toMatchObject({ vitest: { pool: "forks", related: false } });
+  });
+
+  it.each(["jest", "mocha", "command"])(
+    "does not inspect broken Vitest metadata when the config selects %s",
+    (runner) => {
+      installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+      write("node_modules/@stryker-mutator/vitest-runner/package.json", "{");
+      write("stryker.config.json", JSON.stringify({ testRunner: runner }));
+      canned([]);
+      expect(run().error).toBeNull();
+      expect(config()).toMatchObject({ testRunner: runner });
+      expect(config()).not.toHaveProperty("vitest");
+    },
+  );
+
+  it.each(["jest", "mocha"])("does not check Vitest metadata for auto-detected %s", (runner) => {
+    installFakeStryker(dir, `@stryker-mutator/${runner}-runner`, "@stryker-mutator/vitest-runner");
+    write("package.json", JSON.stringify({ devDependencies: { [runner]: "1.0.0" } }));
+    write("node_modules/@stryker-mutator/vitest-runner/package.json", "{");
+    canned([]);
+    expect(run().error).toBeNull();
+    expect(config()).toMatchObject({ testRunner: runner });
+    expect(config()).not.toHaveProperty("vitest");
+  });
+
+  it("uses the selected package's runner metadata rather than the repository root's", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    write(
+      "node_modules/@stryker-mutator/vitest-runner/package.json",
+      JSON.stringify({ name: "@stryker-mutator/vitest-runner", version: "10.0.0" }),
+    );
+    installFakeStryker(join(dir, "pkg"), "@stryker-mutator/vitest-runner");
+    write("pkg/package.json", JSON.stringify({ devDependencies: { vitest: "5.1.2" } }));
+    canned([], "pkg");
+    expect(
+      run([{ path: "pkg/src/f.ts", status: "M", ranges: [{ start: 2, end: 2 }] }], join(dir, "pkg"))
+        .error,
+    ).toBeNull();
+    expect(config("pkg")).toMatchObject({ vitest: { pool: "forks" } });
+  });
+
+  it("rejects an old package-local runner even if the repository root has a newer one", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    installFakeStryker(join(dir, "pkg"), "@stryker-mutator/vitest-runner");
+    write("pkg/package.json", JSON.stringify({ devDependencies: { vitest: "5.1.2" } }));
+    write(
+      "pkg/node_modules/@stryker-mutator/vitest-runner/package.json",
+      JSON.stringify({ name: "@stryker-mutator/vitest-runner", version: "10.0.0" }),
+    );
+    canned([], "pkg");
+    expect(
+      run([{ path: "pkg/src/f.ts", status: "M", ranges: [{ start: 2, end: 2 }] }], join(dir, "pkg"))
+        .error,
+    ).toMatchObject({ code: "engine_failed", message: expect.stringContaining("10.1.0") });
   });
 
   it("wraps a JSON config, forcing a fresh run and a private report without touching the user's", () => {
@@ -240,6 +403,22 @@ describe("runStryker", () => {
     expect(run().error).toEqual({
       code: "engine_failed",
       message: "Stryker 10.1.1 failed (exit code 1); see its output above.",
+    });
+  });
+
+  it("adds upgrade guidance when a custom Vitest plugin may resolve elsewhere", () => {
+    installFakeStryker(dir, "@stryker-mutator/vitest-runner");
+    write(
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "vitest", plugins: ["./other-runner.js"] }),
+    );
+    canned([mutant("Killed", 2)]);
+    write("exit-code", "1");
+    expect(run().error).toMatchObject({
+      code: "engine_failed",
+      message: expect.stringContaining(
+        "If Stryker loads a different Vitest runner via plugins, ensure it is @stryker-mutator/vitest-runner 10.1.0 or newer",
+      ),
     });
   });
 
