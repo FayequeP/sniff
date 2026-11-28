@@ -1,0 +1,13 @@
+Sniff: pass
+Kill rate: 100.0% (threshold 80.0%)
+Killed: 22 · Survived: 0 · No coverage: 0 · Excluded: 0
+
+Surviving and uncovered mutants
+- None reported.
+
+Weakening errors
+- None reported.
+
+Verify
+- src/classify.test.ts:15 — weakening_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
+  Test: src/classify.test.ts (dynamic test name)

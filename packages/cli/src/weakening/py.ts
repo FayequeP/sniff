@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import picomatch from "picomatch";
+import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import { type ChangedFile, computeDiff, type FileStatus, GitError, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
 
@@ -58,6 +58,7 @@ export interface PythonWeakeningInput {
   head?: string;
   files: readonly ChangedFile[];
   changedPaths?: readonly string[];
+  budget?: RunBudget;
 }
 
 export interface Discovery {
@@ -149,23 +150,29 @@ export function pythonWeakening({
   head,
   files,
   changedPaths,
+  budget,
 }: PythonWeakeningInput): PythonWeakening {
-  const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`]);
+  budget?.check();
+  const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`], budget);
   const showBytes = (rev: string, path: string) => {
-    const result = spawnSync("git", ["-C", root, "show", `${rev}:${path}`], {
-      maxBuffer: 1 << 28,
-    });
+    const result = spawnWithBudget(
+      "git",
+      ["-C", root, "show", `${rev}:${path}`],
+      { encoding: "latin1", maxBuffer: 1 << 28 },
+      budget,
+    );
     if (result.error || result.status !== 0) {
-      throw new GitError(`git show failed: ${result.stderr?.toString().trim() || result.error}`);
+      throw new GitError(`git show failed: ${result.stderr?.trim() || result.error}`);
     }
-    return result.stdout;
+    return Buffer.from(result.stdout, "latin1");
   };
   const sources: PySource[] = [];
   const read = (path: string) => (head ? show(head, path) : readFileSync(join(root, path), "utf8"));
   const optional = (load: (path: string) => string) => (path: string) => {
     try {
       return load(path);
-    } catch {
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
       return null;
     }
   };
@@ -176,20 +183,58 @@ export function pythonWeakening({
         return content === null ? [] : [[path, content]];
       }),
     );
+  const configsAt = (rev: string) => {
+    const load = optional((path) => show(rev, path));
+    try {
+      const run = spawnWithBudget(
+        "git",
+        ["-C", root, "-c", "core.quotePath=false", "cat-file", "--batch"],
+        {
+          encoding: "latin1",
+          input: `${PYTEST_CONFIGS.map((path) => `${rev}:${path}`).join("\n")}\n`,
+          maxBuffer: 1 << 28,
+        },
+        budget,
+      );
+      if (run.error || run.status !== 0) throw new Error("git cat-file failed");
+      let offset = 0;
+      const result: Record<string, string> = {};
+      for (const path of PYTEST_CONFIGS) {
+        const end = run.stdout.indexOf("\n", offset);
+        if (end < 0) throw new Error("invalid git cat-file response");
+        const header = run.stdout.slice(offset, end);
+        offset = end + 1;
+        if (header.endsWith(" missing")) continue;
+        const match = /^[\da-f]+ blob (\d+)$/.exec(header);
+        if (!match) throw new Error("invalid git cat-file response");
+        const next = offset + Number(match[1]);
+        if (run.stdout[next] !== "\n") throw new Error("invalid git cat-file response");
+        result[path] = Buffer.from(run.stdout.slice(offset, next), "latin1").toString("utf8");
+        offset = next + 1;
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return configs(load);
+    }
+  };
   const python = files.some((file) => file.path.endsWith(".py") || file.oldPath?.endsWith(".py"));
-  const baseConfigs = python ? configs(optional((path) => show(base, path))) : {};
-  const headConfigs = python ? configs(optional(read)) : {};
+  const baseConfigs = python ? configsAt(base) : {};
+  const headConfigs = python ? (head ? configsAt(head) : configs(optional(read))) : {};
   const discovered = python
-    ? discover({
-        base: baseConfigs,
-        head: headConfigs,
-      })
+    ? discover(
+        {
+          base: baseConfigs,
+          head: headConfigs,
+        },
+        budget,
+      )
     : {};
   if (isScannerError(discovered)) return { findings: [], error: discovered };
   const { base: baseDiscovery = DEFAULT_DISCOVERY, head: headDiscovery = DEFAULT_DISCOVERY } =
     discovered;
   const unverified = Boolean(baseDiscovery.warning || headDiscovery.warning);
-  const paths = changedPaths ?? computeDiff({ cwd: root, base, head }).changedPaths;
+  const paths = changedPaths ?? computeDiff({ cwd: root, base, head, budget }).changedPaths;
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -243,14 +288,12 @@ export function pythonWeakening({
       detail: warning,
     });
   }
-  const result = analyzePython(sources, [...warnings.values()], {
-    root,
-    originRoot,
-    base,
-    head,
-    paths,
-    files,
-  });
+  const result = analyzePython(
+    sources,
+    [...warnings.values()],
+    { root, originRoot, base, head, paths, files },
+    budget,
+  );
   if (!unverified) return result;
   return {
     ...result,
@@ -278,22 +321,27 @@ export function isCollected(path: string, discovery: Discovery): boolean {
 
 export function discover(
   sides: Record<string, Record<string, string>>,
+  budget?: RunBudget,
 ): Record<string, Discovery> | VerdictError {
-  return runScanner<Record<string, Discovery>>({ configs: sides });
+  return runScanner<Record<string, Discovery>>({ configs: sides }, budget);
 }
 
 export function analyzePython(
   sources: readonly PySource[],
   extra: readonly WeakeningFinding[] = [],
-  proof?: ProofSnapshot,
+  proofOrBudget?: ProofSnapshot | RunBudget,
+  budget?: RunBudget,
 ): PythonWeakening {
+  const proof = proofOrBudget instanceof RunBudget ? undefined : proofOrBudget;
+  const runBudget = proofOrBudget instanceof RunBudget ? proofOrBudget : budget;
+  runBudget?.check();
   const findings = [
     ...extra,
     ...sources.flatMap((source) => (source.kind === "config" ? configFindings(source) : [])),
   ];
   const tests = sources.filter((source) => source.kind === "test");
   if (tests.length > 0) {
-    const scanned = scan(tests, proof);
+    const scanned = scan(tests, proof, runBudget);
     if ("code" in scanned) return { findings: [], error: scanned };
     findings.push(...testFindings(tests, scanned));
   }
@@ -303,12 +351,14 @@ export function analyzePython(
       a.line - b.line ||
       (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
   );
+  runBudget?.check();
   return { findings, error: null };
 }
 
 function scan(
   sources: readonly PySource[],
   proof?: ProofSnapshot,
+  budget?: RunBudget,
 ): Map<string, PyTest[] | string> | VerdictError {
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
@@ -333,7 +383,7 @@ function scan(
     ...proof,
     tests: sources.flatMap((source) => [source.path, ...(source.oldPath ? [source.oldPath] : [])]),
   };
-  const scanned = runScanner<{ files: ScanResult[] }>({ files, proof: context });
+  const scanned = runScanner<{ files: ScanResult[] }>({ files, proof: context }, budget);
   if ("code" in scanned) return scanned;
   const results = scanned.files;
   return new Map(
@@ -582,12 +632,13 @@ function isScannerError(value: object): value is VerdictError {
   return typeof (value as { code?: unknown }).code === "string";
 }
 
-function runScanner<T>(request: unknown): T | VerdictError {
-  const run = spawnSync("python3", ["-I", SCANNER], {
-    input: JSON.stringify(request),
-    encoding: "utf8",
-    maxBuffer: 1 << 28,
-  });
+function runScanner<T>(request: unknown, budget?: RunBudget): T | VerdictError {
+  const run = spawnWithBudget(
+    "python3",
+    ["-I", SCANNER],
+    { input: JSON.stringify(request), encoding: "utf8", maxBuffer: 1 << 28 },
+    budget,
+  );
   if (run.error) {
     const missing = (run.error as NodeJS.ErrnoException).code === "ENOENT";
     return {

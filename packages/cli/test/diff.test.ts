@@ -178,6 +178,12 @@ describe("computeDiff", () => {
   it("throws GitError for an unknown base", () => {
     expect(() => computeDiff({ cwd: repo.dir, base: "no-such-ref" })).toThrow(GitError);
   });
+
+  it("rejects an unknown, option-like, or range head", () => {
+    for (const head of ["no-such-ref", "--version", "HEAD...main"]) {
+      expect(() => computeDiff({ cwd: repo.dir, base, head })).toThrow(GitError);
+    }
+  });
 });
 
 describe("parsePatch", () => {

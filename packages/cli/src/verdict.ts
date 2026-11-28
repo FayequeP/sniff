@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { redactSecrets, TRUNCATED } from "./redact.js";
 import { VERSION } from "./version.js";
 
 const count = z.int().nonnegative();
 const lineNumber = z.int().positive();
 const rate = z.number().min(0).max(1);
 
-export const STATUSES = ["pass", "fail", "skipped", "error"] as const;
+export const STATUSES = ["pass", "fail", "skipped", "error", "budget_exceeded"] as const;
 export const ERROR_CODES = [
   "engine_missing",
   "engine_failed",
@@ -200,7 +201,7 @@ export function decideStatus({
   failOnWeakening,
   censusVerified,
 }: StatusInput): Status {
-  if (error) return "error";
+  if (error) return error.code === "budget_exceeded" ? "budget_exceeded" : "error";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
   if (score.killRate === null) {
     return censusVerified || weakening.some((finding) => finding.severity !== "info")
@@ -225,6 +226,20 @@ export interface VerdictInput {
   durationMs: number;
 }
 
+export function serializeVerdict(verdict: Verdict, space?: number): string {
+  return JSON.stringify(
+    verdict,
+    (_key, value: unknown) => {
+      if (typeof value !== "string") return value;
+      const text = Array.from(redactSecrets(value));
+      return text.length > 2_000
+        ? `${text.slice(0, 2_000 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}`
+        : text.join("");
+    },
+    space,
+  );
+}
+
 export function buildVerdict(input: VerdictInput): Verdict {
   const threshold = input.threshold ?? DEFAULT_THRESHOLD;
   const score = computeScore(
@@ -232,7 +247,7 @@ export function buildVerdict(input: VerdictInput): Verdict {
   );
   const weakening = input.weakening ?? [];
   const error = input.error ?? null;
-  return {
+  const verdict: Verdict = {
     schema: "sniff.verdict/v1",
     tool: { name: "sniff", version: VERSION, engines: input.engines ?? {} },
     base: input.base,
@@ -254,6 +269,7 @@ export function buildVerdict(input: VerdictInput): Verdict {
     error,
     durationMs: Math.max(0, Math.round(input.durationMs)),
   };
+  return JSON.parse(serializeVerdict(verdict)) as Verdict;
 }
 
 export function verdictJsonSchema(): Record<string, unknown> {
