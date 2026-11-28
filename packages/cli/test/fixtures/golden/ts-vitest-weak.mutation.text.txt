@@ -1,0 +1,84 @@
+Sniff: fail
+Kill rate: 17.4% (threshold 80.0%)
+Killed: 4 · Survived: 16 · No coverage: 3 · Excluded: 0
+
+Surviving and uncovered mutants
+- src/classify.ts:4 — BlockStatement (no_coverage)
+  Original: "{     throw new RangeError(\"score must be between 0 and 100\");   }"
+  Mutated: "{}"
+- src/classify.ts:4 — ConditionalExpression (survived)
+  Original: "score < 0"
+  Mutated: "false"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:4 — ConditionalExpression (survived)
+  Original: "score < 0 || score > 100"
+  Mutated: "false"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:4 — ConditionalExpression (survived)
+  Original: "score > 100"
+  Mutated: "false"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:4 — EqualityOperator (survived)
+  Original: "score < 0"
+  Mutated: "score <= 0"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:4 — EqualityOperator (survived)
+  Original: "score > 100"
+  Mutated: "score >= 100"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:4 — LogicalOperator (survived)
+  Original: "score < 0 || score > 100"
+  Mutated: "score < 0 && score > 100"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:5 — StringLiteral (no_coverage)
+  Original: "\"score must be between 0 and 100\""
+  Mutated: "\"\""
+- src/classify.ts:7 — ConditionalExpression (survived)
+  Original: "score >= 80"
+  Mutated: "false"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:7 — ConditionalExpression (survived)
+  Original: "score >= 80"
+  Mutated: "true"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:7 — EqualityOperator (survived)
+  Original: "score >= 80"
+  Mutated: "score < 80"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:7 — EqualityOperator (survived)
+  Original: "score >= 80"
+  Mutated: "score > 80"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:7 — StringLiteral (survived)
+  Original: "\"high\""
+  Mutated: "\"\""
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:8 — ConditionalExpression (survived)
+  Original: "score >= 50"
+  Mutated: "false"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:8 — ConditionalExpression (survived)
+  Original: "score >= 50"
+  Mutated: "true"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:8 — EqualityOperator (survived)
+  Original: "score >= 50"
+  Mutated: "score < 50"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:8 — EqualityOperator (survived)
+  Original: "score >= 50"
+  Mutated: "score > 50"
+  Covered by: src/classify.ts (dynamic test name)
+- src/classify.ts:8 — StringLiteral (no_coverage)
+  Original: "\"medium\""
+  Mutated: "\"\""
+- src/classify.ts:9 — StringLiteral (survived)
+  Original: "\"low\""
+  Mutated: "\"\""
+  Covered by: src/classify.ts (dynamic test name)
+
+Weakening errors
+- None reported.
+
+Verify
+- None reported.

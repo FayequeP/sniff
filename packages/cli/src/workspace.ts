@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { BudgetExceeded, type RunBudget } from "./budget.js";
 import { GitError, git } from "./diff.js";
 
 export interface Workspace {
@@ -21,7 +22,9 @@ export function withWorkspace<T>(
   cwd: string,
   head: string | undefined,
   run: (workspace: Workspace) => T,
+  budget?: RunBudget,
 ): T {
+  budget?.check();
   const local = relative(root, realpathSync(cwd));
   if (!head) return run({ root, cwd: join(root, local) });
 
@@ -33,15 +36,24 @@ export function withWorkspace<T>(
   }
   const tree = join(scratch, "tree");
   try {
-    git(root, ["worktree", "add", "--detach", "--quiet", tree, head]);
-    for (const dir of liveNodeModules(root)) mirror(root, tree, dir);
+    git(root, ["worktree", "add", "--detach", "--quiet", tree, head], budget);
+    for (const dir of liveNodeModules(root, budget)) mirror(root, tree, dir);
   } catch (error) {
     try {
-      git(root, ["worktree", "remove", "--force", tree]);
-    } catch {
-      git(root, ["worktree", "prune"]);
+      try {
+        git(root, ["worktree", "remove", "--force", "--force", tree]);
+      } catch {
+        rmSync(scratch, { recursive: true, force: true });
+        git(root, ["worktree", "prune"]);
+      }
+      rmSync(scratch, { recursive: true, force: true });
+    } catch (cleanup) {
+      if (error instanceof BudgetExceeded) {
+        throw new BudgetExceeded(`${error.message} Cleanup failed: ${(cleanup as Error).message}`);
+      }
+      throw new GitError(`Cannot clean up the snapshot at ${tree}: ${(cleanup as Error).message}`);
     }
-    rmSync(scratch, { recursive: true, force: true });
+    if (error instanceof BudgetExceeded) throw error;
     throw new GitError(`Cannot create a snapshot of ${head}: ${(error as Error).message}`);
   }
   const remove = () => {
@@ -56,15 +68,22 @@ export function withWorkspace<T>(
   try {
     result = run({ root: tree, cwd: join(tree, local) });
   } catch (error) {
-    remove();
+    try {
+      remove();
+    } catch (cleanup) {
+      if (error instanceof BudgetExceeded) {
+        throw new BudgetExceeded(`${error.message} Cleanup failed: ${(cleanup as Error).message}`);
+      }
+      throw cleanup;
+    }
     throw error;
   }
   remove();
   return result;
 }
 
-function liveNodeModules(root: string): string[] {
-  return git(root, ["ls-files", "--others", "--directory", "-z"])
+function liveNodeModules(root: string, budget?: RunBudget): string[] {
+  return git(root, ["ls-files", "--others", "--directory", "-z"], budget)
     .split("\0")
     .map((path) => path.replace(/\/$/, ""))
     .filter((path) => {
