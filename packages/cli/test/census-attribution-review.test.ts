@@ -68,6 +68,136 @@ const weakened = supported.replace(" expect(5).toBe(5);", "");
 
 describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) => {
   describe.skipIf(!packages[runner])("real runner", { timeout: 120_000 }, () => {
+    it.skipIf(!libraries.chai).each([
+      ["working", "namespace", true],
+      ["working", "namespace", false],
+      ["working", "destructured", true],
+      ["working", "destructured", false],
+      ["fixed", "namespace", true],
+      ["fixed", "namespace", false],
+      ["fixed", "destructured", true],
+      ["fixed", "destructured", false],
+    ] as const)(
+      "blocks a sibling assertion loss with local Chai (%s, %s, external first: %s)",
+      (mode, binding, externalFirst) => {
+        const repo = createRepo();
+        repos.push(repo);
+        repo.write(".gitignore", "node_modules/\n");
+        repo.write(
+          "package.json",
+          JSON.stringify({
+            private: true,
+            type: runner === "vitest" ? "module" : "commonjs",
+            scripts: { test: runner },
+            devDependencies: { [runner]: "*", chai: "*" },
+          }),
+        );
+        const load = runner === "vitest" ? "await import('chai')" : "require('chai')";
+        const local = binding === "namespace" ? "chai" : "{ assert }";
+        const assertion = binding === "namespace" ? "chai.assert.equal" : "assert.equal";
+        const external = `test('external', ${runner === "vitest" ? "async " : ""}() => { const ${local} = ${load}; ${assertion}(1, 1); });\n`;
+        const source = (subject: string) =>
+          imports(runner) + (externalFirst ? external + subject : subject + external);
+        repo.write("mixed.test.js", source(supported));
+        const base = repo.commit("base");
+        mkdirSync(path.join(repo.dir, "node_modules"));
+        symlinkSync(packages[runner] as string, path.join(repo.dir, "node_modules", runner), "dir");
+        symlinkSync(libraries.chai as string, path.join(repo.dir, "node_modules", "chai"), "dir");
+        repo.write("mixed.test.js", source(weakened));
+        const head = mode === "fixed" ? repo.commit("head") : undefined;
+        const status = repo.git("status", "--porcelain", "--untracked-files=all");
+        const worktrees = repo.git("worktree", "list", "--porcelain");
+        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
+        expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
+        expect(
+          verdict,
+          JSON.stringify({ runner, mode, binding, externalFirst, verdict }),
+        ).toMatchObject({
+          status: "fail",
+          census: { base: { state: "ok" }, head: { state: "ok" } },
+        });
+        for (const [side, count] of [
+          ["base", 2],
+          ["head", 1],
+        ] as const) {
+          const tests = verdict.census?.[side].tests ?? [];
+          expect(tests.find((test) => test.name === "external")).toMatchObject({
+            status: "passed",
+            assertions: null,
+          });
+          expect(tests.find((test) => test.name === "supported")).toMatchObject({
+            status: "passed",
+            assertions: count,
+          });
+        }
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "assertions_removed",
+            severity: "error",
+            test: "supported",
+            detail: "Executed assertions fell from 2 to 1.",
+          }),
+        );
+      },
+    );
+
+    it.skipIf(!libraries.chai)(
+      "scopes repeated direct Chai namespace assertions to their callbacks",
+      () => {
+        const p = project(runner);
+        const async = runner === "vitest" ? "async " : "";
+        const load = runner === "vitest" ? "await import('chai')" : "require('chai')";
+        p.write(
+          "repeated-chai.test.js",
+          `${imports(runner)}test('first', ${async}() => { const chai = ${load}; chai.assert(true); chai.assert.equal(1, 1); }); ${supported} test('second', ${async}() => { const chai = ${load}; chai.assert.strictEqual(1, 1); });`,
+        );
+        expect(p.census("repeated-chai.test.js")).toMatchObject({
+          state: "ok",
+          tests: [
+            { name: "first", status: "passed", assertions: null },
+            { name: "supported", status: "passed", assertions: 2 },
+            { name: "second", status: "passed", assertions: null },
+          ],
+        });
+      },
+    );
+
+    it.skipIf(!libraries.chai)(
+      "keeps the sibling nullable for unsafe Chai namespace references",
+      () => {
+        const p = project(runner);
+        const async = runner === "vitest" ? "async " : "";
+        const load = runner === "vitest" ? "await import('chai')" : "require('chai')";
+        const local = (body: string) =>
+          `test('external', ${async}() => { const chai = ${load}; ${body} });\n${supported}`;
+        const cases: Record<string, string> = {
+          use: local("chai.use(() => {}); chai.assert.equal(1, 1);"),
+          should: local("chai.should(); chai.assert.equal(1, 1);"),
+          computedNamespace: local("chai['assert'].equal(1, 1);"),
+          computedAssert: local("chai.assert['equal'](1, 1);"),
+          optional: local("chai?.assert.equal(1, 1);"),
+          indirect: local("chai.assert.equal.call(null, 1, 1);"),
+          useAfterAssert: local("chai.assert.equal(1, 1); chai.use(() => {});"),
+          escaped: `let shared; test('external', ${async}() => { const chai = ${load}; shared = chai; chai.assert.equal(1, 1); }); test('supported', () => { shared.assert.equal(1, 1); expect(4).toBe(4); expect(5).toBe(5); });`,
+          shared: `${runner === "vitest" ? "import * as chai from 'chai';" : "const chai = require('chai');"} test('external', () => chai.assert.equal(1, 1)); ${supported}`,
+          hook: `${runner === "vitest" ? "import { beforeEach } from 'vitest';" : ""} let chai; beforeEach(${async}() => { chai = ${load}; }); test('external', () => chai.assert.equal(1, 1)); ${supported}`,
+        };
+        for (const [name, source] of Object.entries(cases)) {
+          p.write(`${name}.test.js`, imports(runner) + source);
+          const result = p.census(`${name}.test.js`);
+          expect(result, name).toMatchObject({ state: "ok" });
+          expect(
+            result.tests.map((test) => [test.name, test.status, test.assertions]),
+            name,
+          ).toEqual([
+            ["external", "passed", null],
+            ["supported", "passed", null],
+          ]);
+        }
+      },
+    );
+
     it.each<Mode>(["working", "fixed"])(
       "blocks the same-file loss in both test orders and its moved-file control (%s)",
       (mode) => {

@@ -285,6 +285,7 @@ export function localAssertionProof(file: string, root: string): LocalAssertionP
           continue;
         }
         const bindings = new Set<string>();
+        const chaiNamespaces = new Set<string>();
         const variables = new Set<string>();
         for (const item of statements) {
           if (
@@ -316,7 +317,8 @@ export function localAssertionProof(file: string, root: string): LocalAssertionP
               binding.properties[0].key.type === "Identifier"
                 ? binding.properties[0].key.name
                 : null;
-            if (request === "chai" && property !== "assert") return false;
+            if (request === "chai" && binding.type !== "Identifier" && property !== "assert")
+              return false;
             if (
               request === "power-assert" &&
               binding.type !== "Identifier" &&
@@ -374,6 +376,8 @@ export function localAssertionProof(file: string, root: string): LocalAssertionP
             )
               return false;
             bindings.add(names[0] as string);
+            if (request === "chai" && binding.type === "Identifier")
+              chaiNamespaces.add(binding.name);
             if (!owners.includes(identity)) owners.push(identity);
             continue;
           }
@@ -392,6 +396,21 @@ export function localAssertionProof(file: string, root: string): LocalAssertionP
             return false;
           const root = rootMember(expression.callee);
           if (root.type !== "Identifier" || !bindings.has(root.name)) return false;
+          if (chaiNamespaces.has(root.name)) {
+            const member =
+              expression.callee.type === "MemberExpression" &&
+              expression.callee.object.type === "MemberExpression"
+                ? expression.callee.object
+                : expression.callee;
+            if (
+              member.type !== "MemberExpression" ||
+              member.computed ||
+              member.object !== root ||
+              member.property.type !== "Identifier" ||
+              member.property.name !== "assert"
+            )
+              return false;
+          }
         }
       }
       return true;
