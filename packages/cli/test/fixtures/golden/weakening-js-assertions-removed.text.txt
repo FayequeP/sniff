@@ -1,4 +1,4 @@
-Sniff: pass
+Sniff: fail
 Kill rate: n/a (threshold 80.0%)
 Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
 
@@ -6,7 +6,8 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- None reported.
+- src/math.test.ts:5 — assertions_removed (error): Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.
+  Test: src/math.test.ts (dynamic test name)
 
 Verify
 - src/math.test.ts:5 — assertions_removed (warning): assertions fell from 2 to 1

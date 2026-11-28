@@ -1,5 +1,6 @@
 import type { ChangedFile } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
+import type { AssertionLossProof } from "../weakening/assertion-loss.js";
 import type { CensusCase, CensusRun } from "./types.js";
 
 const identity = (test: { name: string | null; identity?: string }) => test.identity ?? test.name;
@@ -212,6 +213,7 @@ export function compareCensus(
   base: CensusRun,
   head: CensusRun,
   files: readonly ChangedFile[],
+  losses: readonly AssertionLossProof[] = [],
 ): WeakeningFinding[] {
   const matches = matchCensus(base, head, files);
   const { old, current, ambiguous, destination } = matches;
@@ -221,23 +223,77 @@ export function compareCensus(
     test: CensusCase,
     detail: string,
     file = test.file,
+    severity: WeakeningFinding["severity"] = "error",
   ) => {
-    findings.push({ rule, severity: "error", file, line: test.line ?? 1, test: test.name, detail });
+    findings.push({ rule, severity, file, line: test.line ?? 1, test: test.name, detail });
   };
   for (const [before, after] of matches.pairs) {
-    if (
-      before.status === "passed" &&
-      after.status === "passed" &&
-      before.assertions !== null &&
-      before.assertions > 0 &&
-      after.assertions !== null &&
-      after.assertions < before.assertions
-    ) {
-      finding(
-        "assertions_removed",
-        after,
-        `Executed assertions fell from ${before.assertions} to ${after.assertions}.`,
-      );
+    if (before.status === "passed" && after.status === "passed") {
+      const runtimeLoss =
+        before.assertions !== null &&
+        before.assertions > 0 &&
+        after.assertions !== null &&
+        after.assertions < before.assertions;
+      const unique = (run: CensusRun, test: CensusCase) =>
+        run.tests.filter(
+          (candidate) =>
+            candidate.file === test.file &&
+            sameRunner(candidate, test) &&
+            identity(candidate) === identity(test),
+        ).length === 1;
+      const proofMatches = losses.filter((proof) => {
+        if (proof.baseFile !== before.file || proof.file !== after.file) return false;
+        if (proof.language === "js") {
+          if (proof.parameterized) {
+            const within = (
+              line: number | null,
+              registration: AssertionLossProof["registration"],
+            ) =>
+              line !== null &&
+              registration !== undefined &&
+              line >= registration.startLine &&
+              line <= registration.endLine;
+            return (
+              before.runner !== "pytest" &&
+              after.runner !== "pytest" &&
+              before.identity !== undefined &&
+              before.identity === after.identity &&
+              within(before.line, proof.baseRegistration) &&
+              within(after.line, proof.registration)
+            );
+          }
+          return (
+            before.runner !== "pytest" &&
+            after.runner !== "pytest" &&
+            before.identity === proof.identity &&
+            after.identity === proof.identity
+          );
+        }
+        if (before.runner !== "pytest" || after.runner !== "pytest") return false;
+        const nameMatches = (name: string) =>
+          name === proof.identity ||
+          (proof.parameterized === true &&
+            name.startsWith(`${proof.identity}[`) &&
+            name.endsWith("]"));
+        return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
+      });
+      const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
+      if (runtimeLoss || staticLoss) {
+        const detail = runtimeLoss
+          ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${
+              staticLoss
+                ? " The test's static assertion loss is corroborated."
+                : " Static assertion loss could not be verified."
+            }`
+          : "The test's static assertion loss was not corroborated by an observable runtime count drop.";
+        finding(
+          "assertions_removed",
+          after,
+          detail,
+          after.file,
+          runtimeLoss && staticLoss ? "error" : "warning",
+        );
+      }
     }
     if (before.status === "passed" && (after.status === "skipped" || after.status === "todo")) {
       finding(

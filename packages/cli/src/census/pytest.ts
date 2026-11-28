@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -12,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { BudgetExceeded, spawnWithBudget } from "../budget.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const HELPER = fileURLToPath(new URL("../../py/sniff_census.py", import.meta.url));
@@ -42,6 +42,16 @@ function unverified(reason: string): CensusRun {
   return { tests: [], focused: [], state: "unverified", reason };
 }
 
+function removeScratch(directory: string, expired?: BudgetExceeded): void {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+  } catch (error) {
+    if (expired)
+      throw new BudgetExceeded(`${expired.message} Cleanup failed: ${(error as Error).message}`);
+    throw error;
+  }
+}
+
 function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
@@ -50,6 +60,7 @@ function inside(parent: string, child: string): boolean {
 export function runPytestCensus(
   request: CensusRequest,
 ): CensusRun & { consideredFiles?: string[] } {
+  request.budget?.check();
   if (request.files.length === 0) return { tests: [], focused: [], state: "ok", reason: null };
 
   let root: string;
@@ -94,6 +105,7 @@ export function runPytestCensus(
   }
 
   let scratch: string | undefined;
+  let expired: BudgetExceeded | undefined;
   try {
     scratch = mkdtempSync(join(tmpdir(), "sniff-pytest-census-"));
     const output = join(scratch, "report.json");
@@ -113,20 +125,26 @@ export function runPytestCensus(
     if (venv && !existsSync(python)) {
       return unverified("pytest virtual environment has no usable Python interpreter");
     }
-    const result = spawnSync(python, [HELPER, output, root, originRoot, scratch, ...files], {
-      cwd,
-      encoding: "utf8",
-      env: { ...process.env, PYTHONPYCACHEPREFIX: join(scratch, "bytecode") },
-      timeout: 300_000,
-      killSignal: "SIGKILL",
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const result = spawnWithBudget(
+      python,
+      [HELPER, output, root, originRoot, scratch, ...files],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, PYTHONPYCACHEPREFIX: join(scratch, "bytecode") },
+        timeout: 300_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      request.budget,
+    );
     if (result.error || result.signal || result.status !== 0) {
       return unverified(
         "pytest could not start or complete; check the project's Python environment",
       );
     }
     const parsed = reportSchema.safeParse(JSON.parse(readFileSync(output, "utf8")) as unknown);
+    request.budget?.check();
     if (!parsed.success) return unverified("pytest returned an invalid census report");
     const report = parsed.data;
     const selected = new Set(request.files);
@@ -144,9 +162,13 @@ export function runPytestCensus(
       return unverified("pytest returned inconsistent census evidence");
     }
     return report;
-  } catch {
+  } catch (error) {
+    if (error instanceof BudgetExceeded) {
+      expired = error;
+      throw error;
+    }
     return unverified("pytest census report could not be read");
   } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    if (scratch) removeScratch(scratch, expired);
   }
 }

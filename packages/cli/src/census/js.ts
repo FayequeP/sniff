@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -14,12 +13,42 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
+import { type CensusFacts, scanCensusFacts } from "../weakening/js.js";
 import { safeJestTransform } from "./jest-transform.js";
-import { assertionEvidence, matchAssertionEvidence } from "./js-attribution.js";
+import { matchCensusFacts, readCensusModule } from "./js-attribution.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const helper = (name: string) => fileURLToPath(new URL(`../../census/${name}`, import.meta.url));
 const nonnegative = z.number().int().nonnegative().safe();
+const factSchema = z.object({
+  tests: z.array(
+    z.object({
+      identity: z.string().nullable(),
+      registration: z
+        .object({
+          startLine: z.number().int().positive().safe(),
+          endLine: z.number().int().positive().safe(),
+        })
+        .refine((range) => range.startLine <= range.endLine)
+        .nullable(),
+      unsupported: z.boolean(),
+    }),
+  ),
+  unknownRegistrations: z.boolean(),
+  collectionUnsupported: z.boolean(),
+  onlyAfterAllUnsupported: z.boolean(),
+  sourceWrites: z.array(z.string().refine(path.isAbsolute)).nullable(),
+});
+const factWorker = `
+import { readFileSync } from 'node:fs';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const { scanCensusFacts } = await import(input.analyzer);
+const { readCensusModule } = await import(input.resolver);
+const facts = scanCensusFacts(input.source, input.file, input.cwd,
+  specifier => readCensusModule(input.file, input.cwd, specifier));
+process.stdout.write(JSON.stringify(facts));
+`;
 const location = z.object({ line: z.number().int().positive() }).nullable().optional();
 const vitestReport = z.object({
   suiteAssertionFailed: z.boolean(),
@@ -111,19 +140,40 @@ function unverified(reason: string): CensusRun {
   return { tests: [], focused: [], state: "unverified", reason };
 }
 
+function removeScratch(directory: string, expired?: BudgetExceeded): void {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+  } catch (error) {
+    if (expired)
+      throw new BudgetExceeded(`${expired.message} Cleanup failed: ${(error as Error).message}`);
+    throw error;
+  }
+}
+
 function readJson(file: string): unknown {
   return JSON.parse(readFileSync(file, "utf8")) as unknown;
 }
 
-function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
-  return spawnSync(process.execPath, [command, ...args], {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 16 * 1024 * 1024,
-    killSignal: "SIGKILL",
-  });
+function run(
+  command: string,
+  args: string[],
+  cwd: string,
+  budget?: RunBudget,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  return spawnWithBudget(
+    process.execPath,
+    [command, ...args],
+    {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 120_000,
+      maxBuffer: 16 * 1024 * 1024,
+      killSignal: "SIGKILL",
+    },
+    budget,
+  );
 }
 
 function within(root: string, file: string): boolean {
@@ -164,9 +214,65 @@ function canonicalWriteTarget(target: string): string | null {
   }
 }
 
-function sourceEvidence(file: string, cwd: string) {
-  const fallback = assertionEvidence(file, cwd);
-  let writes: string[] | null = fallback?.sourceWrites === null ? null : [];
+function scanFacts(
+  source: string,
+  file: string,
+  cwd: string,
+  budget?: RunBudget,
+): CensusFacts | null {
+  const direct = () =>
+    scanCensusFacts(source, file, cwd, (specifier) => readCensusModule(file, cwd, specifier));
+  if (!budget) return direct();
+  budget.check();
+  if (import.meta.url.endsWith(".ts")) {
+    let compiled = false;
+    try {
+      const dependencies = [
+        ["./js-attribution.ts", "../../dist/census/js-attribution.js"],
+        ["../weakening/js.ts", "../../dist/weakening/js.js"],
+        ["../budget.ts", "../../dist/budget.js"],
+        ["../diff.ts", "../../dist/diff.js"],
+      ];
+      compiled = !dependencies.some(
+        ([input, output]) =>
+          statSync(new URL(input ?? "", import.meta.url)).mtimeMs >
+          statSync(new URL(output ?? "", import.meta.url)).mtimeMs,
+      );
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+    }
+    if (!compiled) {
+      const result = direct();
+      budget.check();
+      return result;
+    }
+  }
+  const result = spawnWithBudget(
+    process.execPath,
+    ["--input-type=module", "--eval", factWorker],
+    {
+      cwd,
+      encoding: "utf8",
+      input: JSON.stringify({
+        source,
+        file,
+        cwd,
+        analyzer: new URL("../../dist/weakening/js.js", import.meta.url).href,
+        resolver: new URL("../../dist/census/js-attribution.js", import.meta.url).href,
+      }),
+      maxBuffer: 16 * 1024 * 1024,
+    },
+    budget,
+  );
+  if (result.error || result.status !== 0) throw result.error ?? new Error("Census scan failed");
+  const parsed = factSchema.nullable().safeParse(JSON.parse(result.stdout) as unknown);
+  return parsed.success ? parsed.data : null;
+}
+
+function sourceEvidence(file: string, cwd: string, budget?: RunBudget) {
+  const source = readFileSync(file, "utf8");
+  const fallback = scanFacts(source, file, cwd, budget);
+  let writes: string[] | null = !fallback || fallback.sourceWrites === null ? null : [];
   for (const target of fallback?.sourceWrites ?? []) {
     const resolved = canonicalWriteTarget(target);
     if (!resolved) {
@@ -175,7 +281,7 @@ function sourceEvidence(file: string, cwd: string) {
     }
     writes?.push(resolved);
   }
-  return { fallback, writes, realFile: realpathSync(file), source: readFileSync(file, "utf8") };
+  return { fallback, writes, realFile: realpathSync(file), source };
 }
 
 function mayWriteSource(
@@ -185,7 +291,12 @@ function mayWriteSource(
   return Boolean(evidence && (evidence.writes === null || evidence.writes.includes(file)));
 }
 
-function runVitest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
+function runVitest(
+  cwd: string,
+  files: Map<string, string>,
+  directory: string,
+  budget?: RunBudget,
+): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const pkgPath = require.resolve("vitest/package.json");
   const pkg = z.object({ version: z.string() }).parse(readJson(pkgPath));
@@ -196,8 +307,10 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
   const setup = helper("vitest-setup.mjs");
   if (!existsSync(driver) || !existsSync(setup))
     return unverified("Vitest census helpers are missing");
-  const evidence = new Map([...files.keys()].map((file) => [file, sourceEvidence(file, cwd)]));
-  const result = run(driver, [], cwd, {
+  const evidence = new Map(
+    [...files.keys()].map((file) => [file, sourceEvidence(file, cwd, budget)]),
+  );
+  const result = run(driver, [], cwd, budget, {
     ...process.env,
     SNIFF_CENSUS_INPUT: JSON.stringify({
       runner: require.resolve("vitest/node"),
@@ -246,15 +359,14 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
     const fileTests = parsed.data.tests.filter((test) => test.file === file);
     const source = evidence.get(file);
     const realFile = source?.realFile ?? file;
-    const masks = matchAssertionEvidence(
+    const masks = matchCensusFacts(
       source?.fallback ?? null,
       fileTests.map((test) => ({
         identity: test.identity,
-        status: test.status,
+        line: test.line,
         unsupported:
           test.nativeAssertionDuringTest || (test.status === "passed" && test.assertions === null),
       })),
-      "vitest",
     );
     const runtimeOwners = new Set(
       fileTests
@@ -271,11 +383,10 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
       !sourceUnchanged(file, source.source) ||
       mayWriteSource(source, realFile) ||
       (fileTests.some((test) => test.unattributedNativeAssertion) &&
-        !source?.fallback?.collectionUnsupported) ||
+        !source?.fallback?.collectionUnsupported &&
+        !source?.fallback?.onlyAfterAllUnsupported) ||
       [...evidence.entries()].some(
-        ([other, item]) =>
-          other !== file &&
-          (item.fallback?.crossFileSafe === false || mayWriteSource(item, realFile)),
+        ([other, item]) => other !== file && mayWriteSource(item, realFile),
       );
     for (const [index, test] of fileTests.entries()) {
       tests.push({
@@ -285,8 +396,7 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
         status: test.status,
         assertions:
           unobservable ||
-          masks.owners.has(index) ||
-          masks.unreliable.has(index) ||
+          masks.has(index) ||
           runtimeOwners.has(test.identity) ||
           test.status !== "passed"
             ? null
@@ -308,7 +418,12 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
   };
 }
 
-function runJest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
+function runJest(
+  cwd: string,
+  files: Map<string, string>,
+  directory: string,
+  budget?: RunBudget,
+): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const binary = require.resolve("jest/bin/jest");
   const jestRequire = createRequire(binary);
@@ -316,10 +431,12 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
   try {
     standardEnvironment = jestRequire.resolve("jest-environment-node");
   } catch {}
-  const evidence = new Map([...files.keys()].map((file) => [file, sourceEvidence(file, cwd)]));
+  const evidence = new Map(
+    [...files.keys()].map((file) => [file, sourceEvidence(file, cwd, budget)]),
+  );
   const cacheDirectory = path.join(directory, "jest-cache");
   const cacheOptions = ["--no-cache", `--cacheDirectory=${cacheDirectory}`];
-  const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd);
+  const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd, budget);
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
@@ -383,6 +500,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       ...files.keys(),
     ],
     cwd,
+    budget,
     {
       ...process.env,
       SNIFF_CENSUS_ENVIRONMENT: project.testEnvironment,
@@ -449,8 +567,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
     const otherSourcesSafe = [...evidence.entries()].every(
       ([name, item]) =>
         name === file.name ||
-        (item.fallback?.crossFileSafe !== false &&
-          !mayWriteSource(item, fileEvidence.realFile) &&
+        (!mayWriteSource(item, fileEvidence.realFile) &&
           initialTransforms.get(name) &&
           transformSafe(name) &&
           sourceUnchanged(name, item.source)),
@@ -473,18 +590,17 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       !project.resolver &&
       !existsSync(path.join(directory, "unsupported-all")) &&
       !existsSync(path.join(directory, `unsupported-${key}`));
-    const masks = matchAssertionEvidence(
+    const masks = matchCensusFacts(
       fallback,
       file.assertionResults.map((test) => ({
         identity: JSON.stringify([...test.ancestorTitles, test.title]),
-        status: test.status === "pending" ? "skipped" : test.status,
+        line: test.location?.line ?? null,
         unsupported:
           observation.data.nativeAssertionTests.includes(
             JSON.stringify([...test.ancestorTitles, test.title]),
           ) ||
           (test.status === "passed" && test.numPassingAsserts === undefined),
       })),
-      "jest",
     );
     for (const item of observation.data.focused)
       focused.push({ file: repoFile, ...item, line: null });
@@ -503,8 +619,7 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
           assertionCountsSupported &&
           observation.data.nativeInstrumentation &&
           attributable &&
-          !masks.owners.has(index) &&
-          !masks.unreliable.has(index) &&
+          !masks.has(index) &&
           !observation.data.nativeAssertionTests.includes(
             JSON.stringify([...test.ancestorTitles, test.title]),
           ) &&
@@ -554,7 +669,9 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
 
 export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest" }): CensusRun {
   let directory: string | undefined;
+  let expired: BudgetExceeded | undefined;
   try {
+    request.budget?.check();
     const root = realpathSync(request.root);
     const cwd = realpathSync(request.cwd);
     if (!within(root, cwd) || !statSync(cwd).isDirectory())
@@ -601,12 +718,19 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
     }
     if (!files.size) return { tests: [], focused: [], state: "ok", reason: null };
     directory = mkdtempSync(path.join(tmpdir(), "sniff-js-census-"));
-    return request.runner === "vitest"
-      ? runVitest(cwd, files, directory)
-      : runJest(cwd, files, directory);
-  } catch {
+    const result =
+      request.runner === "vitest"
+        ? runVitest(cwd, files, directory, request.budget)
+        : runJest(cwd, files, directory, request.budget);
+    request.budget?.check();
+    return result;
+  } catch (error) {
+    if (error instanceof BudgetExceeded) {
+      expired = error;
+      throw error;
+    }
     return unverified("Runner, configuration, files, or census evidence could not be accessed");
   } finally {
-    if (directory) rmSync(directory, { recursive: true, force: true });
+    if (directory) removeScratch(directory, expired);
   }
 }

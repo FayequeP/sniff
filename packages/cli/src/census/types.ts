@@ -1,3 +1,5 @@
+import type { RunBudget } from "../budget.js";
+
 export interface CensusCase {
   file: string;
   name: string;
@@ -29,4 +31,5 @@ export interface CensusRequest {
   cwd: string;
   files: readonly string[];
   originRoot?: string;
+  budget?: RunBudget;
 }

@@ -575,6 +575,19 @@ describe("Jest transformer configuration", () => {
         expect(compareCensus(base, head, [])).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
+            severity: "warning",
+            test: "example",
+          }),
+        );
+        const syntheticProof = {
+          baseFile: "src/example.test.ts",
+          file: "src/example.test.ts",
+          language: "js",
+          identity: JSON.stringify(["example"]),
+        } as const;
+        expect(compareCensus(base, head, [], [syntheticProof])).toContainEqual(
+          expect.objectContaining({
+            rule: "assertions_removed",
             severity: "error",
             test: "example",
           }),
@@ -632,6 +645,19 @@ describe("Jest transformer configuration", () => {
           expect(base, profile).toMatchObject({ state: "ok", tests: [{ assertions: 2 }] });
           expect(head, profile).toMatchObject({ state: "ok", tests: [{ assertions: 1 }] });
           expect(compareCensus(base, head, []), profile).toContainEqual(
+            expect.objectContaining({
+              rule: "assertions_removed",
+              severity: "warning",
+              test: "example",
+            }),
+          );
+          const syntheticProof = {
+            baseFile: "src/example.test.ts",
+            file: "src/example.test.ts",
+            language: "js",
+            identity: JSON.stringify(["example"]),
+          } as const;
+          expect(compareCensus(base, head, [], [syntheticProof]), profile).toContainEqual(
             expect.objectContaining({
               rule: "assertions_removed",
               severity: "error",

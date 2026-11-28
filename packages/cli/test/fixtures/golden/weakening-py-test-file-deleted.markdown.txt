@@ -21,10 +21,11 @@ Surviving or uncovered mutants — add a test that kills each one:
 - None reported.
 
 Weakening errors — restore the test or justify the change:
-- tests/test_misc.py:1 test_file_deleted: test file tests/test_misc.py was deleted
+- tests/test_misc.py:4 test_deleted: The test was present in the base census but absent at head.
+  Test: tests/test_misc.py (dynamic test name)
 
 Verify warnings and informational findings:
-- None reported.
+- tests/test_misc.py:1 test_file_deleted (warning): test file tests/test_misc.py was deleted
 
 Run Sniff again after the changes. Done means status "pass".</pre>
 </details>
@@ -33,7 +34,8 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - None reported.
 
 ## Weakening errors
-- tests/test\_misc.py:1 — test\_file\_deleted (error): test file tests/test\_misc.py was deleted
+- tests/test\_misc.py:4 — test\_deleted (error): The test was present in the base census but absent at head.
+  - Test: tests/test\_misc.py (dynamic test name)
 
 ## Verify
-- None reported.
+- tests/test\_misc.py:1 — test\_file\_deleted (warning): test file tests/test\_misc.py was deleted

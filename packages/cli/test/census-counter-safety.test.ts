@@ -6,6 +6,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runJsCensus } from "../src/census/js.js";
+import { runCheck } from "../src/check.js";
+import { createRepo } from "./helpers/repo.js";
 
 const jest = process.env.SNIFF_TEST_JEST;
 const require = createRequire(import.meta.url);
@@ -35,6 +37,57 @@ function project(runner: "jest" | "vitest" = "jest") {
     return runJsCensus({ runner, root, cwd: root, files: ["counter.test.js"] });
   };
   return { root, run };
+}
+
+function expectWarningOnly(
+  baseSource: string,
+  headSource: string,
+  test: string,
+  baseCounts: [string, number | null][],
+  headCounts: [string, number | null][],
+) {
+  const repo = createRepo();
+  roots.push(repo.dir);
+  repo.write(".gitignore", "node_modules/\n");
+  repo.write(
+    "package.json",
+    JSON.stringify({
+      type: "commonjs",
+      scripts: { test: "jest" },
+      devDependencies: { jest: "*" },
+    }),
+  );
+  repo.write("counter.test.js", baseSource);
+  const base = repo.commit("base");
+  mkdirSync(path.join(repo.dir, "node_modules"));
+  symlinkSync(jest as string, path.join(repo.dir, "node_modules", "jest"), "dir");
+  repo.write("counter.test.js", headSource);
+  for (const mode of ["working", "fixed"] as const) {
+    const head = mode === "fixed" ? repo.commit("head") : undefined;
+    const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+    expect(verdict, `${mode}: ${JSON.stringify(verdict)}`).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(verdict.census?.base.tests.map(({ name, assertions }) => [name, assertions])).toEqual(
+      baseCounts,
+    );
+    expect(verdict.census?.head.tests.map(({ name, assertions }) => [name, assertions])).toEqual(
+      headCounts,
+    );
+    expect(verdict.weakening).toContainEqual(
+      expect.objectContaining({
+        rule: "assertions_removed",
+        severity: "warning",
+        test,
+        detail: expect.stringContaining("Static assertion loss could not be verified"),
+      }),
+    );
+    expect(verdict.weakening).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
+  }
 }
 
 describe.each(["vitest", "jest"] as const)(
@@ -198,11 +251,30 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
       expect(result.tests.map(({ name, assertions }) => ({ name, assertions }))).toEqual([
         { name: "independent", assertions: 2 },
         { name: "suite inside", assertions: 1 },
-        { name: "fast", assertions: deferred ? null : 1 },
-        { name: "slow", assertions: deferred ? null : 1 },
-        { name: "tail", assertions: deferred ? null : 1 },
+        { name: "fast", assertions: 1 },
+        { name: "slow", assertions: deferred ? 2 : 1 },
+        { name: "tail", assertions: 1 },
       ]);
     }
+    expectWarningOnly(
+      source(true),
+      source(false),
+      "slow",
+      [
+        ["independent", 2],
+        ["suite inside", 1],
+        ["fast", 1],
+        ["slow", 2],
+        ["tail", 1],
+      ],
+      [
+        ["independent", 2],
+        ["suite inside", 1],
+        ["fast", 1],
+        ["slow", 1],
+        ["tail", 1],
+      ],
+    );
   });
 
   it("ignores an afterAll hook in a suite inactive due to focus", () => {
@@ -220,7 +292,7 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
 
   it("scopes afterAll leakage across skipped cases even with an ordinary import", () => {
     const p = project();
-    const result = p.run(`
+    const source = `
       const { basename } = require('node:path');
       function leak() { expect(1).toBe(1); }
       test('independent', () => expect(basename('/a/b')).toBe('b'));
@@ -232,33 +304,71 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
       test.todo('todo');
       test('next', () => expect(1).toBe(1));
       test('later', () => expect(1).toBe(1));
-    `);
+    `;
+    const result = p.run(source);
     expect(result.state).toBe("ok");
     expect(result.tests.map(({ name, assertions }) => ({ name, assertions }))).toEqual([
       { name: "independent", assertions: 1 },
       { name: "suite inside", assertions: 1 },
       { name: "skip", assertions: null },
       { name: "todo", assertions: null },
-      { name: "next", assertions: null },
+      { name: "next", assertions: 2 },
       { name: "later", assertions: 1 },
     ]);
+    expectWarningOnly(
+      source,
+      source.replace("afterAll(leak);", "afterAll(() => {});"),
+      "next",
+      [
+        ["independent", 1],
+        ["suite inside", 1],
+        ["skip", null],
+        ["todo", null],
+        ["next", 2],
+        ["later", 1],
+      ],
+      [
+        ["independent", 1],
+        ["suite inside", 1],
+        ["skip", null],
+        ["todo", null],
+        ["next", 1],
+        ["later", 1],
+      ],
+    );
   });
 
   it("scopes deferred expectation leakage after an ordinary import", () => {
     const p = project();
-    const result = p.run(`
+    const source = `
       const { basename } = require('node:path');
       function leak() { expect(1).toBe(1); }
       test('independent', () => expect(basename('/a/b')).toBe('b'));
       test('producer', () => { setTimeout(leak, 5); expect(1).toBe(1); });
       test('later', async () => { await new Promise(resolve => setTimeout(resolve, 30)); expect(1).toBe(1); });
-    `);
+    `;
+    const result = p.run(source);
     expect(result.state).toBe("ok");
     expect(result.tests.map(({ name, assertions }) => ({ name, assertions }))).toEqual([
       { name: "independent", assertions: 1 },
-      { name: "producer", assertions: null },
-      { name: "later", assertions: null },
+      { name: "producer", assertions: 1 },
+      { name: "later", assertions: 2 },
     ]);
+    expectWarningOnly(
+      source,
+      source.replace("setTimeout(leak, 5); ", ""),
+      "later",
+      [
+        ["independent", 1],
+        ["producer", 1],
+        ["later", 2],
+      ],
+      [
+        ["independent", 1],
+        ["producer", 1],
+        ["later", 1],
+      ],
+    );
   });
 
   it("does not charge a successful afterAll expectation to the next test", () => {
@@ -283,10 +393,34 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
       expect(result.tests.find((test) => test.name === "suite first")?.assertions).toBe(1);
       expect(result.tests.find((test) => test.name === "later independent")?.assertions).toBe(2);
     }
-    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
+    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBe(2);
     expect(head.tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "warning", test: "sibling" }),
+    );
     expect(compareCensus(base, head, [])).not.toContainEqual(
-      expect.objectContaining({ rule: "assertions_removed", test: "sibling" }),
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
+    expectWarningOnly(
+      source("expect(1).toBe(1);"),
+      source(""),
+      "sibling",
+      [
+        ["independent", 2],
+        ["suite first", 1],
+        ["inactive", null],
+        ["future", null],
+        ["sibling", 2],
+        ["later independent", 2],
+      ],
+      [
+        ["independent", 2],
+        ["suite first", 1],
+        ["inactive", null],
+        ["future", null],
+        ["sibling", 1],
+        ["later independent", 2],
+      ],
     );
   });
 
@@ -307,9 +441,28 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
     for (const result of [base, head]) {
       expect(result.tests.find((test) => test.name === "independent")?.assertions).toBe(2);
     }
-    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
+    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBe(2);
+    expect(head.tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "warning", test: "sibling" }),
+    );
     expect(compareCensus(base, head, [])).not.toContainEqual(
-      expect.objectContaining({ rule: "assertions_removed", test: "sibling" }),
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
+    expectWarningOnly(
+      source("setTimeout(() => expect(1).toBe(1), 5);"),
+      source(""),
+      "sibling",
+      [
+        ["independent", 2],
+        ["producer", 1],
+        ["sibling", 2],
+      ],
+      [
+        ["independent", 2],
+        ["producer", 1],
+        ["sibling", 1],
+      ],
     );
   });
 
@@ -330,12 +483,32 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
     const head = p.run(source(60));
     expect(base.state).toBe("ok");
     expect(head.state).toBe("ok");
-    for (const result of [base, head]) {
-      expect(result.tests.find((test) => test.name === "producer")?.assertions).toBeNull();
-      expect(result.tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
-    }
+    expect(base.tests.find((test) => test.name === "producer")?.assertions).toBe(2);
+    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
+    expect(head.tests.find((test) => test.name === "producer")?.assertions).toBe(1);
+    expect(head.tests.find((test) => test.name === "sibling")?.assertions).toBe(2);
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({
+        rule: "assertions_removed",
+        severity: "warning",
+        test: "producer",
+      }),
+    );
     expect(compareCensus(base, head, [])).not.toContainEqual(
-      expect.objectContaining({ rule: "assertions_removed" }),
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
+    expectWarningOnly(
+      source(5),
+      source(60),
+      "producer",
+      [
+        ["producer", 2],
+        ["sibling", 1],
+      ],
+      [
+        ["producer", 1],
+        ["sibling", 2],
+      ],
     );
   });
 
@@ -363,9 +536,28 @@ describe.skipIf(!jest)("Jest assertion counter ownership", { timeout: 120_000 },
     for (const result of [base, head]) {
       expect(result.tests.find((test) => test.name === "independent")?.assertions).toBe(2);
     }
-    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
+    expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBe(2);
+    expect(head.tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "warning", test: "sibling" }),
+    );
     expect(compareCensus(base, head, [])).not.toContainEqual(
-      expect.objectContaining({ rule: "assertions_removed", test: "sibling" }),
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
+    expectWarningOnly(
+      source("later();"),
+      source(""),
+      "sibling",
+      [
+        ["independent", 2],
+        ["producer", 1],
+        ["sibling", 2],
+      ],
+      [
+        ["independent", 2],
+        ["producer", 1],
+        ["sibling", 1],
+      ],
     );
   });
 
@@ -446,10 +638,15 @@ describe("Vitest assertion result integrity", { timeout: 120_000 }, () => {
       import { run } from './helper.js';
       const wrapped = () => run();
       test('escaped', () => { const value = wrapped(); expect(value).toBeDefined(); });
+      test('ordinary', () => { const value = run(); expect(value).toBeDefined(); });
       test('independent', () => expect(1).toBe(1));
     `);
     expect(result.state).toBe("ok");
-    expect(result.tests.map((test) => test.assertions)).toEqual([1, 1]);
+    expect(result.tests.map(({ name, assertions }) => ({ name, assertions }))).toEqual([
+      { name: "escaped", assertions: null },
+      { name: "ordinary", assertions: 1 },
+      { name: "independent", assertions: 1 },
+    ]);
   });
 
   it("retains a concurrent local-expect loss beside a serial unsupported assertion", () => {

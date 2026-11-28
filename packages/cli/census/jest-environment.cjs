@@ -32,10 +32,11 @@ module.exports = class CensusEnvironment extends Base {
     let setupObserved = false;
     let nativeAssertion = nativeBeforeEnvironment;
     let activeTest;
+    let activeHook;
     const nativeAssertionTests = new Set();
     const observeUnsupported = () => {
       if (activeTest) nativeAssertionTests.add(activeTest);
-      else nativeAssertion = true;
+      else if (activeHook !== "afterAll") nativeAssertion = true;
     };
     const nativeInstrumentation = typeof registerHooks === "function";
     const hooks = nativeInstrumentation
@@ -94,6 +95,8 @@ module.exports = class CensusEnvironment extends Base {
     };
     let observation;
     this.handleTestEvent = (event, state) => {
+      if (event.name === "hook_start") activeHook = event.hook.type;
+      if (event.name === "hook_success" || event.name === "hook_failure") activeHook = undefined;
       if (event.name === "test_fn_start") {
         const names = [event.test.name];
         let parent = event.test.parent;

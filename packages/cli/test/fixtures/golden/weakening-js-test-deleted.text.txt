@@ -6,8 +6,9 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- src/math.test.ts:10 — test_deleted (error): test removed and not found renamed or moved in a changed test file
+- src/math.test.ts:10 — test_deleted (error): The test was present in the base census but absent at head.
   Test: src/math.test.ts (dynamic test name)
 
 Verify
-- None reported.
+- src/math.test.ts:10 — test_deleted (warning): test removed and not found renamed or moved in a changed test file
+  Test: src/math.test.ts (dynamic test name)

@@ -423,6 +423,7 @@ class ProofSnapshot:
         self.environments = {}
         self.environment = None
         self.unsafe_tests = None
+        self.unsafe_loss_tests = None
         self.ordinary = True
         if not config:
             return
@@ -554,25 +555,31 @@ class ProofSnapshot:
                     return True
         return False
 
-    def other_tests_unsafe(self, path):
+    def other_tests_unsafe(self, path, loss=False):
         if not self.config:
             return False
-        if self.unsafe_tests is None:
-            self.unsafe_tests = set()
+        field = "unsafe_loss_tests" if loss else "unsafe_tests"
+        unsafe_tests = getattr(self, field)
+        if unsafe_tests is None:
+            unsafe_tests = set()
             files = {item["path"]: item for item in self.config["files"]}
             for test in set(self.config.get("tests", [])):
                 item = files.get(test)
                 if not item or item["status"] != "M":
-                    self.unsafe_tests.add(test)
+                    unsafe_tests.add(test)
                     continue
                 try:
                     old = self.source(test, self.config["base"])
                     new = self.source(test, self.config.get("head"))
-                    if unsafe_dynamic(old) or unsafe_dynamic(new) or test_context(old) != test_context(new):
-                        self.unsafe_tests.add(test)
+                    if (
+                        unsafe_dynamic(old) or unsafe_dynamic(new)
+                        or test_context(old, loss) != test_context(new, loss)
+                    ):
+                        unsafe_tests.add(test)
                 except (OSError, ValueError, UnicodeError, SyntaxError, RecursionError, subprocess.SubprocessError):
-                    self.unsafe_tests.add(test)
-        return bool(self.unsafe_tests - {path})
+                    unsafe_tests.add(test)
+            setattr(self, field, unsafe_tests)
+        return bool(unsafe_tests - {path})
 
     def select_environment(self, path):
         if not self.config or not path:
@@ -708,7 +715,7 @@ def local_names(fn):
     return names
 
 
-def subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dynamic, setup_names):
+def subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dynamic, setup_names, parameter_names=frozenset()):
     if not snapshot.ordinary or dynamic:
         return False
     arguments = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
@@ -764,6 +771,8 @@ def subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dyn
         if name in local:
             continue
         if name in arguments:
+            if name in parameter_names:
+                continue
             if name == "self":
                 return False
             found = module_bindings.get(name, [])
@@ -902,7 +911,54 @@ def sibling_context(fn):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def test_context(tree):
+def loss_sibling_context(fn, fallback=None):
+    fallback = sibling_context(fn) if fallback is None else fallback
+    if fallback == "inert":
+        return fallback
+    if (
+        not isinstance(fn, ast.FunctionDef) or fn.decorator_list
+        or fn.args.posonlyargs or fn.args.args or fn.args.kwonlyargs
+        or fn.args.vararg or fn.args.kwarg or fn.returns is not None
+        or getattr(fn, "type_params", [])
+    ):
+        return fallback
+
+    def literal(node):
+        if isinstance(node, ast.Constant):
+            return type(node.value) in (type(None), bool, int, float, complex, str, bytes)
+        return (
+            isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
+            and isinstance(node.operand, ast.Constant)
+            and type(node.operand.value) in (int, float, complex)
+        )
+
+    names = set()
+    body = []
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Pass):
+            body.append(stmt)
+        elif (
+            isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name) and literal(stmt.value)
+        ):
+            names.add(stmt.targets[0].id)
+            body.append(stmt)
+        elif (
+            isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Compare)
+            and (stmt.msg is None or isinstance(stmt.msg, ast.Constant))
+            and all(
+                literal(node) or isinstance(node, ast.Name) and node.id in names
+                for node in [stmt.test.left, *stmt.test.comparators]
+            )
+        ):
+            continue
+        else:
+            return fallback
+    text = ast.dump(ast.Module(body=body, type_ignores=[]), include_attributes=False)
+    return "local-inert:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_context(tree, loss=False):
     nodes = [
         node for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")
@@ -910,7 +966,8 @@ def test_context(tree):
     bodies = [node.body for node in nodes]
     try:
         for node in nodes:
-            node.body = [ast.Expr(value=ast.Constant(value=sibling_context(node)))]
+            context = loss_sibling_context(node) if loss else sibling_context(node)
+            node.body = [ast.Expr(value=ast.Constant(value=context))]
         return ast.dump(tree, include_attributes=False)
     finally:
         for node, body in zip(nodes, bodies):
@@ -920,6 +977,114 @@ def test_context(tree):
 def body_hash(fn):
     dump = ast.dump(ast.Module(body=fn.body, type_ignores=[]))
     return hashlib.sha256(dump.encode()).hexdigest()[:16]
+
+
+def loss_evidence(fn, name, tree, snapshot, context, module_bindings, scope_bindings, test_nodes, dynamic, setup_names):
+    if not snapshot.config or not snapshot.ordinary or dynamic:
+        return None
+    docstring = ast.get_docstring(tree, clean=False)
+    if docstring and "PYTEST_DONT_REWRITE" in docstring:
+        return None
+    if fn.returns is not None or fn.args.defaults or any(fn.args.kw_defaults):
+        return None
+    if fn.args.vararg or fn.args.kwarg or any(arg.annotation for arg in ast.walk(fn.args) if isinstance(arg, ast.arg)):
+        return None
+    unsupported = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Import, ast.ImportFrom, ast.Yield, ast.YieldFrom)
+    for stmt in fn.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, unsupported):
+                return None
+            if isinstance(node, ast.Call):
+                called = dotted(node).rsplit(".", 1)[-1]
+                if called.startswith("assert") or called in {"fail", "raises", "warns", "deprecated_call"}:
+                    return None
+
+    scope = tree
+    owners = []
+    parts = name.split("::")
+    for part in parts[:-1]:
+        if id(scope) not in scope_bindings:
+            scope_bindings[id(scope)] = bindings(scope)
+        found = scope_bindings[id(scope)].get(part, [])
+        if len(found) != 1 or not isinstance(found[0], ast.ClassDef):
+            return None
+        scope = found[0]
+        if scope.bases or scope.keywords:
+            return None
+        owners.append(scope)
+    if id(scope) not in scope_bindings:
+        scope_bindings[id(scope)] = bindings(scope)
+    if scope_bindings[id(scope)].get(parts[-1], []) != [fn]:
+        return None
+
+    parameter_names = set()
+    decorators = [decorator for owner in owners for decorator in owner.decorator_list] + fn.decorator_list
+    for decorator in decorators:
+        if not isinstance(decorator, ast.Call):
+            return None
+        mark = dotted(decorator.func).split(".")
+        if len(mark) != 3 or mark[1:] != ["mark", "parametrize"]:
+            return None
+        imported = module_bindings.get(mark[0], [])
+        if len(imported) != 1 or not isinstance(imported[0], ast.Import) or not any(
+            alias.name == "pytest" and (alias.asname or alias.name) == mark[0]
+            for alias in imported[0].names
+        ) or not snapshot.module("pytest"):
+            return None
+        indirect = argument(decorator, 2, "indirect")
+        if indirect is not None and not (isinstance(indirect, ast.Constant) and indirect.value is False):
+            return None
+        names = argument(decorator, 0, "argnames")
+        values = argument(decorator, 1, "argvalues")
+        try:
+            names = ast.literal_eval(names)
+        except (TypeError, ValueError, SyntaxError):
+            return None
+        if isinstance(names, str):
+            names = [name.strip() for name in names.split(",")]
+        if not isinstance(names, (list, tuple)) or not names or not all(
+            isinstance(name, str) and name.isidentifier() and name not in parameter_names for name in names
+        ) or not isinstance(values, (ast.List, ast.Tuple)) or not values.elts:
+            return None
+        for value in values.elts:
+            if isinstance(value, ast.Call) and dotted(value.func) == mark[0] + ".param":
+                if any(keyword.arg != "id" for keyword in value.keywords):
+                    return None
+                literals = value.args + [keyword.value for keyword in value.keywords]
+            else:
+                literals = [value]
+            try:
+                for literal in literals:
+                    ast.literal_eval(literal)
+            except (TypeError, ValueError, SyntaxError):
+                return None
+        parameter_names.update(names)
+
+    arguments = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    if not parameter_names <= arguments:
+        return None
+    if not subject_dependencies(fn, fn, snapshot, module_bindings, test_nodes, dynamic, setup_names, parameter_names):
+        return None
+    for name in arguments - parameter_names - ({"self"} if owners else set()):
+        subject = ast.Name(id=name, ctx=ast.Load())
+        if not subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dynamic, setup_names, parameter_names):
+            return None
+
+    body = []
+    assertions = []
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Assert):
+            assertions.append({"anchor": len(body), "expression": ast.dump(stmt, include_attributes=False)})
+        else:
+            body.append(stmt)
+    if len(fn.body) == 1 and isinstance(fn.body[0], ast.Pass):
+        body = []
+    shape = ast.dump(ast.Module(body=body, type_ignores=[]), include_attributes=False)
+    return {
+        "context": hashlib.sha256((context + shape).encode()).hexdigest(),
+        "assertions": assertions,
+        "parameterized": bool(decorators),
+    }
 
 
 def is_case(cls, cases):
@@ -967,7 +1132,7 @@ def collect(body, prefix, inherited, params, tests, cases, names, scope, discove
             collect(stmt.body, path, marks, groups, tests, cases, names, methods, discovery, tree)
 
 
-def scan(source, classes, functions, snapshot, path):
+def scan(source, classes, functions, snapshot, path, losses=False):
     snapshot.select_environment(path)
     tree = ast.parse(source)
     defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -1002,7 +1167,8 @@ def scan(source, classes, functions, snapshot, path):
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom))
         for node in ast.walk(stmt) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
     }
-    dynamic = not imports_safe or unsafe_dynamic(tree) or snapshot.test_package_unsafe(path) or snapshot.other_tests_unsafe(path)
+    base_dynamic = not imports_safe or unsafe_dynamic(tree) or snapshot.test_package_unsafe(path)
+    dynamic = base_dynamic or snapshot.other_tests_unsafe(path)
     owners = {
         id(method): owner
         for owner in ast.walk(tree) if isinstance(owner, ast.ClassDef)
@@ -1015,10 +1181,27 @@ def scan(source, classes, functions, snapshot, path):
     suffix = [""] * (len(hashes) + 1)
     for index in range(len(hashes) - 1, -1, -1):
         suffix[index] = hashlib.sha256((hashes[index] + suffix[index + 1]).encode()).hexdigest()
+    if losses:
+        loss_dynamic = base_dynamic or snapshot.other_tests_unsafe(path, loss=True)
+        loss_hashes = [loss_sibling_context(node, value) for node, value in zip(nodes, hashes)]
+        loss_prefix = [""]
+        for value in loss_hashes:
+            loss_prefix.append(hashlib.sha256((loss_prefix[-1] + value).encode()).hexdigest())
+        loss_suffix = [""] * (len(loss_hashes) + 1)
+        for index in range(len(loss_hashes) - 1, -1, -1):
+            loss_suffix[index] = hashlib.sha256(
+                (loss_hashes[index] + loss_suffix[index + 1]).encode()
+            ).hexdigest()
     method_cache = {}
+    scope_bindings = {id(tree): module_bindings}
     for index, (test, node) in enumerate(zip(entries, nodes)):
         context = shell + prefix[index] + suffix[index + 1]
         test["matchers"] = matcher_evidence(node, tree, snapshot, context, module_bindings, test_nodes, dynamic, owners, method_cache, setup_names)
+        if losses:
+            loss_context = shell + loss_prefix[index] + loss_suffix[index + 1]
+            evidence = loss_evidence(node, test["name"], tree, snapshot, loss_context, module_bindings, scope_bindings, test_nodes, loss_dynamic, setup_names)
+            if evidence is not None:
+                test["loss"] = evidence
     return list(tests.values())
 
 
@@ -1112,7 +1295,7 @@ def main():
     for item in request["files"]:
         try:
             source = base64.b64decode(item["bytes"], validate=True) if "bytes" in item else item["source"]
-            results.append({"key": item["key"], "tests": scan(source, item["classes"], item["functions"], snapshot, item.get("path"))})
+            results.append({"key": item["key"], "tests": scan(source, item["classes"], item["functions"], snapshot, item.get("path"), request.get("losses", False))})
         except (SyntaxError, ValueError, RecursionError) as error:
             version = "{}.{}".format(*sys.version_info[:2])
             message = f"{type(error).__name__}: {error} (parsed with Python {version})"

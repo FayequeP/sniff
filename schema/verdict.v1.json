@@ -256,14 +256,14 @@
               "const": "per_file"
             },
             "attribution": {
-              "description": "When evidence makes counts unreliable or ownership uncertain, observed possible owners are unobservable without hiding independent tests.",
+              "description": "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership.",
               "type": "string",
-              "const": "proven_test_only"
+              "const": "static_runtime_corroboration"
             },
             "comparison": {
               "type": "string",
               "const": "positive_base_only",
-              "description": "Assertion loss requires a positive observable base count and an observable head count."
+              "description": "A runtime count drop requires a positive observable base count and an observable head count."
             }
           },
           "required": [
