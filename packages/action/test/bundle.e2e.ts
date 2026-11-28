@@ -493,6 +493,15 @@ describe("isolated Action bundle integration", () => {
           name.startsWith("ts-") ? [...new Set(actualKeys)].sort() : actualKeys.sort(),
         ).toEqual(name.startsWith("ts-") ? [...new Set(expectedKeys)].sort() : expectedKeys.sort());
       }
+      if (hasMutation && expected.status === "pass" && expected.survivors?.length === 0) {
+        const javascript = name.startsWith("ts-");
+        expect(verdict.tool.engines[javascript ? "stryker" : "mutmut"]).toBe(
+          javascript ? "10.1.1" : "3.8.1",
+        );
+        expect(verdict.score.killed).toBeGreaterThan(0);
+        expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
+        expect(output(result.outputs, "kill-rate")).toBe("1");
+      }
       expect(result.exit).toBe(status === "fail" || status === "error" ? 1 : 0);
       expect(result.calls[0]?.body).toMatchObject({ name: "Sniff", head_sha: result.fixture.head });
       expect(result.calls.at(-1)?.body).toMatchObject({

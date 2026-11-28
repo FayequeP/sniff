@@ -35,6 +35,9 @@ export function checkText(verdict: Result): string {
   if (Buffer.byteLength(text) <= LIMIT) return text;
 
   let reduced = { ...verdict, truncated: true };
+  delete reduced.census;
+  text = wrap(reduced);
+  if (Buffer.byteLength(text) <= LIMIT) return text;
   for (const key of ["mutants", "weakening", "skipped"] as const) {
     const items = reduced[key];
     let low = 0;

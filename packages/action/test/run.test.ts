@@ -1,4 +1,4 @@
-import { buildVerdict, type Mutant } from "@sniffci/cli";
+import { ASSERTION_CONTRACT, buildVerdict, type Mutant } from "@sniffci/cli";
 import { describe, expect, it, vi } from "vitest";
 import { createRepo } from "../../cli/test/helpers/repo.js";
 import { annotations, checkText, conclusion, updateCheck } from "../src/run.js";
@@ -162,6 +162,101 @@ describe("Action result presentation", () => {
     const data = JSON.parse(json ?? "") as { truncated: boolean; mutants: Mutant[] };
     expect(data.truncated).toBe(true);
     expect(data.mutants.length).toBeLessThan(150);
+  });
+
+  it("omits an oversized census before removing actionable findings", async () => {
+    const tests = Array.from({ length: 400 }, (_, index) => ({
+      file: "tests/parameterized.test.ts",
+      name: `parameterized test number ${index}`,
+      identity: JSON.stringify(["parameterized", String(index)]),
+      runner: "vitest" as const,
+      status: "passed" as const,
+      assertions: 2,
+      line: index + 1,
+    }));
+    const census = {
+      assertionContract: ASSERTION_CONTRACT,
+      base: { tests, focused: [], state: "ok" as const, reason: null },
+      head: { tests, focused: [], state: "ok" as const, reason: null },
+    };
+    const finding = {
+      rule: "test_deleted" as const,
+      severity: "error" as const,
+      file: "tests/parameterized.test.ts",
+      line: 1,
+      test: "removed case",
+      detail: "The test was deleted.",
+    };
+    const verdict = buildVerdict({
+      base: null,
+      head: null,
+      census,
+      weakening: [finding],
+      durationMs: 1,
+    });
+    const text = checkText(verdict);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(65_535);
+    const json = text.match(/^<!-- sniff-verdict:v1 -->\n```json\n([\s\S]*)\n```$/)?.[1];
+    expect(json).toBeDefined();
+    expect(JSON.parse(json ?? "")).toMatchObject({
+      status: "fail",
+      truncated: true,
+      weakening: [finding],
+    });
+    expect(JSON.parse(json ?? "").census).toBeUndefined();
+    expect(verdict.census?.base.tests).toHaveLength(400);
+    const update = vi.fn().mockResolvedValue({});
+    const client = { rest: { checks: { update } } } as unknown as Parameters<typeof updateCheck>[0];
+    await updateCheck(client, { owner: "owner", repo: "repo" }, 9, verdict, "gate", {
+      items: [],
+      omitted: 0,
+    });
+    expect(update.mock.calls[0]?.[0].output.text).toBe(text);
+
+    const findings = Array.from({ length: 200 }, (_, index) => ({
+      ...finding,
+      test: `removed case ${index}`,
+      detail: `The selected parameterized test was deleted; case ${index}.`,
+    }));
+    const competing = buildVerdict({
+      base: null,
+      head: null,
+      census: {
+        ...census,
+        base: { ...census.base, tests: tests.slice(0, 100) },
+        head: { ...census.head, tests: tests.slice(0, 100) },
+      },
+      weakening: findings,
+      durationMs: 1,
+    });
+    expect(Buffer.byteLength(JSON.stringify(competing))).toBeGreaterThan(65_535);
+    const competingText = checkText(competing);
+    expect(Buffer.byteLength(competingText)).toBeLessThanOrEqual(65_535);
+    const competingJson = competingText.match(
+      /^<!-- sniff-verdict:v1 -->\n```json\n([\s\S]*)\n```$/,
+    )?.[1];
+    expect(JSON.parse(competingJson ?? "")).toMatchObject({
+      status: "fail",
+      truncated: true,
+      weakening: findings,
+    });
+    expect(JSON.parse(competingJson ?? "").census).toBeUndefined();
+
+    const small = buildVerdict({
+      base: null,
+      head: null,
+      census: {
+        ...census,
+        base: { ...census.base, tests: tests.slice(0, 1) },
+        head: { ...census.head, tests: tests.slice(0, 1) },
+      },
+      weakening: [finding],
+      durationMs: 1,
+    });
+    const smallJson = checkText(small).match(
+      /^<!-- sniff-verdict:v1 -->\n```json\n([\s\S]*)\n```$/,
+    )?.[1];
+    expect(JSON.parse(smallJson ?? "")).toEqual(small);
   });
 
   it("completes a check without annotations in one update", async () => {
