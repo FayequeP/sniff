@@ -735,7 +735,98 @@ describe("census facts from the JavaScript weakening scan", () => {
     }
   });
 
-  it("scopes cached assertion hooks without tainting unrelated or shadowed hooks", () => {
+  it("masks only calling per-test hook scopes when an unsupported API is referenced", () => {
+    for (const reference of [
+      "import assert from 'node:assert/strict';",
+      "test('load', () => require('node:assert/strict'));",
+      "test('load', async () => await import('node:assert/strict'));",
+      "test('load', async () => await import(`node:assert/strict`));",
+      "test('load', () => require(`node:assert/strict`));",
+      "test('load', () => require('./assert.js'));",
+      "import { verify as unused } from './assert.js';",
+      "import { assert as unused } from 'vitest';",
+      "const { assert: unused } = require('vitest');",
+      "test('load', async () => { const { assert } = await import('vitest'); });",
+      "test('load', () => require('vitest').assert);",
+      "import * as runner from 'vitest'; test('load', () => runner.assert.equal(1, 1));",
+      "const runner = require('vitest'); test('load', () => runner.chai.assert.equal(1, 1));",
+    ]) {
+      for (const hook of ["beforeEach", "afterEach"]) {
+        const result = facts(`${reference}
+          let value;
+          describe('calling', () => { ${hook}(() => touch()); test('inside', () => expect(1).toBe(1)); });
+          describe('empty', () => { ${hook}(() => { value = 1; }); test('inside', () => expect(1).toBe(1)); });
+          test('outside', () => expect(1).toBe(1));`);
+        for (const [identity, unsupported] of [
+          ['["calling","inside"]', true],
+          ['["empty","inside"]', false],
+          ['["outside"]', false],
+        ] as const) {
+          expect(
+            result?.tests.find((test) => test.identity === identity)?.unsupported,
+            `${reference} ${hook} ${identity}`,
+          ).toBe(unsupported);
+        }
+      }
+    }
+  });
+
+  it("recognizes aliased runner hook registrations in both module formats", () => {
+    for (const declaration of [
+      "import { beforeEach as setup } from 'vitest';",
+      "const { beforeEach: setup } = require('@jest/globals');",
+    ]) {
+      const result = facts(`${declaration}
+        test('load', () => require('node:assert/strict'));
+        describe('affected', () => { setup(() => touch()); test('inside', () => expect(1).toBe(1)); });
+        test('outside', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        declaration,
+      ).toEqual([true, true, false]);
+    }
+    const nested = facts(`test('load', () => require('node:assert/strict'));
+      describe('affected', () => {
+        const { beforeEach: setup } = require('@jest/globals');
+        setup(() => touch()); test('inside', () => expect(1).toBe(1));
+      });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(nested?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    const shadowed = facts(`import { beforeEach as setup } from 'vitest';
+      test('load', () => require('node:assert/strict'));
+      describe('shadowed', () => { const setup = () => {}; setup(() => touch()); test('inside', () => expect(1).toBe(1)); });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, false, false]);
+  });
+
+  it("scopes namespace hook registrations and ignores shadowed namespaces", () => {
+    for (const declaration of [
+      "import * as runner from 'vitest';",
+      "const runner = require('@jest/globals');",
+    ]) {
+      const result = facts(`${declaration}
+        test('load', () => require('node:assert/strict'));
+        describe('affected', () => { runner.beforeEach(() => touch()); test('inside', () => expect(1).toBe(1)); });
+        describe('shadowed', () => { const runner = { beforeEach() {} }; runner.beforeEach(() => touch()); test('inside', () => expect(1).toBe(1)); });
+        test('outside', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        declaration,
+      ).toEqual([true, true, false, false]);
+    }
+  });
+
+  it("uses imported hook bodies for the conservative calling-hook rule", () => {
+    const result = facts(`import { verify as calling } from './cached-pure-function.js';
+      import { verify as noCall } from './clean.js';
+      test('load', () => require('node:assert/strict'));
+      describe('calling', () => { beforeEach(calling); test('inside', () => expect(1).toBe(1)); });
+      describe('empty', () => { afterEach(noCall); test('inside', () => expect(1).toBe(1)); });
+      test('outside', () => expect(1).toBe(1));`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, false, false]);
+  });
+
+  it("scopes cached assertion hooks and conservatively includes shadowed calling hooks", () => {
     for (const hook of ["beforeEach", "afterEach"]) {
       const isolated = facts(
         `describe('shadowed', () => { ${hook}(() => { const check = () => {}; check(); }); test('subject', () => expect(1).toBe(1)); });`,
@@ -752,7 +843,7 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         hook,
-      ).toEqual([true, true, false, false]);
+      ).toEqual([true, true, true, false]);
     }
   });
 
@@ -785,20 +876,23 @@ describe("census facts from the JavaScript weakening scan", () => {
         ).toEqual([true, false]);
       }
     }
-    for (const module of ["./clean.js", "./shadow-cache.js"]) {
+    for (const [module, unsupported] of [
+      ["./clean.js", false],
+      ["./shadow-cache.js", true],
+    ] as const) {
       const clean = facts(`import { verify } from '${module}';
         describe('affected', () => { afterEach(verify); test('subject', () => expect(1).toBe(1)); });
         test('sibling', () => expect(1).toBe(1));`);
       expect(
         clean?.tests.map((test) => test.unsupported),
         module,
-      ).toEqual([false, false]);
+      ).toEqual([unsupported, false]);
     }
     const isolated = facts(`import { verify } from './cached-pure-function.js';
       function implementation() { require('node:assert/strict').equal(1, 1); }
       describe('affected', () => { beforeEach(verify); test('subject', () => expect(1).toBe(1)); });
       test('sibling', () => expect(1).toBe(1));`);
-    expect(isolated?.tests.map((test) => test.unsupported)).toEqual([false, false]);
+    expect(isolated?.tests.map((test) => test.unsupported)).toEqual([true, false]);
   });
 
   it("recognizes an isolated afterAll load without excusing other unsupported uses", () => {

@@ -15,7 +15,13 @@ import {
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
-import type { CallExpression, Node, OptionalCallExpression, TemplateLiteral } from "@babel/types";
+import type {
+  CallExpression,
+  Node,
+  OptionalCallExpression,
+  TemplateLiteral,
+  VariableDeclarator,
+} from "@babel/types";
 import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import type { Classification } from "../classify.js";
 import { type ChangedFile, type Diff, git } from "../diff.js";
@@ -5132,6 +5138,107 @@ export function scanCensusFacts(
     }
     return null;
   };
+  const literalRequest = (node: Node | null | undefined): string | null => {
+    const module = request(node);
+    if (module) return module;
+    if (node?.type === "AwaitExpression") return literalRequest(node.argument);
+    const argument =
+      node?.type === "ImportExpression"
+        ? node.source
+        : node?.type === "CallExpression" &&
+            node.callee.type === "Identifier" &&
+            node.callee.name === "require" &&
+            node.arguments.length === 1
+          ? node.arguments[0]
+          : null;
+    return argument?.type === "TemplateLiteral" && argument.expressions.length === 0
+      ? (argument.quasis[0]?.value.cooked ?? null)
+      : null;
+  };
+  const vitestNamespaces = (node: Node, names = new Set<string>()): Set<string> => {
+    if (node.type === "ImportDeclaration" && node.source.value === "vitest")
+      for (const specifier of node.specifiers)
+        if (
+          specifier.type === "ImportNamespaceSpecifier" ||
+          specifier.type === "ImportDefaultSpecifier"
+        )
+          names.add(specifier.local.name);
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "Identifier" &&
+      literalRequest(node.init) === "vitest"
+    )
+      names.add(node.id.name);
+    for (const child of children(node)) vitestNamespaces(child, names);
+    return names;
+  };
+  const referencesUnsupported = (
+    node: Node,
+    namespaces: ReadonlySet<string>,
+    localRequests?: Set<string>,
+  ): boolean => {
+    const module =
+      node.type === "ImportDeclaration" ||
+      node.type === "ExportNamedDeclaration" ||
+      node.type === "ExportAllDeclaration"
+        ? node.source?.value
+        : literalRequest(node);
+    if (module && unsupportedModule(module)) return true;
+    if (
+      node.type === "ImportDeclaration" &&
+      module === "vitest" &&
+      node.specifiers.some(
+        (specifier) =>
+          specifier.type === "ImportSpecifier" &&
+          (specifier.imported.type === "Identifier" ||
+            specifier.imported.type === "StringLiteral") &&
+          ["assert", "chai"].includes(
+            specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : specifier.imported.value,
+          ),
+      )
+    )
+      return true;
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "ObjectPattern" &&
+      (literalRequest(node.init) === "vitest" ||
+        (node.init?.type === "Identifier" && namespaces.has(node.init.name))) &&
+      node.id.properties.some(
+        (property) =>
+          property.type === "ObjectProperty" &&
+          (property.key.type === "Identifier" || property.key.type === "StringLiteral") &&
+          ["assert", "chai"].includes(
+            property.key.type === "Identifier" ? property.key.name : property.key.value,
+          ),
+      )
+    )
+      return true;
+    if (
+      (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
+      (literalRequest(node.object) === "vitest" ||
+        (node.object.type === "Identifier" && namespaces.has(node.object.name))) &&
+      (node.property.type === "Identifier" || node.property.type === "StringLiteral") &&
+      ["assert", "chai"].includes(
+        node.property.type === "Identifier" ? node.property.name : node.property.value,
+      )
+    )
+      return true;
+    if (module && (module.startsWith("./") || module.startsWith("../"))) localRequests?.add(module);
+    return [...children(node)].some((child) =>
+      referencesUnsupported(child, namespaces, localRequests),
+    );
+  };
+  const referencedModules = new Set<string>();
+  const fileReferencesUnsupported =
+    referencesUnsupported(program, vitestNamespaces(program), referencedModules) ||
+    [...referencedModules].some((name) => {
+      const module = helper(name);
+      return module
+        ? referencesUnsupported(module.program, vitestNamespaces(module.program))
+        : false;
+    });
   for (const local of requests) {
     const module = helper(local);
     if (!module || installsShould(module.program, module.bindings, true)) globalShould = true;
@@ -5180,25 +5287,76 @@ export function scanCensusFacts(
   const runnable = suite.tests.filter((test) => !isDefinitelySkipped(test));
   for (const test of runnable)
     for (const block of test.chain) if (block.suiteCallback) activeSuites.add(block.suiteCallback);
-  const hookNames = new Set(["beforeAll", "beforeEach", "aroundEach", "afterAll", "afterEach"]);
+  const hookKinds = new Set(["beforeAll", "beforeEach", "aroundEach", "afterAll", "afterEach"]);
+  const hookNames = new Map([...hookKinds].map((name) => [name, name]));
   const eachHookNames = new Set(["beforeEach", "aroundEach", "afterEach"]);
   const afterAllNames = new Set(["afterAll"]);
+  const hookNamespaces = new Set<string>();
+  const addHookAlias = (name: string, alias: string, names: Map<string, string>) => {
+    if (hookKinds.has(name)) names.set(alias, name);
+  };
+  const addHookDeclaration = (
+    declaration: VariableDeclarator,
+    names: Map<string, string>,
+    namespaces: Set<string>,
+  ) => {
+    const module = request(declaration.init);
+    if (!module || !RUNNERS.has(module)) return;
+    if (declaration.id.type === "Identifier") namespaces.add(declaration.id.name);
+    if (declaration.id.type === "ObjectPattern")
+      for (const property of declaration.id.properties)
+        if (
+          property.type === "ObjectProperty" &&
+          property.key.type === "Identifier" &&
+          property.value.type === "Identifier"
+        )
+          addHookAlias(property.key.name, property.value.name, names);
+  };
   if (program.type === "Program") {
     for (const statement of program.body) {
-      if (statement.type !== "ImportDeclaration" || !RUNNERS.has(statement.source.value)) continue;
-      for (const specifier of statement.specifiers)
-        if (
-          specifier.type === "ImportSpecifier" &&
-          specifier.imported.type === "Identifier" &&
-          hookNames.has(specifier.imported.name)
-        ) {
-          hookNames.add(specifier.local.name);
-          if (eachHookNames.has(specifier.imported.name)) eachHookNames.add(specifier.local.name);
-          if (afterAllNames.has(specifier.imported.name)) afterAllNames.add(specifier.local.name);
+      if (statement.type === "ImportDeclaration" && RUNNERS.has(statement.source.value)) {
+        for (const specifier of statement.specifiers) {
+          if (specifier.type === "ImportSpecifier" && specifier.imported.type === "Identifier")
+            addHookAlias(specifier.imported.name, specifier.local.name, hookNames);
+          if (
+            specifier.type === "ImportNamespaceSpecifier" ||
+            specifier.type === "ImportDefaultSpecifier"
+          )
+            hookNamespaces.add(specifier.local.name);
         }
+      }
+      if (statement.type === "VariableDeclaration")
+        for (const declaration of statement.declarations)
+          addHookDeclaration(declaration, hookNames, hookNamespaces);
     }
   }
-  const hookShould = (node: Node, bindings: Bindings): boolean => {
+  type HookScope = { names: Map<string, string>; namespaces: Set<string> };
+  const hookName = (node: Node, hooks: HookScope): string | null => {
+    if (node.type === "Identifier") return hooks.names.get(node.name) ?? null;
+    if (
+      (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
+      node.object.type === "Identifier" &&
+      hooks.namespaces.has(node.object.name) &&
+      ((!node.computed && node.property.type === "Identifier") ||
+        (node.computed && node.property.type === "StringLiteral"))
+    ) {
+      const name = node.property.type === "Identifier" ? node.property.name : node.property.value;
+      if (hookKinds.has(name)) return name;
+    }
+    return null;
+  };
+  const scopedHooks = (fn: Fn, outer: HookScope): HookScope => {
+    const shadowed = new Set(localNames(fn));
+    const names = new Map([...outer.names].filter(([name]) => !shadowed.has(name)));
+    const namespaces = new Set([...outer.namespaces].filter((name) => !shadowed.has(name)));
+    if (fn.body.type === "BlockStatement")
+      for (const statement of fn.body.body)
+        if (statement.type === "VariableDeclaration")
+          for (const declaration of statement.declarations)
+            addHookDeclaration(declaration, names, namespaces);
+    return { names, namespaces };
+  };
+  const hookShould = (node: Node, bindings: Bindings, hooks: HookScope): boolean => {
     if (testBodies.has(node)) return false;
     if (
       node.type === "FunctionDeclaration" ||
@@ -5207,22 +5365,22 @@ export function scanCensusFacts(
     ) {
       if (!activeSuites.has(node)) return false;
       bindings = scopedBindings(node, bindings);
+      hooks = scopedHooks(node, hooks);
     }
     if (node.type === "IfStatement") {
       const condition = literalTruthiness(node.test);
       return (
-        hookShould(node.test, bindings) ||
-        (condition !== false && hookShould(node.consequent, bindings)) ||
+        hookShould(node.test, bindings, hooks) ||
+        (condition !== false && hookShould(node.consequent, bindings, hooks)) ||
         (condition !== true &&
           node.alternate !== null &&
           node.alternate !== undefined &&
-          hookShould(node.alternate, bindings))
+          hookShould(node.alternate, bindings, hooks))
       );
     }
     if (
       (node.type === "CallExpression" || node.type === "OptionalCallExpression") &&
-      node.callee.type === "Identifier" &&
-      hookNames.has(node.callee.name)
+      hookName(node.callee, hooks)
     ) {
       const callback = node.arguments[0];
       if (callback?.type === "ArrowFunctionExpression" || callback?.type === "FunctionExpression") {
@@ -5234,95 +5392,19 @@ export function scanCensusFacts(
           return true;
       }
     }
-    return [...children(node)].some((child) => hookShould(child, bindings));
+    return [...children(node)].some((child) => hookShould(child, bindings, hooks));
   };
-  if (runnable.length > 0) globalShould ||= hookShould(program, global);
-  const sharedBindings = (body: Node): Set<string> => {
-    const shared = new Set<string>();
-    if (body.type === "Program") {
-      for (const statement of body.body) {
-        const declaration =
-          statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-        if (declaration?.type === "VariableDeclaration" && declaration.kind !== "const")
-          for (const item of declaration.declarations)
-            for (const name of parameterNames(item.id)) shared.add(name);
-      }
-    }
-    return shared;
-  };
-  function unsupportedHelper(
-    request: string,
-    member: string | null,
-    shouldActive: boolean,
-    hook = false,
-  ) {
+  if (runnable.length > 0)
+    globalShould ||= hookShould(program, global, { names: hookNames, namespaces: hookNamespaces });
+  function unsupportedHelper(request: string, member: string | null, shouldActive: boolean) {
     const module = helper(request);
     const target = module && helperExport(module.program, member);
     if (!module || !target) return true;
-    if (!hook)
-      return hasUnsupported(
-        target,
-        module.bindings,
-        false,
-        shouldActive || installsShould(target, module.bindings),
-        new Set(),
-        new Map(),
-      );
-    const shared = sharedBindings(module.program);
-    const assertions = new Set(module.bindings.assertions);
-    const bindings = { ...module.bindings, assertions };
-    const functions = new Map<string, Fn | null>();
-    if (module.program.type === "Program")
-      for (const statement of module.program.body) {
-        const declaration =
-          statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-        if (declaration?.type === "FunctionDeclaration" && declaration.id)
-          define(functions, declaration.id.name, declaration);
-        if (declaration?.type === "VariableDeclaration")
-          for (const item of declaration.declarations)
-            if (
-              item.id.type === "Identifier" &&
-              (item.init?.type === "ArrowFunctionExpression" ||
-                item.init?.type === "FunctionExpression")
-            )
-              define(functions, item.id.name, item.init);
-      }
-    const writes = (node: Node, shadowed: ReadonlySet<string>) => {
-      if (
-        node.type === "FunctionDeclaration" ||
-        node.type === "FunctionExpression" ||
-        node.type === "ArrowFunctionExpression"
-      )
-        shadowed = new Set([...shadowed, ...localNames(node)]);
-      if (node.type === "AssignmentExpression") {
-        const names = parameterNames(node.left).filter(
-          (name) => shared.has(name) && !shadowed.has(name),
-        );
-        const local = node.right.type === "Identifier" && functions.get(node.right.name);
-        const ambiguous =
-          node.right.type === "Identifier" && functions.has(node.right.name) && !local;
-        if (
-          names.length &&
-          (ambiguous ||
-            hasUnsupported(
-              local ? local.body : node.right,
-              bindings,
-              false,
-              shouldActive,
-              new Set(),
-              functions,
-            ))
-        )
-          for (const name of names) assertions.add(name);
-      }
-      for (const child of children(node)) writes(child, shadowed);
-    };
-    writes(module.program, new Set());
     return hasUnsupported(
       target,
-      bindings,
+      module.bindings,
       false,
-      shouldActive || installsShould(target, bindings),
+      shouldActive || installsShould(target, module.bindings),
       new Set(),
       new Map(),
     );
@@ -5335,7 +5417,6 @@ export function scanCensusFacts(
     contexts: ReadonlySet<string> = new Set(),
     localFunctions: ReadonlyMap<string, Fn | null> = scannedFunctions,
     parent?: Node,
-    hook = false,
   ): boolean => {
     if (node.type === "Identifier") {
       const property =
@@ -5366,16 +5447,7 @@ export function scanCensusFacts(
         if (
           !followLocal ||
           !fn ||
-          hasUnsupported(
-            fn.body,
-            bindings,
-            false,
-            shouldActive,
-            contexts,
-            localFunctions,
-            undefined,
-            hook,
-          )
+          hasUnsupported(fn.body, bindings, false, shouldActive, contexts, localFunctions)
         )
           return true;
       }
@@ -5404,14 +5476,7 @@ export function scanCensusFacts(
       if (root && bindings.locals.has(root)) {
         if (!followLocal) return true;
         const binding = bindings.locals.get(root) as Local;
-        if (
-          unsupportedHelper(
-            binding.request,
-            binding.member ?? path?.[1] ?? null,
-            shouldActive,
-            hook,
-          )
-        )
+        if (unsupportedHelper(binding.request, binding.member ?? path?.[1] ?? null, shouldActive))
           return true;
       }
       if (node.callee.type === "MemberExpression") {
@@ -5422,7 +5487,7 @@ export function scanCensusFacts(
           if (!followLocal) return true;
           const member =
             !first.computed && first.property.type === "Identifier" ? first.property.name : null;
-          if (!member || unsupportedHelper(local, member, shouldActive, hook)) return true;
+          if (!member || unsupportedHelper(local, member, shouldActive)) return true;
         }
       }
       if (root && localFunctions.has(root)) {
@@ -5430,16 +5495,7 @@ export function scanCensusFacts(
         if (
           !followLocal ||
           !fn ||
-          hasUnsupported(
-            fn.body,
-            bindings,
-            false,
-            shouldActive,
-            contexts,
-            localFunctions,
-            undefined,
-            hook,
-          )
+          hasUnsupported(fn.body, bindings, false, shouldActive, contexts, localFunctions)
         )
           return true;
       }
@@ -5472,16 +5528,7 @@ export function scanCensusFacts(
     )
       return true;
     return [...children(node)].some((child) =>
-      hasUnsupported(
-        child,
-        bindings,
-        followLocal,
-        shouldActive,
-        contexts,
-        localFunctions,
-        node,
-        hook,
-      ),
+      hasUnsupported(child, bindings, followLocal, shouldActive, contexts, localFunctions, node),
     );
   };
   const identities = (test: TestCase): string | null => {
@@ -5646,7 +5693,14 @@ export function scanCensusFacts(
   const unsupportedHookScopes = new Set<Node>();
   let afterAllUnsupported = false;
   let otherUnsupportedHook = false;
-  const inspectHooks = (node: Node, scope: Node, bindings: Bindings): void => {
+  const makesCall = (node: Node): boolean =>
+    node.type === "CallExpression" ||
+    node.type === "OptionalCallExpression" ||
+    node.type === "NewExpression" ||
+    node.type === "ImportExpression" ||
+    node.type === "TaggedTemplateExpression" ||
+    [...children(node)].some(makesCall);
+  const inspectHooks = (node: Node, scope: Node, bindings: Bindings, hooks: HookScope): void => {
     if (testBodies.has(node)) return;
     if (
       node.type === "FunctionDeclaration" ||
@@ -5656,24 +5710,42 @@ export function scanCensusFacts(
       if (!activeSuites.has(node)) return;
       scope = node;
       bindings = scopedBindings(node, bindings);
+      hooks = scopedHooks(node, hooks);
     }
     if (node.type === "IfStatement") {
       const condition = literalTruthiness(node.test);
-      inspectHooks(node.test, scope, bindings);
-      if (condition !== false) inspectHooks(node.consequent, scope, bindings);
-      if (condition !== true && node.alternate) inspectHooks(node.alternate, scope, bindings);
+      inspectHooks(node.test, scope, bindings, hooks);
+      if (condition !== false) inspectHooks(node.consequent, scope, bindings, hooks);
+      if (condition !== true && node.alternate)
+        inspectHooks(node.alternate, scope, bindings, hooks);
       return;
     }
-    if (
-      (node.type === "CallExpression" || node.type === "OptionalCallExpression") &&
-      node.callee.type === "Identifier" &&
-      hookNames.has(node.callee.name)
-    ) {
+    const name =
+      node.type === "CallExpression" || node.type === "OptionalCallExpression"
+        ? hookName(node.callee, hooks)
+        : null;
+    if (name && (node.type === "CallExpression" || node.type === "OptionalCallExpression")) {
       const argument = node.arguments[0];
       const callback =
         argument?.type === "Identifier" ? scannedFunctions.get(argument.name) : argument;
       const imported = argument?.type === "Identifier" && bindings.locals.get(argument.name);
+      const importedModule = imported && helper(imported.request);
+      const hookBody = imported
+        ? importedModule && helperExport(importedModule.program, imported.member)
+        : callback;
+      const isFunction =
+        hookBody &&
+        (hookBody.type === "FunctionDeclaration" ||
+          hookBody.type === "FunctionExpression" ||
+          hookBody.type === "ArrowFunctionExpression");
       if (
+        eachHookNames.has(name) &&
+        fileReferencesUnsupported &&
+        (!isFunction || makesCall(hookBody.body))
+      ) {
+        otherUnsupportedHook = true;
+        unsupportedHookScopes.add(scope);
+      } else if (
         callback &&
         (callback.type === "FunctionDeclaration" ||
           callback.type === "FunctionExpression" ||
@@ -5702,42 +5774,46 @@ export function scanCensusFacts(
             possibleShould,
             new Set(),
             hookFunctions,
-            undefined,
-            true,
           )
         ) {
-          if (afterAllNames.has(node.callee.name)) afterAllUnsupported = true;
+          if (afterAllNames.has(name)) afterAllUnsupported = true;
           else otherUnsupportedHook = true;
-          if (eachHookNames.has(node.callee.name)) unsupportedHookScopes.add(scope);
+          if (eachHookNames.has(name)) unsupportedHookScopes.add(scope);
         }
       } else if (
         !imported ||
-        unsupportedHelper(imported.request, imported.member, possibleShould, true)
+        unsupportedHelper(imported.request, imported.member, possibleShould)
       ) {
-        if (afterAllNames.has(node.callee.name)) afterAllUnsupported = true;
+        if (afterAllNames.has(name)) afterAllUnsupported = true;
         else otherUnsupportedHook = true;
-        if (eachHookNames.has(node.callee.name)) unsupportedHookScopes.add(scope);
+        if (eachHookNames.has(name)) unsupportedHookScopes.add(scope);
       }
     }
-    for (const child of children(node)) inspectHooks(child, scope, bindings);
+    for (const child of children(node)) inspectHooks(child, scope, bindings, hooks);
   };
-  if (runnable.length > 0) inspectHooks(program, program, global);
-  const markHookScopes = () => {
-    for (const test of runnable) {
-      if (
-        !unsupportedHookScopes.has(program) &&
-        !test.chain.some(
-          (block) => block.suiteCallback && unsupportedHookScopes.has(block.suiteCallback),
-        )
+  if (runnable.length > 0)
+    inspectHooks(program, program, global, { names: hookNames, namespaces: hookNamespaces });
+  for (const test of runnable) {
+    if (
+      !unsupportedHookScopes.has(program) &&
+      !test.chain.some(
+        (block) => block.suiteCallback && unsupportedHookScopes.has(block.suiteCallback),
       )
-        continue;
-      const key = test.chain.at(-1)?.registrationKey ?? `${test.line}:${test.id}`;
-      const fact = facts.get(key);
-      if (fact) fact.unsupported = true;
+    )
+      continue;
+    const key = test.chain.at(-1)?.registrationKey ?? `${test.line}:${test.id}`;
+    const fact = facts.get(key);
+    if (fact) fact.unsupported = true;
+  }
+  const shared = new Set<string>();
+  if (program.type === "Program")
+    for (const statement of program.body) {
+      const declaration =
+        statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+      if (declaration?.type === "VariableDeclaration" && declaration.kind !== "const")
+        for (const item of declaration.declarations)
+          for (const name of parameterNames(item.id)) shared.add(name);
     }
-  };
-  markHookScopes();
-  const shared = sharedBindings(program);
   const escaped = new Set<string>();
   const findWrites = (node: Node, shadowed: ReadonlySet<string>) => {
     if (node.type === "AssignmentExpression")
@@ -5760,13 +5836,6 @@ export function scanCensusFacts(
         }
       findWrites(body, shadowed);
     }
-  }
-  if (escaped.size > 0 && runnable.length > 0) {
-    inspectHooks(program, program, {
-      ...global,
-      assertions: new Set([...global.assertions, ...escaped]),
-    });
-    markHookScopes();
   }
   const referencesEscaped = (node: Node, parent?: Node): boolean => {
     if (
