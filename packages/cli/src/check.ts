@@ -367,10 +367,13 @@ export function runCheck(options: CheckOptions): Verdict {
     census?.census.base.state === "ok" && census.census.head.state === "ok"
       ? [
           ...censusFindings.filter((finding) => finding.rule !== "assertions_removed"),
-          ...compareCensus(census.census.base, census.census.head, diff.files, [
-            ...jsLosses,
-            ...pyLosses,
-          ]).filter((finding) => finding.rule === "assertions_removed"),
+          ...compareCensus(
+            census.census.base,
+            census.census.head,
+            diff.files,
+            [...jsLosses, ...pyLosses],
+            census.matches,
+          ).filter((finding) => finding.rule === "assertions_removed"),
         ]
       : censusFindings;
 

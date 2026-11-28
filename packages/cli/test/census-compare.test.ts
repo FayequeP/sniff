@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertionCountWarnings, compareCensus } from "../src/census/compare.js";
+import { assertionCountWarnings, compareCensus, matchCensus } from "../src/census/compare.js";
 import type { CensusCase, CensusRun } from "../src/census/types.js";
 import type { ChangedFile } from "../src/diff.js";
 
@@ -31,6 +31,40 @@ describe("runtime census comparison", () => {
       "test_focused",
       "test_skipped",
       "test_todo",
+    ]);
+  });
+
+  it("reuses the original pairing when adding static loss evidence", () => {
+    const before = run([
+      { ...test("less", 2), identity: '["less"]', runner: "jest" },
+      test("gone", 1),
+      test("unknown", null),
+    ]);
+    const after = run(
+      [{ ...test("less", 1), identity: '["less"]', runner: "jest" }, test("unknown", null)],
+      [{ file: "test/a.test.ts", name: "less", line: 4 }],
+    );
+    const losses = [
+      {
+        baseFile: "test/a.test.ts",
+        file: "test/a.test.ts",
+        language: "js" as const,
+        identity: '["less"]',
+      },
+    ];
+    const matches = matchCensus(before, after, []);
+    const initial = compareCensus(before, after, [], [], matches);
+    const result = compareCensus(before, after, [], losses, matches);
+    expect(initial.find((finding) => finding.rule === "assertions_removed")?.severity).toBe(
+      "warning",
+    );
+    expect(result.find((finding) => finding.rule === "assertions_removed")?.severity).toBe("error");
+    expect(result).toEqual(compareCensus(before, after, [], losses));
+    expect(result.map((finding) => finding.rule).sort()).toEqual([
+      "assertion_count_unverified",
+      "assertions_removed",
+      "test_deleted",
+      "test_focused",
     ]);
   });
 

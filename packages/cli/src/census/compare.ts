@@ -7,7 +7,7 @@ const identity = (test: { name: string | null; identity?: string }) => test.iden
 const sameRunner = (a: { file: string; runner?: string }, b: { file: string; runner?: string }) =>
   a.runner && b.runner ? a.runner === b.runner : a.file.endsWith(".py") === b.file.endsWith(".py");
 
-function matchCensus(base: CensusRun, head: CensusRun, files: readonly ChangedFile[]) {
+export function matchCensus(base: CensusRun, head: CensusRun, files: readonly ChangedFile[]) {
   const renamed = new Map(
     files.flatMap((file) =>
       file.status === "R" && file.oldPath ? [[file.oldPath, file.path]] : [],
@@ -214,8 +214,8 @@ export function compareCensus(
   head: CensusRun,
   files: readonly ChangedFile[],
   losses: readonly AssertionLossProof[] = [],
+  matches = matchCensus(base, head, files),
 ): WeakeningFinding[] {
-  const matches = matchCensus(base, head, files);
   const { old, current, ambiguous, destination } = matches;
   const findings = countWarnings(base, head, matches);
   const finding = (

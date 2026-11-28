@@ -63,6 +63,21 @@ describe("JavaScript assertion-loss proofs", () => {
     );
   });
 
+  it("proves the same net loss regardless of which repeated matcher is removed", () => {
+    const before = testFile(`${first} ${second} ${first}`);
+    for (const after of [testFile(`${second} ${first}`), testFile(`${first} ${second}`)]) {
+      expect(analyze(before, after).losses).toEqual([
+        expect.objectContaining({ identity: '["example"]' }),
+      ]);
+    }
+    expect(analyze(before, testFile(`${second} ${first} ${first}`)).losses).toEqual([]);
+    expect(analyze(before, testFile(`${second} expect(1).toBe(9);`)).losses).toEqual([]);
+    const branches = testFile(`if (true) { ${first} ${first} } else { ${second} }`);
+    expect(analyze(branches, testFile(`if (true) { ${second} } else { ${first} }`)).losses).toEqual(
+      [],
+    );
+  });
+
   it("does not prove a duplicate or dynamically named test", () => {
     const duplicate = `${testFile(`${first} ${second}`)}\n${testFile(`${first} ${second}`)}`;
     expect(analyze(duplicate, duplicate.replace(second, "")).losses).toEqual([]);
@@ -441,6 +456,31 @@ describe("census facts from the JavaScript weakening scan", () => {
         "import { strictEqual } from 'node:assert'; export function verify() { strictEqual(1, 1); }",
     },
     "./clean.js": { path: "/repo/clean.js", source: "export function verify() { return 1; }" },
+    "./cached.js": {
+      path: "/repo/cached.js",
+      source:
+        "let check; export function load() { check = require('node:assert/strict').equal; } export function verify() { check(1, 1); }",
+    },
+    "./shadow-cache.js": {
+      path: "/repo/shadow-cache.js",
+      source:
+        "let check; export function load() { let check; check = require('node:assert/strict').equal; } export function verify() { check(1, 1); }",
+    },
+    "./initialized-cache.js": {
+      path: "/repo/initialized-cache.js",
+      source:
+        "const check = require('node:assert/strict').equal; export function verify() { check(1, 1); }",
+    },
+    "./cached-function.js": {
+      path: "/repo/cached-function.js",
+      source:
+        "let check; function implementation() { require('node:assert/strict').equal(1, 1); } export function load() { check = implementation; } export function verify() { check(); }",
+    },
+    "./cached-pure-function.js": {
+      path: "/repo/cached-pure-function.js",
+      source:
+        "let check; function implementation() { return 1; } export function load() { check = implementation; } export function verify() { check(); }",
+    },
     "./write.js": {
       path: "/repo/write.js",
       source:
@@ -693,6 +733,72 @@ describe("census facts from the JavaScript weakening scan", () => {
         false,
       );
     }
+  });
+
+  it("scopes cached assertion hooks without tainting unrelated or shadowed hooks", () => {
+    for (const hook of ["beforeEach", "afterEach"]) {
+      const isolated = facts(
+        `describe('shadowed', () => { ${hook}(() => { const check = () => {}; check(); }); test('subject', () => expect(1).toBe(1)); });`,
+      );
+      expect(
+        isolated?.tests.map((test) => test.unsupported),
+        `${hook} isolated`,
+      ).toEqual([false]);
+      const result = facts(`let check;
+        test('owner', () => { check = require('node:assert/strict').equal; check(1, 1); });
+        describe('affected', () => { ${hook}(() => check(1, 1)); test('subject', () => expect(1).toBe(1)); });
+        describe('shadowed', () => { ${hook}(() => { const check = () => {}; check(); }); test('subject', () => expect(1).toBe(1)); });
+        test('sibling', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        hook,
+      ).toEqual([true, true, false, false]);
+    }
+  });
+
+  it("recognizes a module-initialized cached assertion in a hook", () => {
+    for (const kind of ["const", "let"]) {
+      const result = facts(`${kind} check = require('node:assert/strict').equal;
+        describe('affected', () => { beforeEach(() => check(1, 1)); test('subject', () => expect(1).toBe(1)); });
+        test('sibling', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        kind,
+      ).toEqual([true, false]);
+    }
+  });
+
+  it("recognizes imported per-test hooks with cached unsupported assertions", () => {
+    for (const module of [
+      "./assert.js",
+      "./cached.js",
+      "./initialized-cache.js",
+      "./cached-function.js",
+    ]) {
+      for (const callback of ["verify", "() => verify()"]) {
+        const result = facts(`import { verify } from '${module}';
+          describe('affected', () => { beforeEach(${callback}); test('subject', () => expect(1).toBe(1)); });
+          test('sibling', () => expect(1).toBe(1));`);
+        expect(
+          result?.tests.map((test) => test.unsupported),
+          `${module}: ${callback}`,
+        ).toEqual([true, false]);
+      }
+    }
+    for (const module of ["./clean.js", "./shadow-cache.js"]) {
+      const clean = facts(`import { verify } from '${module}';
+        describe('affected', () => { afterEach(verify); test('subject', () => expect(1).toBe(1)); });
+        test('sibling', () => expect(1).toBe(1));`);
+      expect(
+        clean?.tests.map((test) => test.unsupported),
+        module,
+      ).toEqual([false, false]);
+    }
+    const isolated = facts(`import { verify } from './cached-pure-function.js';
+      function implementation() { require('node:assert/strict').equal(1, 1); }
+      describe('affected', () => { beforeEach(verify); test('subject', () => expect(1).toBe(1)); });
+      test('sibling', () => expect(1).toBe(1));`);
+    expect(isolated?.tests.map((test) => test.unsupported)).toEqual([false, false]);
   });
 
   it("recognizes an isolated afterAll load without excusing other unsupported uses", () => {
