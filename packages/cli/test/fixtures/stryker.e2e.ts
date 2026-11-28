@@ -41,7 +41,8 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
     const verdict = run.verdict as Verdict;
     expect(run.exitCode).toBe(2);
     expect(verdict.error?.code).toBe("engine_missing");
-    expect(verdict.error?.message).toMatch(
+    expect(verdict.error?.message).toBe("Install the required engine, then rerun Sniff.");
+    expect(run.stderr.trim()).toMatch(
       /install it with: npm install --save-dev @stryker-mutator\/core$/,
     );
   });

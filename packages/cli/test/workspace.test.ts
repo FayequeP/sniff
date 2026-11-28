@@ -248,10 +248,19 @@ describe("a fixed-ref verdict", () => {
         status: "skipped",
         error: null,
       });
-      expect(runCheck({ cwd: repo.dir, base, head: "HEAD" })).toMatchObject({
+      const diagnostics: string[] = [];
+      expect(
+        runCheck({
+          cwd: repo.dir,
+          base,
+          head: "HEAD",
+          onDiagnostic: (text) => diagnostics.push(text),
+        }),
+      ).toMatchObject({
         status: "error",
-        error: { code: "git", message: expect.stringContaining("Cannot create a snapshot") },
+        error: { code: "git", message: "Check the repository and refs, then rerun Sniff." },
       });
+      expect(diagnostics).toEqual([expect.stringContaining("Cannot create a snapshot")]);
     } finally {
       if (previous === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previous;

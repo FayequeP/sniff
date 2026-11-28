@@ -97,30 +97,36 @@ describe("buildVerdict", () => {
 
   it("preserves ordinary multiline error messages and the v1 error shape", () => {
     const message = "The engine could not start.\nCheck the local installation.";
-    const verdict = buildVerdict({
-      base: "a",
-      head: "b",
-      durationMs: 1,
-      error: { code: "engine_failed", message },
+    const diagnostics: string[] = [];
+    const verdict = buildVerdict(
+      { base: "a", head: "b", durationMs: 1, error: { code: "engine_failed", message } },
+      (detail) => diagnostics.push(detail),
+    );
+    expect(diagnostics).toEqual([message]);
+    expect(verdict.error).toEqual({
+      code: "engine_failed",
+      message: "Inspect the local engine logs, then rerun Sniff.",
     });
-    expect(verdict.error).toEqual({ code: "engine_failed", message });
     expect(Verdict.parse(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
   });
 
   it("masks common credential patterns in JSON diagnostics", () => {
+    const diagnostic =
+      'password="not-a-real-password"\nBearer sample-token-value\nhttps://user:password123@example.test';
     const verdict = buildVerdict({
       base: "a",
       head: "b",
       durationMs: 1,
       error: {
         code: "engine_failed",
-        message:
-          'password="not-a-real-password"\nBearer sample-token-value\nhttps://user:password123@example.test',
+        message: diagnostic,
       },
+      weakening: [{ ...finding("warning"), detail: diagnostic }],
     });
-    expect(verdict.error?.message).toBe(
+    expect(verdict.weakening[0]?.detail).toBe(
       'password="[redacted]"\nBearer [redacted]\nhttps://user:[redacted]@example.test',
     );
+    expect(verdict.error?.message).toBe("Inspect the local engine logs, then rerun Sniff.");
     expect(Verdict.parse(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
   });
 
@@ -131,7 +137,8 @@ describe("buildVerdict", () => {
         head: "b",
         durationMs: 1,
         error: { code: "engine_failed", message },
-      }).error?.message ?? "";
+        weakening: [{ ...finding("warning"), detail: message }],
+      }).weakening[0]?.detail ?? "";
     expect(make("🐕".repeat(2_000))).toBe("🐕".repeat(2_000));
     const truncated = make(`${"🐕".repeat(2_001)} password=secret-value`);
     expect(Array.from(truncated)).toHaveLength(2_000);
@@ -163,8 +170,8 @@ describe("buildVerdict", () => {
       ],
     });
     const json = JSON.parse(JSON.stringify(verdict));
+    expect(json.error.message).toBe("Inspect the local engine logs, then rerun Sniff.");
     const values = [
-      json.error.message,
       json.weakening[0].detail,
       json.skipped[0].reason,
       json.mutants[0].original,
@@ -186,7 +193,8 @@ describe("buildVerdict", () => {
     });
     verdict.error = { code: "engine_failed", message: diagnostic };
     const json = JSON.parse(serializeVerdict(verdict, 2));
-    for (const value of [json.error.message, json.future.detail, json.future.nested[3].note]) {
+    expect(json.error.message).toBe("Inspect the local engine logs, then rerun Sniff.");
+    for (const value of [json.future.detail, json.future.nested[3].note]) {
       expect(value).toContain("Bearer [redacted]");
       expect(value).not.toContain("sample-token-value");
       expect(Array.from(value as string)).toHaveLength(2_000);
@@ -197,6 +205,25 @@ describe("buildVerdict", () => {
       ...Verdict.parse(verdict),
       error: { code: "engine_failed", message: json.error.message },
     });
+  });
+
+  it.each([
+    ["engine_missing", "Install the required engine, then rerun Sniff."],
+    ["engine_failed", "Inspect the local engine logs, then rerun Sniff."],
+    ["budget_exceeded", "Narrow the diff or raise --max-minutes, then rerun Sniff."],
+    ["git", "Check the repository and refs, then rerun Sniff."],
+  ] as const)("uses fixed %s guidance at both verdict boundaries", (code, message) => {
+    const marker = "synthetic_unlabelled_environment_value";
+    const verdict = buildVerdict({
+      base: null,
+      head: null,
+      durationMs: 1,
+      error: { code, message: marker },
+    });
+    expect(verdict.error).toEqual({ code, message });
+    verdict.error = { code, message: marker };
+    expect(JSON.parse(serializeVerdict(verdict)).error).toEqual({ code, message });
+    expect(serializeVerdict(verdict)).not.toContain(marker);
   });
 });
 

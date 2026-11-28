@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sniff": {
+      "command": "npx",
+      "args": ["-y", "@sniffci/cli@0", "mcp"]
+    }
+  }
+}
