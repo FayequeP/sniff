@@ -189,6 +189,25 @@ test('subject', () => { ${two} });\n`;
 describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner) => {
   describe.skipIf(!runners[runner])("installed runner", { timeout: 120_000 }, () => {
     it.each<Mode>(["working", "fixed"])(
+      "blocks clean losses beside numeric global object properties (%s)",
+      (mode) => {
+        for (const property of ["should", "total"]) {
+          const source = `${imports(runner)}test('plan', () => { globalThis.${property} = 3; expect(globalThis.${property}).toBe(3); });
+test('invoice', () => { ${two} });\n`;
+          const verdict = check(
+            fixture(runner, { [file]: source }),
+            { [file]: source.replace(two, one) },
+            mode,
+          );
+          expect(verdict.status, `${property}: ${JSON.stringify(verdict)}`).toBe("fail");
+          expect(observed(verdict, "base", "invoice")?.assertions).toBe(2);
+          expect(observed(verdict, "head", "invoice")?.assertions).toBe(1);
+          expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "invoice" })]);
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
       "blocks a clean 2 to 1 loss and leaves the unchanged sibling alone (%s)",
       (mode) => {
         const source = `${imports(runner)}test('subject', () => { ${two} });\ntest('sibling', () => { ${two} });\n`;

@@ -16,8 +16,8 @@ import {
   skippedEntries,
   survivors,
   truncateBytes
-} from "./chunk-B5SRIIDI.js";
-import "./chunk-XEUJXLZT.js";
+} from "./chunk-OQJ6PY6P.js";
+import "./chunk-YCNNWPKU.js";
 import "./chunk-S4L7WZU3.js";
 import "./chunk-XYZAPKXT.js";
 import "./chunk-OT4JGNBZ.js";
@@ -151,7 +151,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-GBN7CRET.js");
+      const { runHook } = await import("./chunk-UW724364.js");
       return runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -164,7 +164,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-MBSPHQIC.js");
+      const { serveMcp } = await import("./chunk-D326AOVV.js");
       await serveMcp();
       return 0;
     } catch {

@@ -574,9 +574,9 @@ describe("census facts from the JavaScript weakening scan", () => {
       "import { assert as inspect } from '@jest/globals';",
       "import runner from 'vitest'; runner['assert'];",
       "function load() { const runner = require('vitest'); return runner.should; }",
+      "function load() { const globalThis = require('vitest'); return globalThis.assert; }",
       "async function load() { const runner = await import('vitest'); return runner.chai; }",
       "let runner; runner = require('vitest'); runner.assert;",
-      "test('load', () => globalThis.chai);",
     ]) {
       const result = facts(`${reference} test('sibling', () => expect(1).toBe(1));`);
       expect(result?.tests.at(-1)?.unsupported, reference).toBe(true);
@@ -585,6 +585,9 @@ describe("census facts from the JavaScript weakening scan", () => {
       "import * as runner from 'vitest'; function inspect(runner) { return runner.should; }",
       "const runner = { should: 3 }; function load() { const runner = require('vitest'); return runner.expect; } runner.should;",
       "const globalThis = { chai: 3 }; globalThis.chai;",
+      "globalThis.should = 3; globalThis.should;",
+      "globalThis.chai = 3; globalThis.chai;",
+      "global.assert = 3; global.assert;",
       "import * as runner from 'vitest'; const assert = 'expect'; runner[assert];",
     ]) {
       const result = facts(`${reference} test('sibling', () => expect(1).toBe(1));`);

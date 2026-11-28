@@ -5162,7 +5162,7 @@ export function scanCensusFacts(
     if (runnerModule(literalRequest(value))) return true;
     if (value?.type !== "Identifier") return false;
     const binding = scope.getBinding(value.name);
-    if (!binding) return ["globalThis", "global", "window", "self"].includes(value.name);
+    if (!binding) return false;
     const declaration = binding.path;
     if (
       (declaration.isImportNamespaceSpecifier() || declaration.isImportDefaultSpecifier()) &&
