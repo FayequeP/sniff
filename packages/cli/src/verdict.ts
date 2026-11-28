@@ -55,6 +55,7 @@ export const WeakeningFinding = z.object({
   file: z.string(),
   line: lineNumber,
   test: z.string().nullable(),
+  tests: z.array(z.string()).optional().describe("Affected test names for a file-level warning."),
   detail: z.string(),
 });
 
@@ -101,6 +102,8 @@ export const ASSERTION_CONTRACT = {
   pytest: "rewritten_assert",
   otherAssertions: "advisory_only",
   nullCount: "unobservable",
+  nullCountWarning: "per_file",
+  attribution: "proven_test_only",
   comparison: "positive_base_only",
 } as const;
 
@@ -110,8 +113,28 @@ export const Census = z.object({
     jest: z.literal(ASSERTION_CONTRACT.jest),
     pytest: z.literal(ASSERTION_CONTRACT.pytest),
     otherAssertions: z.literal(ASSERTION_CONTRACT.otherAssertions),
-    nullCount: z.literal(ASSERTION_CONTRACT.nullCount),
-    comparison: z.literal(ASSERTION_CONTRACT.comparison),
+    nullCount: z
+      .literal(ASSERTION_CONTRACT.nullCount)
+      .describe(
+        "A null count was not observed and is not zero; skipped and todo tests did not run.",
+      ),
+    nullCountWarning: z
+      .literal(ASSERTION_CONTRACT.nullCountWarning)
+      .optional()
+      .describe(
+        "One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs.",
+      ),
+    attribution: z
+      .literal(ASSERTION_CONTRACT.attribution)
+      .optional()
+      .describe(
+        "When evidence makes counts unreliable or ownership uncertain, observed possible owners are unobservable without hiding independent tests.",
+      ),
+    comparison: z
+      .literal(ASSERTION_CONTRACT.comparison)
+      .describe(
+        "Assertion loss requires a positive observable base count and an observable head count.",
+      ),
   }),
   base: CensusRun,
   head: CensusRun,

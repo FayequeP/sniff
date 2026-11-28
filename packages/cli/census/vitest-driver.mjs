@@ -173,7 +173,7 @@ function scanTasks(task, file, tests, parents = []) {
     }
     if (status === "passed" && task.fails === true) status = "skipped";
     if (
-      status !== "skipped" &&
+      status === "passed" &&
       meta?.instrumented === true &&
       (meta.assertions === null ||
         (Number.isSafeInteger(meta.assertions) && meta.assertions >= 0)) &&
@@ -292,10 +292,6 @@ try {
       .filter((spec) => attributableProjects.has(spec.project))
       .map((spec) => spec.moduleId),
   );
-  const sourcesSafe = input.files.every(
-    (file) =>
-      input.localAssertions[file] && attributableFiles.has(file) && !unobservableFiles.has(file),
-  );
   const run = await vitest.runTestSpecifications(specifications);
   if (run.unhandledErrors?.length) problem("Vitest reported an unhandled error");
   const files = vitest.state.getFiles();
@@ -311,36 +307,17 @@ try {
     const start = tests.length;
     scanTasks(file, file.filepath, tests);
     const fileTests = tests.slice(start);
-    const proof = input.localAssertions[file.filepath];
-    const attributable =
-      sourcesSafe &&
-      attributableFiles.has(file.filepath) &&
-      proof &&
-      proof.cases.length === fileTests.length &&
-      fileTests.every((test) => proof.cases.includes(test.identity)) &&
-      fileTests.every((test) => !test.concurrent && !test.unattributedNativeAssertion) &&
-      fileTests.every(
-        (test) => !test.nativeAssertionDuringTest || proof.owners.includes(test.identity),
-      );
     const fileUnobservable =
       unobservableFiles.has(file.filepath) ||
       fileTests.some((test) => test.fileUnobservable) ||
-      (!attributable &&
-        (proof?.owners.length > 0 || fileTests.some((test) => test.nativeAssertion)));
+      !attributableFiles.has(file.filepath);
     const unsafeConcurrent = fileTests.some((test) => test.unsafeConcurrent);
     for (const test of fileTests) {
-      if (
-        fileUnobservable ||
-        (attributable && proof.owners.includes(test.identity)) ||
-        (unsafeConcurrent && test.concurrent)
-      )
-        test.assertions = null;
-      delete test.fileUnobservable;
+      if (fileUnobservable || (unsafeConcurrent && test.concurrent)) test.assertions = null;
+      test.fileUnobservable = fileUnobservable;
       delete test.unsafeConcurrent;
       delete test.concurrent;
       delete test.nativeAssertion;
-      delete test.nativeAssertionDuringTest;
-      delete test.unattributedNativeAssertion;
     }
   }
   const focusedFiles = new Set(

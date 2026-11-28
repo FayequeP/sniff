@@ -15,7 +15,7 @@ import {
 } from "../verdict.js";
 import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
 import { type Workspace, withCensusWorkspace } from "../workspace.js";
-import { compareCensus } from "./compare.js";
+import { assertionCountWarnings, compareCensus } from "./compare.js";
 import { runJsCensus } from "./js.js";
 import { runPytestCensus } from "./pytest.js";
 import type { CensusRun } from "./types.js";
@@ -276,10 +276,13 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
             message: "Test identities could not be paired reliably.",
           };
         }
-      } else if (base.state === "ok" && head.focused.length > 0) {
-        findings.push(
-          ...compareCensus({ ...base, tests: [] }, { ...head, tests: [] }, options.files),
-        );
+      } else {
+        findings.push(...assertionCountWarnings(base, head, options.files));
+        if (base.state === "ok" && head.focused.length > 0) {
+          findings.push(
+            ...compareCensus({ ...base, tests: [] }, { ...head, tests: [] }, options.files),
+          );
+        }
       }
       return {
         census,

@@ -201,6 +201,13 @@
               "null"
             ]
           },
+          "tests": {
+            "description": "Affected test names for a file-level warning.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "detail": {
             "type": "string"
           }
@@ -239,11 +246,23 @@
             },
             "nullCount": {
               "type": "string",
-              "const": "unobservable"
+              "const": "unobservable",
+              "description": "A null count was not observed and is not zero; skipped and todo tests did not run."
+            },
+            "nullCountWarning": {
+              "description": "One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs.",
+              "type": "string",
+              "const": "per_file"
+            },
+            "attribution": {
+              "description": "When evidence makes counts unreliable or ownership uncertain, observed possible owners are unobservable without hiding independent tests.",
+              "type": "string",
+              "const": "proven_test_only"
             },
             "comparison": {
               "type": "string",
-              "const": "positive_base_only"
+              "const": "positive_base_only",
+              "description": "Assertion loss requires a positive observable base count and an observable head count."
             }
           },
           "required": [

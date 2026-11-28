@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CensusRequest, CensusRun } from "../src/census/types.js";
 import { runCheck } from "../src/check.js";
@@ -145,13 +146,132 @@ describe("census orchestration", () => {
       status: "pass",
       error: null,
       weakening: [
-        expect.objectContaining({ rule: "assertion_count_unverified", severity: "warning" }),
+        expect.objectContaining({
+          rule: "assertion_count_unverified",
+          severity: "warning",
+          file: "test/a.test.js",
+          test: null,
+          tests: ["case"],
+        }),
       ],
       census: {
-        assertionContract: { otherAssertions: "advisory_only", nullCount: "unobservable" },
+        assertionContract: {
+          otherAssertions: "advisory_only",
+          nullCount: "unobservable",
+          nullCountWarning: "per_file",
+        },
         head: { tests: [{ assertions: null }] },
       },
     });
+  });
+
+  it.each(["base unverified", "head failed"] as const)(
+    "reports unobservable tests when the %s census is incomplete",
+    (incomplete) => {
+      repo.write("test/a.test.js", "1\n");
+      const test = (status: "passed" | "failed", assertions: number | null) => ({
+        file: "test/a.test.js",
+        name: "DYNAMIC_TITLE_k28",
+        status,
+        assertions,
+        line: 1,
+      });
+      runners.js.mockReturnValueOnce({
+        tests: [test("passed", incomplete === "base unverified" ? null : 2)],
+        focused: [],
+        state: incomplete === "base unverified" ? "unverified" : "ok",
+        reason: incomplete === "base unverified" ? "partial result" : null,
+      });
+      runners.js.mockReturnValueOnce({
+        tests: [
+          test(
+            incomplete === "head failed" ? "failed" : "passed",
+            incomplete === "head failed" ? null : 1,
+          ),
+        ],
+        focused: [],
+        state: incomplete === "head failed" ? "failed" : "ok",
+        reason: incomplete === "head failed" ? "assertion failed" : null,
+      });
+      const result = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(result.status).toBe("error");
+      expect(result.error?.code).toBe(
+        incomplete === "head failed" ? "test_failed" : "census_unverified",
+      );
+      const warnings = result.weakening.filter(
+        (finding) => finding.rule === "assertion_count_unverified",
+      );
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({
+        severity: "warning",
+        test: null,
+        tests: ["DYNAMIC_TITLE_k28"],
+      });
+      expect(warnings[0]?.detail).not.toContain("DYNAMIC_TITLE_k28");
+      expect(result.weakening).not.toContainEqual(
+        expect.objectContaining({ rule: "assertions_removed" }),
+      );
+    },
+  );
+
+  it("groups null-to-null, unmatched and failed tests on incomplete runs by file", () => {
+    repo.write("test/a.test.js", "1\n");
+    const test = (name: string, status: "passed" | "failed" | "skipped", assertions: null) => ({
+      file: "test/a.test.js",
+      name,
+      status,
+      assertions,
+      line: 1,
+    });
+    const title = "<script>alert('title')</script>\nDYNAMIC_TITLE";
+    runners.js.mockReturnValueOnce({
+      tests: [
+        test(title, "passed", null),
+        test("duplicate", "failed", null),
+        test("duplicate", "passed", null),
+        test("base only", "passed", null),
+        test("ignored", "skipped", null),
+      ],
+      focused: [],
+      state: "unverified",
+      reason: "partial result",
+    });
+    runners.js.mockReturnValueOnce({
+      tests: [
+        test(title, "passed", null),
+        test("duplicate", "failed", null),
+        test("head only", "failed", null),
+        test("ignored", "skipped", null),
+      ],
+      focused: [],
+      state: "failed",
+      reason: "assertion failed",
+    });
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "error", error: { code: "test_failed" } });
+    const warnings = result.weakening.filter(
+      (finding) => finding.rule === "assertion_count_unverified",
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ file: "test/a.test.js", test: null });
+    expect(warnings[0]?.tests?.sort()).toEqual([title, "base only", "duplicate", "head only"]);
+    expect(warnings[0]?.detail).toContain("on the base and head sides");
+    expect(warnings[0]?.detail).not.toContain(title);
+    expect(warnings[0]?.detail).not.toContain("base only");
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({ rule: "census_unverified", severity: "warning" }),
+    );
+    expect(result.weakening).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed" }),
+    );
+    const schema = JSON.parse(
+      readFileSync(new URL("../../../schema/verdict.v1.json", import.meta.url), "utf8"),
+    );
+    const validate = new Ajv2020().compile(schema);
+    expect(validate(JSON.parse(JSON.stringify(result))), JSON.stringify(validate.errors)).toBe(
+      true,
+    );
+    expect(validate({ ...result, weakening: [{ ...warnings[0], tests: [42] }] })).toBe(false);
   });
 
   it("reports observed focus even when the head run is incomplete", () => {
