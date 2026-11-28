@@ -34,7 +34,7 @@ const runners: Record<Runner, string | undefined> = {
   vitest: process.env.SNIFF_TEST_VITEST ?? path.dirname(require.resolve("vitest/package.json")),
   jest: process.env.SNIFF_TEST_JEST,
 };
-const chai = process.env.SNIFF_TEST_CHAI;
+const chai = process.env.SNIFF_TEST_CHAI ?? path.dirname(require.resolve("chai/package.json"));
 const repos: Repo[] = [];
 
 afterEach(() => {
@@ -191,7 +191,7 @@ const shapes: readonly [Shape, Mode, boolean][] = [
 
 describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) => {
   describe.skipIf(!runners[runner])("installed runner", { timeout: 120_000 }, () => {
-    it.skipIf(!chai).each(shapes)(
+    it.each(shapes)(
       "retains a sibling assertion loss for %s (%s, owner first: %s)",
       (shape, mode, ownerFirst) => {
         const repo = fixture(runner, true);

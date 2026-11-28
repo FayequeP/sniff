@@ -180,7 +180,7 @@ jobs:
           echo "$RUNNER_TEMP/sniff-venv/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm test
+      - run: pnpm test --maxWorkers=2
       - run: pnpm test:fixtures
         env:
           SNIFF_REQUIRE_MUTMUT: "1"
