@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { errorGuidance } from "./presentation.js";
 import { redactSecrets, TRUNCATED } from "./redact.js";
 import { VERSION } from "./version.js";
 
@@ -139,8 +140,11 @@ export interface VerdictInput {
 }
 
 export function serializeVerdict(verdict: Verdict, space?: number): string {
+  const safeVerdict = verdict.error
+    ? { ...verdict, error: { ...verdict.error, message: errorGuidance(verdict.error.code) } }
+    : verdict;
   return JSON.stringify(
-    verdict,
+    safeVerdict,
     (_key, value: unknown) => {
       if (typeof value !== "string") return value;
       const text = Array.from(redactSecrets(value));
@@ -152,13 +156,17 @@ export function serializeVerdict(verdict: Verdict, space?: number): string {
   );
 }
 
-export function buildVerdict(input: VerdictInput): Verdict {
+export function buildVerdict(
+  input: VerdictInput,
+  onDiagnostic?: (message: string) => void,
+): Verdict {
   const threshold = input.threshold ?? DEFAULT_THRESHOLD;
   const score = computeScore(
     input.counts ?? { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
   );
   const weakening = input.weakening ?? [];
   const error = input.error ?? null;
+  if (error) onDiagnostic?.(error.message);
   const verdict: Verdict = {
     schema: "sniff.verdict/v1",
     tool: { name: "sniff", version: VERSION, engines: input.engines ?? {} },

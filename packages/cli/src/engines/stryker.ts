@@ -61,6 +61,7 @@ export interface StrykerOptions {
   files: readonly ChangedFile[];
   concurrency?: number;
   budget?: RunBudget;
+  quiet?: boolean;
 }
 
 export interface StrykerResult {
@@ -77,6 +78,7 @@ export function runStryker({
   files,
   concurrency,
   budget,
+  quiet,
 }: StrykerOptions): StrykerResult {
   budget?.check();
   const counts: MutantCounts = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
@@ -190,7 +192,7 @@ export function runStryker({
     const run = spawnWithBudget(
       process.execPath,
       [join(dirname(corePath), core.bin.stryker), "run", configFile],
-      { cwd, stdio: ["ignore", 2, 2], encoding: "utf8" },
+      { cwd, stdio: quiet ? ["ignore", "ignore", "ignore"] : ["ignore", 2, 2], encoding: "utf8" },
       budget,
     );
     if (existsSync(poolErrorFile)) {
@@ -204,7 +206,7 @@ export function runStryker({
       const reason = run.error ? run.error.message : `exit code ${run.status ?? run.signal}`;
       return fail(
         "engine_failed",
-        `Stryker ${core.version} failed (${reason}); see its output above.${existsSync(customPluginsFile) ? ` If Stryker loads a different Vitest runner via plugins, ensure it is ${VITEST_RUNNER} 10.1.0 or newer and matches @stryker-mutator/core.` : ""}`,
+        `Stryker ${core.version} failed (${reason}); ${quiet ? "run sniff check locally for details" : "see its output above"}.${existsSync(customPluginsFile) ? ` If Stryker loads a different Vitest runner via plugins, ensure it is ${VITEST_RUNNER} 10.1.0 or newer and matches @stryker-mutator/core.` : ""}`,
         core.version,
       );
     }
