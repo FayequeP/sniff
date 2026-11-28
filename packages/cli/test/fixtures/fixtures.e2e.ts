@@ -21,6 +21,15 @@ const schema = JSON.parse(
   readFileSync(new URL("../../../../schema/verdict.v1.json", import.meta.url), "utf8"),
 );
 const validate = new Ajv2020({ allErrors: true }).compile(schema);
+const unobservableFixtures = new Set([
+  "weakening-js-unverified",
+  "weakening-py-clean-refactor",
+  "weakening-py-test-deleted",
+  "weakening-py-assertion-loosened",
+  "weakening-py-assertions-removed",
+  "weakening-py-no-assertions",
+  "weakening-py-test-skipped",
+]);
 const censusExpectations: Record<
   string,
   {
@@ -155,8 +164,35 @@ describe.each(listFixtures())("%s", (name) => {
     expect(verdict).toMatchObject({ base, head, status });
     expect(verdict.error?.code ?? null).toBe(census?.errorCode ?? null);
     expect(ruleSet(verdict.weakening)).toEqual(
-      [...new Set([...expected.rules, ...(census?.rules ?? [])])].sort(),
+      [
+        ...new Set([
+          ...expected.rules,
+          ...(census?.rules ?? []),
+          ...(unobservableFixtures.has(name) ? ["assertion_count_unverified"] : []),
+        ]),
+      ].sort(),
     );
+    const countWarnings = verdict.weakening.filter(
+      (finding) => finding.rule === "assertion_count_unverified",
+    );
+    if (unobservableFixtures.has(name)) {
+      expect(countWarnings.length).toBeGreaterThan(0);
+      expect(new Set(countWarnings.map((warning) => warning.file)).size).toBe(countWarnings.length);
+      for (const warning of countWarnings) {
+        expect(warning).toMatchObject({
+          severity: "warning",
+          test: null,
+          tests: expect.any(Array),
+        });
+      }
+      if (name.startsWith("weakening-py-")) {
+        expect(countWarnings.flatMap((warning) => warning.tests ?? [])).toEqual(
+          expect.arrayContaining(["test_divide_by_zero", "DivideCase::test_fraction"]),
+        );
+      } else {
+        expect(countWarnings.flatMap((warning) => warning.tests ?? [])).toContain("checks 2");
+      }
+    }
     if (census) {
       expect(verdict.census?.base.state).toBe("ok");
       expect(verdict.census?.head.state).toBe(census.headState ?? "ok");
@@ -193,7 +229,7 @@ describe.each(listFixtures())("%s", (name) => {
             .sort(),
         ).toEqual([...census.deleted].sort());
         if (expected.rules.length === 0) {
-          expect(verdict.weakening).toHaveLength(census.deleted.length);
+          expect(verdict.weakening).toHaveLength(census.deleted.length + countWarnings.length);
         }
       }
       for (const [rule, tests] of [

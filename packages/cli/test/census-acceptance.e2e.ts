@@ -268,10 +268,23 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
         remove?: boolean;
         rename?: boolean;
         dependencies?: boolean;
+        plain?: boolean;
       } = {},
     ) {
       repo = createRepo();
       cpSync(baseDir, join(repo.dir, "project"), { recursive: true });
+      if (options.plain && runner !== "pytest") {
+        repo.remove(`project/${runner === "vitest" ? "vitest.config.js" : "jest.config.cjs"}`);
+        const imports = runner === "vitest" ? 'import { expect, test } from "vitest";\n' : "";
+        const concurrent =
+          runner === "vitest"
+            ? `test.concurrent("concurrent", ({ expect }) => {\n  expect(3 + 3).toBe(6);\n  expect("dog").toHaveLength(3);\n});\n`
+            : "";
+        repo.write(
+          testPath,
+          `${imports}test("stable", () => {\n  expect(2 + 2).toBe(4);\n  expect("sniff").toHaveLength(5);\n});\n${concurrent}test("zero", () => {});\n`,
+        );
+      }
       const original = readFileSync(join(repo.dir, testPath), "utf8");
       if (options.baseChange)
         repo.write(testPath, changeSource(runner, original, options.baseChange));
@@ -360,6 +373,17 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       return item;
     }
 
+    function unobservable(verdict: ReturnType<typeof check>, name: string) {
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_count_unverified",
+          severity: "warning",
+          file: testPath,
+          tests: expect.arrayContaining([name]),
+        }),
+      );
+    }
+
     it("executes its real runner with setup, indirect registration and exact file selection", () => {
       if (runner === "pytest") {
         const python = join(pool, "venv", "bin", "python3");
@@ -409,17 +433,18 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       });
       expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
       expect(caseIn(verdict, "base", runner === "pytest" ? "test_zero" : "zero")?.assertions).toBe(
-        0,
+        runner === "pytest" ? 0 : null,
       );
       expect(caseIn(verdict, "head", runner === "pytest" ? "test_zero" : "zero")?.assertions).toBe(
-        0,
+        runner === "pytest" ? 0 : null,
       );
       expect(
         caseIn(verdict, "base", runner === "pytest" ? "test_wrapped" : "wrapped"),
       ).toMatchObject({
         status: "passed",
-        assertions: runner === "jest" ? 4 : 2,
+        assertions: runner === "pytest" ? 2 : null,
       });
+      if (runner !== "pytest") unobservable(verdict, "zero");
       expect(
         caseIn(verdict, "head", runner === "pytest" ? "test_baseline_skip" : "baseline skip")
           ?.status,
@@ -470,13 +495,27 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       const name = runner === "pytest" ? "test_added" : "added";
       expect(verdict).toMatchObject({ status: "pass", error: null });
       expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
-      expect(caseIn(verdict, "head", name)).toMatchObject({ status: "passed", assertions: 1 });
+      expect(caseIn(verdict, "head", name)).toMatchObject({
+        status: "passed",
+        assertions: runner === "pytest" ? 1 : null,
+      });
+      if (runner !== "pytest") unobservable(verdict, name);
       expect(verdict.census?.base.tests.some((entry) => entry.name.includes(name))).toBe(false);
     });
 
     it("detects a drop in observed assertions", () => {
-      const verdict = check(makeRepo({ headChange: "assertion" }));
+      const fixture = makeRepo({ headChange: "assertion" });
+      let verdict = check(fixture);
       const name = runner === "pytest" ? "test_stable" : "stable";
+      if (runner !== "pytest") {
+        expect(verdict.status).toBe("pass");
+        expect(caseIn(verdict, "base", name)?.assertions).toBeNull();
+        expect(caseIn(verdict, "head", name)?.assertions).toBeNull();
+        unobservable(verdict, name);
+        fixture.repo.cleanup();
+        verdict = check(makeRepo({ headChange: "assertion", plain: true }));
+        expect(caseIn(verdict, "base", "zero")?.assertions).toBe(0);
+      }
       expect(verdict.status).toBe("fail");
       found(verdict, "assertions_removed", name);
       expect(caseIn(verdict, "base", name)?.assertions).toBe(2);
@@ -553,9 +592,17 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
     });
 
     it("uses an explicit committed head despite conflicting dirty edits", () => {
-      const fixture = makeRepo({ headChange: "assertion" });
+      let fixture = makeRepo({ headChange: "assertion" });
       fixture.repo.write(testPath, changeSource(runner, fixture.original, "skip"));
-      const verdict = check(fixture);
+      let verdict = check(fixture);
+      if (runner !== "pytest") {
+        expect(verdict.status).toBe("pass");
+        unobservable(verdict, "stable");
+        fixture.repo.cleanup();
+        fixture = makeRepo({ headChange: "assertion", plain: true });
+        fixture.repo.write(testPath, changeSource(runner, fixture.original, "skip"));
+        verdict = check(fixture);
+      }
       expect(verdict.status).toBe("fail");
       found(verdict, "assertions_removed", runner === "pytest" ? "test_stable" : "stable");
       expect(
@@ -707,19 +754,13 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
           });
           expect(caseIn(verdict, "base", "stable")).toMatchObject({
             status: "passed",
-            assertions: 2,
+            assertions: null,
           });
           expect(caseIn(verdict, "head", "stable")).toMatchObject({
             status: "passed",
             assertions: null,
           });
-          expect(verdict.weakening).toContainEqual(
-            expect.objectContaining({
-              rule: "assertion_count_unverified",
-              severity: "warning",
-              test: "stable",
-            }),
-          );
+          unobservable(verdict, "stable");
           expect(caseIn(verdict, "head", "wrapped")?.status).toBe("passed");
           expect(
             verdict.weakening.some(
@@ -782,7 +823,12 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       });
 
       it("does not count a bare expect call as a completed assertion", () => {
-        const verdict = check(makeRepo({ headChange: "bare-expect" }));
+        const fixture = makeRepo({ headChange: "bare-expect" });
+        let verdict = check(fixture);
+        expect(caseIn(verdict, "base", "stable")?.assertions).toBeNull();
+        unobservable(verdict, "stable");
+        fixture.repo.cleanup();
+        verdict = check(makeRepo({ headChange: "bare-expect", plain: true }));
         expect(verdict).toMatchObject({
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
@@ -804,7 +850,12 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       });
 
       it("counts assertions in concurrent context-bound tests", () => {
-        const verdict = check(makeRepo({ headChange: "concurrent" }));
+        const fixture = makeRepo({ headChange: "concurrent" });
+        let verdict = check(fixture);
+        expect(caseIn(verdict, "base", "concurrent")?.assertions).toBeNull();
+        unobservable(verdict, "concurrent");
+        fixture.repo.cleanup();
+        verdict = check(makeRepo({ headChange: "concurrent", plain: true }));
         expect(verdict.status).toBe("fail");
         found(verdict, "assertions_removed", "concurrent");
         expect(caseIn(verdict, "base", "concurrent")?.assertions).toBe(2);

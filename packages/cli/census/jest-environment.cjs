@@ -46,7 +46,21 @@ module.exports = class CensusEnvironment extends Base {
               const jestCacheImport =
                 stack.includes("/node_modules/signal-exit/") &&
                 stack.includes("/node_modules/@jest/transform/");
-              if (!stack.includes("Runtime.requireInternalModule") && !jestCacheImport)
+              const babelPresetImport =
+                !activeTest &&
+                /\/node_modules\/@babel\/(?:helper-module-imports\/lib\/(?:index|import-injector|import-builder)|helper-module-transforms\/lib\/index|plugin-transform-regenerator\/lib\/(?:index|regenerator\/(?:visit|emit|leap|meta))|plugin-transform-typescript\/lib\/(?:index|enum))\.js$/.test(
+                  (context.parentURL || "").replaceAll("\\", "/"),
+                ) &&
+                ((stack.includes("loadPreset") &&
+                  stack.includes("/node_modules/babel-jest/") &&
+                  stack.includes("/node_modules/@jest/transform/")) ||
+                  stack.includes("/node_modules/@babel/preset-env/") ||
+                  stack.includes("/node_modules/@babel/preset-typescript/"));
+              if (
+                !stack.includes("Runtime.requireInternalModule") &&
+                !jestCacheImport &&
+                !babelPresetImport
+              )
                 observeUnsupported();
             }
             return nextResolve(specifier, context);
@@ -96,9 +110,10 @@ module.exports = class CensusEnvironment extends Base {
         const cases = [];
         let concurrent = false;
         let beforeAll = false;
-        const visit = (node, parents, insideOnly) => {
+        const visit = (node, parents, insideOnly, insideSkipped) => {
           const names = node.name === "ROOT_DESCRIBE_BLOCK" ? parents : [...parents, node.name];
           const only = node.mode === "only";
+          const skipped = insideSkipped || node.mode === "skip";
           if (only && !insideOnly)
             focused.push({
               name: names.join(" "),
@@ -108,15 +123,16 @@ module.exports = class CensusEnvironment extends Base {
             cases.push({ identity: JSON.stringify(names), failing: node.failing });
           if (
             node.type === "describeBlock" &&
+            !skipped &&
             node.hooks?.some((hook) => hook.type === "beforeAll")
           )
             beforeAll = true;
           if (node.type === "test" && node.concurrent) concurrent = true;
           if (Array.isArray(node.children)) {
-            for (const child of node.children) visit(child, names, insideOnly || only);
+            for (const child of node.children) visit(child, names, insideOnly || only, skipped);
           }
         };
-        visit(state.rootDescribeBlock, [], false);
+        visit(state.rootDescribeBlock, [], false, false);
         observation = {
           file,
           hasFocusedTests: state.hasFocusedTests,

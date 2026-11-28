@@ -1720,6 +1720,8 @@ describe("runCheck with Python tests", { timeout: 30_000 }, () => {
         { rule: "assertions_removed", severity: "warning", file: PATH },
         { rule: "no_assertions", severity: "warning", file: "tests/test_new.py" },
         { rule: "census_unverified", severity: "warning", file: PATH },
+        { rule: "assertion_count_unverified", severity: "warning", file: PATH },
+        { rule: "assertion_count_unverified", severity: "warning", file: "tests/test_new.py" },
       ]);
       expect(verdict.status).toBe("error");
       expect(verdict.error).toMatchObject({ code: "test_failed" });

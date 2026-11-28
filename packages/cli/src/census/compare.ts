@@ -2,28 +2,20 @@ import type { ChangedFile } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { CensusCase, CensusRun } from "./types.js";
 
-export function compareCensus(
-  base: CensusRun,
-  head: CensusRun,
-  files: readonly ChangedFile[],
-): WeakeningFinding[] {
+const identity = (test: { name: string | null; identity?: string }) => test.identity ?? test.name;
+const sameRunner = (a: { file: string; runner?: string }, b: { file: string; runner?: string }) =>
+  a.runner && b.runner ? a.runner === b.runner : a.file.endsWith(".py") === b.file.endsWith(".py");
+
+function matchCensus(base: CensusRun, head: CensusRun, files: readonly ChangedFile[]) {
   const renamed = new Map(
     files.flatMap((file) =>
       file.status === "R" && file.oldPath ? [[file.oldPath, file.path]] : [],
     ),
   );
   const destination = (file: string) => renamed.get(file) ?? file;
-  const sameRunner = (
-    a: { file: string; runner?: string },
-    b: { file: string; runner?: string },
-  ) =>
-    a.runner && b.runner
-      ? a.runner === b.runner
-      : a.file.endsWith(".py") === b.file.endsWith(".py");
   const old = new Set(base.tests);
   const current = new Set(head.tests);
-  const findings: WeakeningFinding[] = [];
-  const identity = (test: { name: string | null; identity?: string }) => test.identity ?? test.name;
+  const pairs: Array<[CensusCase, CensusCase]> = [];
   const key = (test: CensusCase) =>
     `${test.runner ?? (test.file.endsWith(".py") ? "pytest" : "javascript")}\0${identity(test)}`;
   const occurrences = (tests: CensusCase[]) => {
@@ -34,19 +26,9 @@ export function compareCensus(
   const baseCounts = occurrences(base.tests);
   const headCounts = occurrences(head.tests);
 
-  const finding = (
-    rule: WeakeningFinding["rule"],
-    test: CensusCase,
-    detail: string,
-    file = test.file,
-  ) => {
-    findings.push({ rule, severity: "error", file, line: test.line ?? 1, test: test.name, detail });
-  };
-
   const pair = (
     oldStatus: CensusCase["status"],
     headStatus: CensusCase["status"],
-    onPair: (before: CensusCase, after: CensusCase) => void,
     preserveCounts = false,
   ) => {
     const sorted = [...old]
@@ -83,55 +65,30 @@ export function compareCensus(
       if (!after) continue;
       old.delete(before);
       current.delete(after);
-      onPair(before, after);
+      pairs.push([before, after]);
     }
   };
 
-  const compareCounts = (before: CensusCase, after: CensusCase) => {
-    if (before.assertions !== null && before.assertions > 0 && after.assertions === null) {
-      findings.push({
-        rule: "assertion_count_unverified",
-        severity: "warning",
-        file: after.file,
-        line: after.line ?? 1,
-        test: after.name,
-        detail:
-          "The base assertion count was observable, but the head count is not; assertion loss cannot be verified.",
-      });
-      return;
-    }
-    if (
-      before.assertions !== null &&
-      before.assertions > 0 &&
-      after.assertions !== null &&
-      after.assertions < before.assertions
-    ) {
-      finding(
-        "assertions_removed",
-        after,
-        `Executed assertions fell from ${before.assertions} to ${after.assertions}.`,
-      );
-    }
-  };
-  pair("passed", "passed", compareCounts, true);
-  pair("passed", "passed", compareCounts);
-  pair("skipped", "skipped", () => {});
-  pair("todo", "todo", () => {});
+  pair("passed", "passed", true);
+  pair("passed", "passed");
+  pair("skipped", "skipped");
+  pair("todo", "todo");
   for (const status of ["skipped", "todo"] as const) {
-    pair("passed", status, (_before, after) => {
-      finding(
-        status === "todo" ? "test_todo" : "test_skipped",
-        after,
-        `Previously passing test is ${status}.`,
-      );
-    });
+    pair("passed", status);
   }
-  pair("skipped", "todo", () => {});
-  pair("todo", "skipped", () => {});
-  pair("skipped", "passed", () => {});
-  pair("todo", "passed", () => {});
+  pair("skipped", "todo");
+  pair("todo", "skipped");
+  pair("skipped", "passed");
+  pair("todo", "passed");
+  pair("failed", "failed");
+  pair("passed", "failed");
+  pair("failed", "passed");
+  pair("failed", "skipped");
+  pair("failed", "todo");
+  pair("skipped", "failed");
+  pair("todo", "failed");
 
-  const ambiguous = new Set(
+  const ambiguousKeys = new Set(
     [...old]
       .filter((before) =>
         [...current].some(
@@ -143,9 +100,154 @@ export function compareCensus(
       )
       .map(key),
   );
-  for (const identity of ambiguous) {
+  const ambiguous: Array<{ before: CensusCase[]; after: CensusCase[] }> = [];
+  for (const identity of ambiguousKeys) {
     const before = [...old].filter((test) => key(test) === identity);
     const after = [...current].filter((test) => key(test) === identity);
+    ambiguous.push({ before, after });
+    for (const test of before) old.delete(test);
+    for (const test of after) current.delete(test);
+  }
+  return { pairs, old, current, ambiguous, destination };
+}
+
+function countWarnings(base: CensusRun, head: CensusRun, matches: ReturnType<typeof matchCensus>) {
+  const allNullFiles = (tests: CensusCase[]) => {
+    const files = new Map<string, boolean>();
+    for (const test of tests)
+      files.set(test.file, (files.get(test.file) ?? true) && test.assertions === null);
+    return files;
+  };
+  const baseAllNull = allNullFiles(base.tests);
+  const headAllNull = allNullFiles(head.tests);
+  const byFile = new Map<
+    string,
+    {
+      tests: Set<string>;
+      line: number;
+      baseNull: boolean;
+      headNull: boolean;
+      baseAllNull: boolean;
+      headAllNull: boolean;
+    }
+  >();
+  const warn = (before?: CensusCase, after?: CensusCase) => {
+    const unobservable = (test?: CensusCase) =>
+      test?.assertions === null && (test.status === "passed" || test.status === "failed");
+    const baseNull = unobservable(before);
+    const headNull = unobservable(after);
+    if (!baseNull && !headNull) return;
+    const test = after ?? before;
+    if (!test) return;
+    const file = after?.file ?? matches.destination(test.file);
+    const warning = byFile.get(file) ?? {
+      tests: new Set<string>(),
+      line: test.line ?? 1,
+      baseNull: false,
+      headNull: false,
+      baseAllNull: false,
+      headAllNull: false,
+    };
+    warning.line = Math.min(warning.line, test.line ?? 1);
+    if (baseNull && before) {
+      warning.tests.add(before.name);
+      warning.baseNull = true;
+      warning.baseAllNull ||= baseAllNull.get(before.file) === true;
+    }
+    if (headNull && after) {
+      warning.tests.add(after.name);
+      warning.headNull = true;
+      warning.headAllNull ||= headAllNull.get(after.file) === true;
+    }
+    byFile.set(file, warning);
+  };
+  for (const [before, after] of matches.pairs) warn(before, after);
+  for (const group of matches.ambiguous) {
+    for (const test of group.before) warn(test);
+    for (const test of group.after) warn(undefined, test);
+  }
+  for (const test of matches.old) warn(test);
+  for (const test of matches.current) warn(undefined, test);
+  return [...byFile].map(([file, warning]): WeakeningFinding => {
+    const side =
+      warning.baseNull && warning.headNull
+        ? "Unobservable assertion counts were observed on the base and head sides."
+        : warning.baseNull
+          ? "Unobservable assertion counts were observed on the base side."
+          : "Unobservable assertion counts were observed on the head side.";
+    return {
+      rule: "assertion_count_unverified",
+      severity: "warning",
+      file,
+      line: warning.line,
+      test: null,
+      tests: [...warning.tests],
+      detail: [
+        `ASSERTION_CONTRACT: ${side}`,
+        "The listed executed tests have counts that could not be observed reliably or attributed to a test; unsupported assertion access, uncertain ownership, runner count limitations, or source-integrity barriers may be responsible. Assertion loss cannot be verified from an unobservable count.",
+        ...(warning.baseAllNull
+          ? [
+              "All observed tests in at least one contributing base file have null assertion counts.",
+            ]
+          : []),
+        ...(warning.headAllNull
+          ? ["All observed tests in the head file have null assertion counts."]
+          : []),
+      ].join(" "),
+    };
+  });
+}
+
+export function assertionCountWarnings(
+  base: CensusRun,
+  head: CensusRun,
+  files: readonly ChangedFile[],
+): WeakeningFinding[] {
+  return countWarnings(base, head, matchCensus(base, head, files)).sort(
+    (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule),
+  );
+}
+
+export function compareCensus(
+  base: CensusRun,
+  head: CensusRun,
+  files: readonly ChangedFile[],
+): WeakeningFinding[] {
+  const matches = matchCensus(base, head, files);
+  const { old, current, ambiguous, destination } = matches;
+  const findings = countWarnings(base, head, matches);
+  const finding = (
+    rule: WeakeningFinding["rule"],
+    test: CensusCase,
+    detail: string,
+    file = test.file,
+  ) => {
+    findings.push({ rule, severity: "error", file, line: test.line ?? 1, test: test.name, detail });
+  };
+  for (const [before, after] of matches.pairs) {
+    if (
+      before.status === "passed" &&
+      after.status === "passed" &&
+      before.assertions !== null &&
+      before.assertions > 0 &&
+      after.assertions !== null &&
+      after.assertions < before.assertions
+    ) {
+      finding(
+        "assertions_removed",
+        after,
+        `Executed assertions fell from ${before.assertions} to ${after.assertions}.`,
+      );
+    }
+    if (before.status === "passed" && (after.status === "skipped" || after.status === "todo")) {
+      finding(
+        after.status === "todo" ? "test_todo" : "test_skipped",
+        after,
+        `Previously passing test is ${after.status}.`,
+      );
+    }
+  }
+  for (const { before, after } of ambiguous) {
     const file = after[0]?.file ?? destination(before[0]?.file ?? ".");
     findings.push({
       rule: "census_unverified",
@@ -156,8 +258,6 @@ export function compareCensus(
       detail:
         "Duplicate test names moved between files, so their identities cannot be paired reliably.",
     });
-    for (const test of before) old.delete(test);
-    for (const test of after) current.delete(test);
   }
 
   for (const test of old) {

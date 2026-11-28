@@ -192,7 +192,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             name,
           ).toEqual([
             ["external", "passed", null],
-            ["supported", "passed", null],
+            ["supported", "passed", ["escaped", "hook"].includes(name) ? null : 2],
           ]);
         }
       },
@@ -290,7 +290,13 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         expect(
           result.tests.map((test) => test.assertions),
           name,
-        ).toEqual(result.tests.map(() => null));
+        ).toEqual(
+          name === "shared"
+            ? [null, 2]
+            : name === "afterAll"
+              ? [2, 1]
+              : result.tests.map(() => null),
+        );
       }
     });
 
@@ -360,22 +366,22 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         p.write("helper.test.js", imports(runner) + source + supported);
         const result = p.census("helper.test.js");
         expect(result.state).toBe("ok");
-        expect(result.tests.map((test) => test.assertions)).toEqual([null, null, null]);
+        expect(result.tests.map((test) => test.assertions)).toEqual([null, null, 2]);
       }
     });
 
     it("scopes mixed files only when other selected sources are also proven safe", () => {
       const p = project(runner);
       p.write("mixed.test.js", imports(runner) + supported + nativeTest(runner));
-      p.write("safe.test.js", imports(runner) + "test('other', () => expect(1).toBe(1));");
-      p.write("uncertain.test.js", imports(runner) + "test('other', () => { String(1); });");
+      p.write("safe.test.js", `${imports(runner)}test('other', () => expect(1).toBe(1));`);
+      p.write("uncertain.test.js", `${imports(runner)}test('other', () => { String(1); });`);
       const safe = p.census("mixed.test.js", "safe.test.js");
       expect(safe.state).toBe("ok");
       expect(safe.tests.find((test) => test.name === "supported")?.assertions).toBe(2);
       expect(safe.tests.find((test) => test.name === "native")?.assertions).toBeNull();
       const uncertain = p.census("mixed.test.js", "uncertain.test.js");
       expect(uncertain.state).toBe("ok");
-      expect(uncertain.tests.find((test) => test.name === "supported")?.assertions).toBeNull();
+      expect(uncertain.tests.find((test) => test.name === "supported")?.assertions).toBe(2);
       expect(uncertain.tests.find((test) => test.name === "native")?.assertions).toBeNull();
     });
 
@@ -416,6 +422,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         );
       } else {
         p.write("jest.config.cjs", "module.exports = { testEnvironment: 'node' };");
+        p.write("babel.config.cjs", "module.exports = { plugins: [() => ({ visitor: {} })] };");
       }
       p.write("transform.test.js", imports(runner) + supported + nativeTest(runner));
       expect(p.census("transform.test.js")).toMatchObject({

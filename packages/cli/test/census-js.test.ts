@@ -90,7 +90,7 @@ describe("Vitest runtime census", () => {
     );
     expect(p.census("cache.test.js")).toMatchObject({
       state: "ok",
-      tests: [{ name: "cache", status: "passed", assertions: 1 }],
+      tests: [{ name: "cache", status: "passed", assertions: null }],
     });
     expect(readdirSync(live)).toEqual(["sentinel"]);
     expect(readFileSync(path.join(live, "sentinel"), "utf8")).toBe("unchanged");
@@ -176,14 +176,14 @@ describe("Vitest runtime census", () => {
     );
     expect(p.census("config.test.js")).toMatchObject({
       state: "ok",
-      tests: [{ name: "config", status: "passed", assertions: 1 }],
+      tests: [{ name: "config", status: "passed", assertions: null }],
     });
     rmSync(path.join(p.cwd, "vitest.config.cjs"));
     p.write("vitest.config.js", `module.exports = { test: { setupFiles: ['./setup.cjs'] } };`);
     rmSync(path.join(p.cwd, "package.json"));
     expect(p.census("config.test.js")).toMatchObject({
       state: "ok",
-      tests: [{ name: "config", status: "passed", assertions: 1 }],
+      tests: [{ name: "config", status: "passed", assertions: null }],
     });
   }, 30_000);
 
@@ -379,8 +379,8 @@ describe("Vitest runtime census", () => {
     expect(
       result.tests.map(({ name, status, assertions }) => ({ name, status, assertions })),
     ).toEqual([
-      { name: "zero", status: "passed", assertions: 0 },
-      { name: "nested > two", status: "passed", assertions: 2 },
+      { name: "zero", status: "passed", assertions: null },
+      { name: "nested > two", status: "passed", assertions: null },
       { name: "nested > skipped", status: "skipped", assertions: null },
       { name: "nested > todo", status: "todo", assertions: null },
     ]);
@@ -530,7 +530,7 @@ describe("Vitest runtime census", () => {
     );
     expect(p.census("env.test.js")).toMatchObject({
       state: "ok",
-      tests: [{ name: "custom", assertions: 1 }],
+      tests: [{ name: "custom", assertions: null }],
     });
   }, 30_000);
 
@@ -743,7 +743,7 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     p.write("cache.test.cjs", `test('cache', () => expect(globalThis.setupValue).toBe(42));`);
     expect(p.census("cache.test.cjs")).toMatchObject({
       state: "ok",
-      tests: [{ name: "cache", status: "passed", assertions: 1 }],
+      tests: [{ name: "cache", status: "passed", assertions: null }],
     });
     expect(readdirSync(live)).toEqual(["sentinel"]);
     expect(readFileSync(path.join(live, "sentinel"), "utf8")).toBe("unchanged");
@@ -814,8 +814,18 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     );
     const head = p.census("shared.test.cjs");
     expect(base).toMatchObject({ state: "ok", tests: [{ name: "stable", assertions: null }] });
-    expect(head.tests.find((test) => test.name === "stable")?.assertions).toBeNull();
-    expect(compareCensus(base, head, [])).toEqual([]);
+    expect(head.tests.find((test) => test.name === "new")?.assertions).toBeNull();
+    expect(head.tests.find((test) => test.name === "stable")?.assertions).toBe(1);
+    expect(compareCensus(base, head, [])).toContainEqual(
+      expect.objectContaining({
+        rule: "assertion_count_unverified",
+        severity: "warning",
+        tests: expect.arrayContaining(["stable", "new"]),
+      }),
+    );
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed" }),
+    );
   }, 30_000);
 
   it("preserves Jest structural identities for tests and focused nodes", () => {
@@ -897,7 +907,7 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     expect(
       result.tests.map(({ name, status, assertions }) => ({ name, status, assertions })),
     ).toEqual([
-      { name: "two", status: "passed", assertions: 2 },
+      { name: "two", status: "passed", assertions: null },
       { name: "skipped", status: "skipped", assertions: null },
       { name: "todo", status: "todo", assertions: null },
     ]);
