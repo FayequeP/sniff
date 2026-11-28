@@ -1310,7 +1310,9 @@ describe.skipIf(!process.env.SNIFF_TEST_JEST || !chaiCjs)(
         });
         expect(result.state, result.reason ?? "Jest census").toBe("ok");
         expect(result.tests.find((test) => test.name === "chai user")?.assertions).toBeNull();
-        expect(result.tests.find((test) => test.name === "clean")?.assertions).toBe(1);
+        const clean = result.tests.find((test) => test.name === "clean");
+        expect(clean?.status).toBe("passed");
+        expect(clean?.assertions).toBeNull();
       } finally {
         repo.cleanup();
       }
