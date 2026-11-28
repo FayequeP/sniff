@@ -223,6 +223,94 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       },
     );
 
+    it.each<Mode>(["working", "fixed"])(
+      "keeps object, enclosing-suite, and module-scalar hook caches unobservable (%s)",
+      (mode) => {
+        for (const hook of ["beforeEach", "afterEach"] as const) {
+          for (const storage of ["object", "suite", "scalar"] as const) {
+            const hookImport = runner === "vitest" ? `import { ${hook} } from 'vitest';\n` : "";
+            const declaration = storage === "object" ? "const checks = {};" : "let check;";
+            const accessor = storage === "object" ? "checks.equal" : "check";
+            const loader = `test('loader', () => { ${accessor} = require('node:assert/strict').equal; ${accessor}(1, 1); });`;
+            const affected = `describe('affected', () => { ${hook}(() => ${accessor}(1, 1)); test('invoice', () => { ${two} }); });`;
+            const body =
+              storage === "suite"
+                ? `describe('outer', () => { ${declaration} ${loader} ${affected} });`
+                : `${declaration} ${loader} ${affected}`;
+            const source = `${imports(runner)}${hookImport}${body}\ntest('unrelated', () => { ${two} });\n`;
+            const after = source.replace(
+              `test('invoice', () => { ${two} });`,
+              `test('invoice', () => { ${one} });`,
+            );
+            const verdict = check(fixture(runner, { [file]: source }), { [file]: after }, mode);
+            expect(verdict.status, JSON.stringify({ runner, hook, storage, mode, verdict })).toBe(
+              "pass",
+            );
+            expect(countErrors(verdict)).toEqual([]);
+            expect(warningFor(verdict, "invoice")).toBe(true);
+            for (const side of ["base", "head"] as const) {
+              expect(
+                verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
+                  ?.assertions,
+              ).toBeNull();
+              expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+            }
+          }
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "blocks an unrelated sibling beside an object-cached assertion hook (%s)",
+      (mode) => {
+        const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
+        const source =
+          `${imports(runner)}${hookImport}const checks = {};\n` +
+          "test('loader', () => { checks.equal = require('node:assert/strict').equal; checks.equal(1, 1); });\n" +
+          `describe('affected', () => { beforeEach(() => checks.equal(1, 1)); test('invoice', () => { ${two} }); });\n` +
+          `test('unrelated', () => { ${two} });\n`;
+        const verdict = check(
+          fixture(runner, { [file]: source }),
+          {
+            [file]: source.replaceAll(two, one),
+          },
+          mode,
+        );
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
+        expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+        expect(warningFor(verdict, "invoice")).toBe(true);
+        expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
+        expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "keeps a no-call hook observable beside an unsupported reference (%s)",
+      (mode) => {
+        const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
+        const source =
+          `${imports(runner)}${hookImport}let value;\n` +
+          "test('loader', () => { const check = require('node:assert/strict').equal; check(1, 1); });\n" +
+          `describe('clean', () => { beforeEach(() => { value = 1; }); test('subject', () => { ${two} }); });\n`;
+        const verdict = check(
+          fixture(runner, { [file]: source }),
+          {
+            [file]: source.replace(two, one),
+          },
+          mode,
+        );
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
+        const names = verdict.census?.base.tests
+          .filter((test) => test.name.endsWith("subject"))
+          .map((test) => test.name);
+        expect(names).toHaveLength(1);
+        const name = names?.[0] as string;
+        expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: name })]);
+        expect(observed(verdict, "base", name)?.assertions).toBe(2);
+        expect(observed(verdict, "head", name)?.assertions).toBe(1);
+      },
+    );
+
     it("retains an independent sibling loss beside a cached-assertion hook", () => {
       const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
       const source =
