@@ -21510,9 +21510,6 @@ function date4(params) {
   return _coercedDate(ZodDate, params);
 }
 
-// ../cli/src/version.ts
-var VERSION = "0.1.0";
-
 // ../cli/src/redact.ts
 var REDACTED = "[redacted]";
 var TRUNCATED = "\u2026[truncated]";
@@ -21524,6 +21521,82 @@ function redactSecrets(value) {
     /((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*[:=]\s*)[^\s,"'`;&}]+/gi,
     `$1${REDACTED}`
   ).replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${REDACTED}@`);
+}
+function redactEnvironment(value) {
+  const values = Object.entries(process.env).filter(
+    ([name, text]) => text && (text.length >= 8 || /secret|token|password|passwd|credential|authorization|cookie|(?:^|[_-])key(?:$|[_-])|session[_-]?(?:id|key)/i.test(
+      name
+    ))
+  ).map(([, text]) => text).sort((a, b) => b.length - a.length);
+  let result = redactSecrets(value);
+  for (const text of new Set(values)) result = result.replaceAll(text, REDACTED);
+  return result;
+}
+
+// ../cli/src/version.ts
+var VERSION = "0.1.0";
+
+// ../cli/src/presentation.ts
+function safeText() {
+  return (value, limit = 500) => {
+    const text = redactSecrets(value);
+    const characters = Array.from(text, (char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code < 32 || code >= 127 && code <= 159 ? " " : char;
+    });
+    return characters.length > limit ? `${characters.slice(0, limit).join("")}\u2026` : characters.join("");
+  };
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function errorGuidance(code) {
+  switch (code) {
+    case "budget_exceeded":
+      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
+    case "engine_missing":
+      return "Install the required engine, then rerun Sniff.";
+    case "engine_failed":
+      return "Inspect the local engine logs, then rerun Sniff.";
+    case "git":
+      return "Check the repository and refs, then rerun Sniff.";
+    default:
+      return "Inspect the local verdict and logs, then rerun Sniff.";
+  }
+}
+function findingDetail(finding) {
+  if (finding.rule === "test_parse_failed") {
+    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
+  }
+  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
+    return "Verification was incomplete; inspect the local JSON verdict for details.";
+  }
+  return finding.detail;
+}
+function column(value) {
+  const candidate = value.column;
+  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
+}
+function stableText(value) {
+  return JSON.stringify(
+    value,
+    (_key, item) => item !== null && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b))) : item
+  );
+}
+function survivors(verdict) {
+  return [...verdict.mutants].sort(
+    (a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.mutator, b.mutator) || compare(a.original, b.original) || compare(a.replacement, b.replacement) || compare(a.status, b.status) || a.endLine - b.endLine || compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) || compare(stableText(a), stableText(b))
+  );
+}
+function findings(verdict) {
+  return [...verdict.weakening].sort(
+    (a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.rule, b.rule) || compare(a.detail, b.detail) || compare(a.severity, b.severity) || compare(a.test ?? "", b.test ?? "") || compare(stableText(a), stableText(b))
+  );
+}
+function skippedEntries(verdict) {
+  return [...verdict.skipped].sort(
+    (a, b) => compare(a.file, b.file) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0) || column(a) - column(b) || compare(a.reason, b.reason) || compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) || compare(stableText(a), stableText(b))
+  );
 }
 
 // ../cli/src/verdict.ts
@@ -21616,8 +21689,9 @@ function decideStatus({
   return score.killRate < threshold ? "fail" : "pass";
 }
 function serializeVerdict(verdict, space) {
+  const safeVerdict = verdict.error ? { ...verdict, error: { ...verdict.error, message: errorGuidance(verdict.error.code) } } : verdict;
   return JSON.stringify(
-    verdict,
+    safeVerdict,
     (_key, value) => {
       if (typeof value !== "string") return value;
       const text = Array.from(redactSecrets(value));
@@ -21626,13 +21700,14 @@ function serializeVerdict(verdict, space) {
     space
   );
 }
-function buildVerdict(input2) {
+function buildVerdict(input2, onDiagnostic) {
   const threshold = input2.threshold ?? DEFAULT_THRESHOLD;
   const score = computeScore(
     input2.counts ?? { killed: 0, survived: 0, noCoverage: 0, excluded: 0 }
   );
   const weakening = input2.weakening ?? [];
   const error62 = input2.error ?? null;
+  if (error62) onDiagnostic?.(error62.message);
   const verdict = {
     schema: "sniff.verdict/v1",
     tool: { name: "sniff", version: VERSION, engines: input2.engines ?? {} },
@@ -22981,11 +23056,12 @@ function runCheck(options) {
     threshold: options.threshold,
     failOnWeakening: options.failOnWeakening
   };
+  const complete = (input3) => buildVerdict(input3, options.onDiagnostic);
   const elapsed = () => performance.now() - started;
   const requestedBudget = new RunBudget(options.maxMinutes ?? DEFAULT_MAX_MINUTES);
   const budget = process.platform === "win32" ? void 0 : requestedBudget;
   if (!budget && options.maxMinutes !== void 0) {
-    return buildVerdict({
+    return complete({
       ...common,
       base: null,
       head: null,
@@ -23005,7 +23081,7 @@ function runCheck(options) {
       budget
     });
   } catch (error62) {
-    return buildVerdict({
+    return complete({
       ...common,
       base: null,
       head: null,
@@ -23086,7 +23162,7 @@ function runCheck(options) {
     if (error62 instanceof BudgetExceeded)
       budgetError = { code: "budget_exceeded", message: error62.message };
     else if (error62 instanceof GitError) {
-      return buildVerdict({
+      return complete({
         ...common,
         base: diff.base,
         head: diff.head,
@@ -23120,14 +23196,14 @@ function runCheck(options) {
     error: budgetError ?? analyzerError ?? weakening?.error ?? results.find((result) => result.error)?.error ?? null,
     durationMs: elapsed()
   };
-  const verdict = buildVerdict(input2);
+  const verdict = complete(input2);
   if (options.presentation && !budgetError) {
     try {
       rememberSourceTitles(verdict, diff.root, options.cwd, diff.head, budget);
       verdict.durationMs = Math.max(0, Math.round(elapsed()));
     } catch (error62) {
       if (!(error62 instanceof BudgetExceeded)) throw error62;
-      return buildVerdict({
+      return complete({
         ...input2,
         error: { code: "budget_exceeded", message: error62.message },
         durationMs: elapsed()
@@ -23147,69 +23223,6 @@ function readTestGlobs(root, head, budget) {
   }
   const parsed = PackageConfig.safeParse(raw);
   return parsed.success ? parsed.data.sniff?.testGlobs : void 0;
-}
-
-// ../cli/src/presentation.ts
-function safeText() {
-  return (value, limit = 500) => {
-    const text = redactSecrets(value);
-    const characters = Array.from(text, (char) => {
-      const code = char.codePointAt(0) ?? 0;
-      return code < 32 || code >= 127 && code <= 159 ? " " : char;
-    });
-    return characters.length > limit ? `${characters.slice(0, limit).join("")}\u2026` : characters.join("");
-  };
-}
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-function errorGuidance(code) {
-  switch (code) {
-    case "budget_exceeded":
-      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
-    case "engine_missing":
-      return "Install the required engine, then rerun Sniff.";
-    case "engine_failed":
-      return "Inspect the local engine logs, then rerun Sniff.";
-    case "git":
-      return "Check the repository and refs, then rerun Sniff.";
-    default:
-      return "Inspect the local verdict and logs, then rerun Sniff.";
-  }
-}
-function findingDetail(finding) {
-  if (finding.rule === "test_parse_failed") {
-    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
-  }
-  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
-    return "Verification was incomplete; inspect the local JSON verdict for details.";
-  }
-  return finding.detail;
-}
-function column(value) {
-  const candidate = value.column;
-  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
-}
-function stableText(value) {
-  return JSON.stringify(
-    value,
-    (_key, item) => item !== null && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b))) : item
-  );
-}
-function survivors(verdict) {
-  return [...verdict.mutants].sort(
-    (a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.mutator, b.mutator) || compare(a.original, b.original) || compare(a.replacement, b.replacement) || compare(a.status, b.status) || a.endLine - b.endLine || compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) || compare(stableText(a), stableText(b))
-  );
-}
-function findings(verdict) {
-  return [...verdict.weakening].sort(
-    (a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.rule, b.rule) || compare(a.detail, b.detail) || compare(a.severity, b.severity) || compare(a.test ?? "", b.test ?? "") || compare(stableText(a), stableText(b))
-  );
-}
-function skippedEntries(verdict) {
-  return [...verdict.skipped].sort(
-    (a, b) => compare(a.file, b.file) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0) || column(a) - column(b) || compare(a.reason, b.reason) || compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) || compare(stableText(a), stableText(b))
-  );
 }
 
 // ../cli/src/prompt.ts
@@ -23339,19 +23352,21 @@ export {
   iso_exports,
   coerce_exports,
   external_exports,
+  TRUNCATED,
+  redactEnvironment,
   displayTestNames,
   displayFindingTest,
-  VERSION,
-  Verdict,
-  serializeVerdict,
-  buildVerdict,
-  runCheck,
   safeText,
   errorGuidance,
   findingDetail,
   survivors,
   findings,
   skippedEntries,
+  VERSION,
+  Verdict,
+  serializeVerdict,
+  buildVerdict,
+  runCheck,
   renderFixPrompt,
   truncateBytes
 };

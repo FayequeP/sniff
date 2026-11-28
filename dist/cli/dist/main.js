@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  TRUNCATED,
   VERSION,
   displayFindingTest,
   displayTestNames,
   errorGuidance,
   findingDetail,
   findings,
+  redactEnvironment,
   renderFixPrompt,
   runCheck,
   safeText,
@@ -14,7 +16,7 @@ import {
   skippedEntries,
   survivors,
   truncateBytes
-} from "./chunk-7ZAPTGEK.js";
+} from "./chunk-TC7SOCOG.js";
 import "./chunk-BI27XSVL.js";
 import "./chunk-HRPSDOOA.js";
 import "./chunk-3KQMFW7A.js";
@@ -148,7 +150,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-DMJKKJBO.js");
+      const { runHook } = await import("./chunk-CDNVXAEX.js");
       return runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -161,7 +163,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-EXZDGEDZ.js");
+      const { serveMcp } = await import("./chunk-CPCPPACE.js");
       await serveMcp();
       return 0;
     } catch {
@@ -238,7 +240,13 @@ function check(argv) {
     concurrency,
     mutation: values.mutation,
     maxMinutes,
-    presentation: values.format !== "json"
+    presentation: values.format !== "json",
+    onDiagnostic: (message) => {
+      const text = Array.from(redactEnvironment(message));
+      const diagnostic = text.length > 2e3 ? `${text.slice(0, 2e3 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}` : text.join("");
+      process.stderr.write(`${diagnostic}
+`);
+    }
   });
   const output = values.format === "text" ? renderText(verdict) : values.format === "markdown" ? renderMarkdown(verdict) : values.format === "prompt" ? renderFixPrompt(verdict) : serializeVerdict(verdict, 2);
   process.stdout.write(`${output}

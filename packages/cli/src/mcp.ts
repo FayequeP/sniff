@@ -6,6 +6,20 @@ import { renderFixPrompt } from "./prompt.js";
 import { buildVerdict, serializeVerdict, Verdict } from "./verdict.js";
 import { VERSION } from "./version.js";
 
+function toolResult(verdict: Verdict) {
+  const incomplete =
+    verdict.status === "error" ||
+    verdict.status === "budget_exceeded" ||
+    verdict.weakening.some((finding) =>
+      ["test_parse_failed", "weakening_unverified", "census_unverified"].includes(finding.rule),
+    );
+  return {
+    content: [{ type: "text" as const, text: renderFixPrompt(verdict) }],
+    structuredContent: JSON.parse(serializeVerdict(verdict)) as Verdict,
+    ...(incomplete ? { isError: true as const } : {}),
+  };
+}
+
 export async function serveMcp(): Promise<void> {
   const server = new McpServer({ name: "sniff", version: VERSION });
   server.registerTool(
@@ -31,10 +45,7 @@ export async function serveMcp(): Promise<void> {
           presentation: true,
           quietEngineOutput: true,
         });
-        return {
-          content: [{ type: "text", text: renderFixPrompt(verdict) }],
-          structuredContent: JSON.parse(serializeVerdict(verdict)) as Verdict,
-        };
+        return toolResult(verdict);
       } catch {
         const verdict = buildVerdict({
           base: null,
@@ -42,10 +53,7 @@ export async function serveMcp(): Promise<void> {
           error: { code: "engine_failed", message: "Sniff could not complete the check." },
           durationMs: 0,
         });
-        return {
-          content: [{ type: "text", text: renderFixPrompt(verdict) }],
-          structuredContent: JSON.parse(serializeVerdict(verdict)) as Verdict,
-        };
+        return toolResult(verdict);
       }
     },
   );

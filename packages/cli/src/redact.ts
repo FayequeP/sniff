@@ -16,3 +16,20 @@ export function redactSecrets(value: string): string {
     )
     .replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${REDACTED}@`);
 }
+
+export function redactEnvironment(value: string): string {
+  const values = Object.entries(process.env)
+    .filter(
+      ([name, text]) =>
+        text &&
+        (text.length >= 8 ||
+          /secret|token|password|passwd|credential|authorization|cookie|(?:^|[_-])key(?:$|[_-])|session[_-]?(?:id|key)/i.test(
+            name,
+          )),
+    )
+    .map(([, text]) => text as string)
+    .sort((a, b) => b.length - a.length);
+  let result = redactSecrets(value);
+  for (const text of new Set(values)) result = result.replaceAll(text, REDACTED);
+  return result;
+}

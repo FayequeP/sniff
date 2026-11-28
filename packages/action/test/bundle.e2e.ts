@@ -26,6 +26,8 @@ import { createRepo } from "../../cli/test/helpers/repo.js";
 const sourceDist = fileURLToPath(new URL("../../../dist", import.meta.url));
 const directories: string[] = [];
 const servers: Server[] = [];
+const hasMutmut =
+  spawnSync("python3", ["-I", "-c", "import mutmut"], { encoding: "utf8" }).status === 0;
 
 afterEach(async () => {
   await Promise.all(
@@ -48,6 +50,7 @@ async function execute(
   options: {
     prHead?: "missing" | "null" | "invalid" | "no-payload";
     eventName?: "pull_request" | "push";
+    errorMarker?: string;
   } = {},
 ) {
   const fixture =
@@ -86,6 +89,14 @@ async function execute(
         })()
       : buildFixtureRepo(name);
   directories.push(fixture.repo.dir);
+  if (options.errorMarker) {
+    const test = join(fixture.repo.dir, "tests/test_subtotal.py");
+    appendFileSync(
+      test,
+      '\nimport os\ndef test_private_diagnostic():\n    assert os.environ["SNIFF_TEST_SYNTHETIC_VALUE"] == "different"\n',
+    );
+    fixture.head = fixture.repo.commit("add a failing pytest baseline");
+  }
   let suiteMs = 0;
   const manifest = join(FIXTURES_DIR, name, "base", "package.json");
   if (
@@ -191,6 +202,7 @@ async function execute(
       ACTIONS_RUNTIME_TOKEN: token,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: token,
       RUNNER_TEMP: dir,
+      ...(options.errorMarker ? { SNIFF_TEST_SYNTHETIC_VALUE: options.errorMarker } : {}),
     },
   });
   let log = "";
@@ -218,6 +230,29 @@ async function execute(
 }
 
 describe("isolated Action bundle integration", () => {
+  it.runIf(hasMutmut)(
+    "keeps failing pytest diagnostics out of all Action outputs",
+    { timeout: 120_000 },
+    async () => {
+      const marker = "synthetic_runtime_marker_8f54c70e";
+      const result = await execute(false, "py-pytest-strong", "gate", false, true, {
+        errorMarker: marker,
+      });
+      expect(result.exit).not.toBe(0);
+      expect(output(result.outputs, "status")).toBe("error");
+      const verdict = readFileSync(output(result.outputs, "verdict-path"), "utf8");
+      expect(JSON.parse(verdict)).toMatchObject({
+        status: "error",
+        error: {
+          code: "engine_failed",
+          message: "Inspect the local engine logs, then rerun Sniff.",
+        },
+      });
+      expect(
+        verdict + result.log + result.outputs + result.summary + JSON.stringify(result.calls),
+      ).not.toContain(marker);
+    },
+  );
   it.each(["missing", "null", "invalid", "no-payload"] as const)(
     "fails before creating a check when the PR head is %s",
     { timeout: 30_000 },

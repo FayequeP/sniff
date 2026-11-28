@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
@@ -99,6 +99,7 @@ describe("sniff mcp", () => {
       arguments: { base: "missing-password=example-secret-value", mutation: false },
     });
     expect(validate(error.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(error.isError).toBe(true);
     expect(error.structuredContent).toMatchObject({ status: "error", error: { code: "git" } });
     expect(JSON.stringify(error)).not.toContain("example-secret-value");
 
@@ -113,5 +114,157 @@ describe("sniff mcp", () => {
     });
     expect(validate(again.structuredContent), JSON.stringify(validate.errors)).toBe(true);
     expect(stderr).not.toContain("example-secret-value");
+  }, 30_000);
+
+  it("marks incomplete verification as an error but not a completed weakening failure", async () => {
+    repo.write("src/broken.test.ts", 'it("broken", () => {{{{\n');
+    const unverified = await client.callTool({
+      name: "sniff_check",
+      arguments: { base, mutation: false },
+    });
+    expect(validate(unverified.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(unverified.isError).toBe(true);
+    expect(unverified.structuredContent).toMatchObject({
+      status: "pass",
+      weakening: [expect.objectContaining({ rule: "test_parse_failed" })],
+    });
+
+    repo.remove("src/broken.test.ts");
+    repo.write("src/skipped.test.ts", 'it("works", () => { expect(1).toBe(1); });\n');
+    const testBase = repo.commit("add test");
+    repo.write("src/skipped.test.ts", 'it.skip("works", () => { expect(1).toBe(1); });\n');
+    const failure = await client.callTool({
+      name: "sniff_check",
+      arguments: { base: testBase, mutation: false },
+    });
+    expect(validate(failure.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(failure.isError).not.toBe(true);
+    expect(failure.structuredContent).toMatchObject({
+      status: "fail",
+      weakening: [expect.objectContaining({ rule: "test_skipped" })],
+    });
+  }, 30_000);
+
+  it("flags an unverified generated-test change even when the verdict passes", async () => {
+    const original = readFileSync(
+      new URL("../../../fixtures/weakening-js-unverified/base/src/rows.test.ts", import.meta.url),
+      "utf8",
+    );
+    const changed = readFileSync(
+      new URL("../../../fixtures/weakening-js-unverified/head/src/rows.test.ts", import.meta.url),
+      "utf8",
+    );
+    repo.write("src/rows.test.ts", original);
+    const testBase = repo.commit("generated tests");
+    repo.write("src/rows.test.ts", changed);
+    const result = await client.callTool({
+      name: "sniff_check",
+      arguments: { base: testBase, mutation: false },
+    });
+    expect(result.isError).toBe(true);
+    expect(validate(result.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      status: "pass",
+      weakening: [expect.objectContaining({ rule: "weakening_unverified" })],
+    });
+  }, 30_000);
+
+  it("flags incomplete verification even when another finding fails the check", async () => {
+    const valid = 'it("works", () => { expect(1).toBe(1); });\n';
+    repo.write("src/broken.test.ts", valid);
+    repo.write("src/skipped.test.ts", valid);
+    const testBase = repo.commit("add test files");
+    repo.write("src/broken.test.ts", 'it("broken", () => {{{{\n');
+    repo.write("src/skipped.test.ts", valid.replace("it(", "it.skip("));
+    const result = await client.callTool({
+      name: "sniff_check",
+      arguments: { base: testBase, mutation: false },
+    });
+    expect(result.isError).toBe(true);
+    expect(validate(result.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      status: "fail",
+      weakening: expect.arrayContaining([
+        expect.objectContaining({ rule: "test_parse_failed" }),
+        expect.objectContaining({ rule: "test_skipped" }),
+      ]),
+    });
+  }, 30_000);
+
+  it("flags a missing mutation engine while retaining a schema-valid verdict", async () => {
+    const result = await client.callTool({ name: "sniff_check", arguments: { base } });
+    expect(result.isError).toBe(true);
+    expect(validate(result.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      status: "error",
+      error: { code: "engine_missing", message: "Install the required engine, then rerun Sniff." },
+    });
+  }, 30_000);
+
+  it("flags budget expiry while retaining a schema-valid verdict", async () => {
+    await client.close();
+    const shim = join(repo.dir, "clock-shim.cjs");
+    repo.write(
+      "clock-shim.cjs",
+      `const now = process.hrtime.bigint;
+let calls = 0n;
+process.hrtime.bigint = () => now() + calls++ * 120_000_000_000n;
+`,
+    );
+    client = new Client({ name: "sniff-budget-test", version: "1.0.0" });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [bin, "mcp"],
+        cwd: repo.dir,
+        env: { ...getDefaultEnvironment(), NODE_OPTIONS: `--require=${shim}` },
+        stderr: "pipe",
+      }),
+    );
+    const result = await client.callTool({
+      name: "sniff_check",
+      arguments: { base, mutation: false, maxMinutes: 1 },
+    });
+    expect(result.isError).toBe(true);
+    expect(validate(result.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "budget_exceeded" },
+    });
+  }, 30_000);
+
+  it("marks an unexpected check failure as an error with a schema-valid verdict", async () => {
+    await client.close();
+    const marker = join(repo.dir, "fail-cwd");
+    const shim = join(repo.dir, "cwd-shim.cjs");
+    repo.write(
+      "cwd-shim.cjs",
+      `const fs = require('node:fs');
+const cwd = process.cwd;
+process.cwd = () => { if (fs.existsSync(${JSON.stringify(marker)})) throw new Error('synthetic-private-cwd-error'); return cwd(); };
+`,
+    );
+    client = new Client({ name: "sniff-fallback-test", version: "1.0.0" });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [bin, "mcp"],
+        cwd: repo.dir,
+        env: { ...getDefaultEnvironment(), NODE_OPTIONS: `--require=${shim}` },
+        stderr: "pipe",
+      }),
+    );
+    repo.write("fail-cwd", "");
+    const result = await client.callTool({
+      name: "sniff_check",
+      arguments: { base, mutation: false },
+    });
+    expect(result.isError).toBe(true);
+    expect(validate(result.structuredContent), JSON.stringify(validate.errors)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      status: "error",
+      error: { code: "engine_failed" },
+    });
+    expect(JSON.stringify(result)).not.toContain("synthetic-private-cwd-error");
   }, 30_000);
 });
