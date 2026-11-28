@@ -719,6 +719,7 @@ if (process.execArgv.includes('--experimental-import-meta-resolve') && process.a
         "case.test.mjs",
         "import { test, expect } from 'vitest'; test('case',()=>expect(1).toBe(1));\n",
       );
+      repo.write("stryker.config.json", '{"testRunner":"vitest","vitest":{"pool":"forks"}}\n');
       repo.write(
         "canned.json",
         cannedReport("src/a.ts", source, [
