@@ -1,6 +1,4 @@
-// ../cli/dist/version.js
-var VERSION = "0.1.0";
+import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 
 // src/main.ts
-process.stdout.write(`Sniff ${VERSION}: the GitHub Action is not implemented yet.
-`);
+await import("./action.js");
