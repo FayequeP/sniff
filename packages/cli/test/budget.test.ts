@@ -569,7 +569,7 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
           head,
           "--no-mutation",
           "--max-minutes",
-          deadline === "local" ? "0.5" : "0.12",
+          deadline === "local" ? "0.5" : "0.083",
         ],
         {
           cwd: repo.dir,
