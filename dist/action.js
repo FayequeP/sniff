@@ -55003,7 +55003,7 @@ function annotations(verdict, cwd, head) {
       continue;
     }
     if (!lengths.has(path)) {
-      const blob = spawnSync("git", ["show", `${head}:${path}`], {
+      const blob = spawnSync("git", ["cat-file", "blob", `${head}:${path}`], {
         cwd,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,
@@ -55043,6 +55043,7 @@ async function run() {
   let octokit;
   let checkRunId;
   let repository;
+  let failureMessage = "Sniff could not complete the check. Verify the Action inputs, checkout, and permissions.";
   try {
     const threshold = getInput("threshold") || "0.8";
     const failOnWeakening = getInput("fail-on-weakening") || "true";
@@ -55058,7 +55059,10 @@ async function run() {
       throw new Error("Unsupported privileged pull request event");
     }
     const pr = context2.payload.pull_request;
-    if (context2.eventName === "pull_request" && !pr) throw new Error("Missing PR payload");
+    if (context2.eventName === "pull_request" && (typeof pr?.head?.sha !== "string" || !SHA.test(pr.head.sha))) {
+      failureMessage = "Pull request head SHA is missing or invalid; no check was created.";
+      throw new Error("Missing or invalid PR head SHA");
+    }
     const head = pr?.head?.sha ?? context2.sha;
     const base = getInput("base") || pr?.base?.sha;
     if (typeof head !== "string" || !SHA.test(head) || typeof base !== "string" || !base) {
@@ -55188,9 +55192,7 @@ async function run() {
       } catch {
       }
     }
-    setFailed(
-      "Sniff could not complete the check. Verify the Action inputs, checkout, and permissions."
-    );
+    setFailed(failureMessage);
   }
 }
 
