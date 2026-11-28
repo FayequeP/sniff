@@ -46355,6 +46355,60 @@ function redactSecrets(value) {
   return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/g, REDACTED).replace(/\b(Bearer\s+|Basic\s+)[^\s"']+/gi, `$1${REDACTED}`).replace(/\b(?:gh[pousr]_[\w]+|github_pat_[\w]+|sk-[\w-]{12,}|AKIA[\w]{16})\b/g, REDACTED).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*["']?\s*[:=]\s*["'`])[^"'`\r\n]*(["'`])/gi, `$1${REDACTED}$2`).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*[:=]\s*)[^\s,"'`;&}]+/gi, `$1${REDACTED}`).replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${REDACTED}@`);
 }
 
+// ../cli/dist/presentation.js
+function safeText() {
+  return (value, limit = 500) => {
+    const text = redactSecrets(value);
+    const characters = Array.from(text, (char) => {
+      const code2 = char.codePointAt(0) ?? 0;
+      return code2 < 32 || code2 >= 127 && code2 <= 159 ? " " : char;
+    });
+    return characters.length > limit ? `${characters.slice(0, limit).join("")}\u2026` : characters.join("");
+  };
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function errorGuidance(code2) {
+  switch (code2) {
+    case "budget_exceeded":
+      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
+    case "engine_missing":
+      return "Install the required engine, then rerun Sniff.";
+    case "engine_failed":
+      return "Inspect the local engine logs, then rerun Sniff.";
+    case "git":
+      return "Check the repository and refs, then rerun Sniff.";
+    default:
+      return "Inspect the local verdict and logs, then rerun Sniff.";
+  }
+}
+function findingDetail(finding) {
+  if (finding.rule === "test_parse_failed") {
+    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
+  }
+  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
+    return "Verification was incomplete; inspect the local JSON verdict for details.";
+  }
+  return finding.detail;
+}
+function column(value) {
+  const candidate = value.column;
+  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
+}
+function stableText(value) {
+  return JSON.stringify(value, (_key, item) => item !== null && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b))) : item);
+}
+function survivors(verdict) {
+  return [...verdict.mutants].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.mutator, b.mutator) || compare(a.original, b.original) || compare(a.replacement, b.replacement) || compare(a.status, b.status) || a.endLine - b.endLine || compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) || compare(stableText(a), stableText(b)));
+}
+function findings(verdict) {
+  return [...verdict.weakening].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.rule, b.rule) || compare(a.detail, b.detail) || compare(a.severity, b.severity) || compare(a.test ?? "", b.test ?? "") || compare(stableText(a), stableText(b)));
+}
+function skippedEntries(verdict) {
+  return [...verdict.skipped].sort((a, b) => compare(a.file, b.file) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0) || column(a) - column(b) || compare(a.reason, b.reason) || compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) || compare(stableText(a), stableText(b)));
+}
+
 // ../cli/dist/verdict.js
 var count = external_exports.int().nonnegative();
 var lineNumber = external_exports.int().positive();
@@ -46505,7 +46559,8 @@ function redactIdentity(value) {
   return fallback;
 }
 function serializeVerdict(verdict, space) {
-  return JSON.stringify(verdict, (key, value) => {
+  const safeVerdict = verdict.error ? { ...verdict, error: { ...verdict.error, message: errorGuidance(verdict.error.code) } } : verdict;
+  return JSON.stringify(safeVerdict, (key, value) => {
     if (typeof value !== "string")
       return value;
     const identity = key === "identity" ? redactIdentity(value) : void 0;
@@ -54907,60 +54962,6 @@ function displayFindingTest(verdict, finding) {
 var PackageConfig = external_exports.object({
   sniff: external_exports.object({ testGlobs: external_exports.array(external_exports.string()).min(1).optional() }).optional()
 });
-
-// ../cli/dist/presentation.js
-function safeText() {
-  return (value, limit = 500) => {
-    const text = redactSecrets(value);
-    const characters = Array.from(text, (char) => {
-      const code2 = char.codePointAt(0) ?? 0;
-      return code2 < 32 || code2 >= 127 && code2 <= 159 ? " " : char;
-    });
-    return characters.length > limit ? `${characters.slice(0, limit).join("")}\u2026` : characters.join("");
-  };
-}
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-function errorGuidance(code2) {
-  switch (code2) {
-    case "budget_exceeded":
-      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
-    case "engine_missing":
-      return "Install the required engine, then rerun Sniff.";
-    case "engine_failed":
-      return "Inspect the local engine logs, then rerun Sniff.";
-    case "git":
-      return "Check the repository and refs, then rerun Sniff.";
-    default:
-      return "Inspect the local verdict and logs, then rerun Sniff.";
-  }
-}
-function findingDetail(finding) {
-  if (finding.rule === "test_parse_failed") {
-    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
-  }
-  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
-    return "Verification was incomplete; inspect the local JSON verdict for details.";
-  }
-  return finding.detail;
-}
-function column(value) {
-  const candidate = value.column;
-  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
-}
-function stableText(value) {
-  return JSON.stringify(value, (_key, item) => item !== null && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b))) : item);
-}
-function survivors(verdict) {
-  return [...verdict.mutants].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.mutator, b.mutator) || compare(a.original, b.original) || compare(a.replacement, b.replacement) || compare(a.status, b.status) || a.endLine - b.endLine || compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) || compare(stableText(a), stableText(b)));
-}
-function findings(verdict) {
-  return [...verdict.weakening].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.rule, b.rule) || compare(a.detail, b.detail) || compare(a.severity, b.severity) || compare(a.test ?? "", b.test ?? "") || compare(stableText(a), stableText(b)));
-}
-function skippedEntries(verdict) {
-  return [...verdict.skipped].sort((a, b) => compare(a.file, b.file) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0) || column(a) - column(b) || compare(a.reason, b.reason) || compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) || compare(stableText(a), stableText(b)));
-}
 
 // ../cli/dist/prompt.js
 var MAX_ITEMS = 20;

@@ -126,6 +126,21 @@ export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): Fixt
   return { repo, base, head, deleted, expected };
 }
 
+export function addFailingPytestBaseline(
+  fixture: Pick<FixtureRepo, "repo" | "base" | "head">,
+): void {
+  const { repo, base, head } = fixture;
+  repo.git("checkout", "-q", "--detach", base);
+  const file = "tests/test_subtotal.py";
+  repo.write(
+    file,
+    `${readFileSync(join(repo.dir, file), "utf8")}\nimport os\ndef test_private_diagnostic():\n    assert os.environ["SNIFF_TEST_SYNTHETIC_VALUE"] == "different"\n`,
+  );
+  fixture.base = repo.commit("add a failing pytest baseline");
+  repo.git("cherry-pick", head);
+  fixture.head = repo.git("rev-parse", "HEAD").trim();
+}
+
 export interface SniffRun {
   exitCode: number | null;
   verdict: unknown;

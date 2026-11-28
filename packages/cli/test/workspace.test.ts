@@ -355,15 +355,34 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
         status: "skipped",
         error: null,
       });
-      expect(runCheck({ cwd: repo.dir, base: sourceBase, head: sourceHead })).toMatchObject({
+      const diagnostics: string[] = [];
+      expect(
+        runCheck({
+          cwd: repo.dir,
+          base: sourceBase,
+          head: sourceHead,
+          onDiagnostic: (text) => diagnostics.push(text),
+        }),
+      ).toMatchObject({
         status: "error",
-        error: { code: "git", message: expect.stringContaining("Cannot create a snapshot") },
+        error: { code: "git", message: "Check the repository and refs, then rerun Sniff." },
       });
-      expect(runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false })).toMatchObject({
+      expect(diagnostics).toEqual([expect.stringContaining("Cannot create a snapshot")]);
+      diagnostics.length = 0;
+      expect(
+        runCheck({
+          cwd: repo.dir,
+          base,
+          head: "HEAD",
+          mutation: false,
+          onDiagnostic: (text) => diagnostics.push(text),
+        }),
+      ).toMatchObject({
         status: "error",
-        error: { code: "git", message: expect.stringContaining("Cannot create a snapshot") },
+        error: { code: "git", message: "Check the repository and refs, then rerun Sniff." },
         weakening: [expect.objectContaining({ rule: "census_unverified", severity: "warning" })],
       });
+      expect(diagnostics).toEqual([expect.stringContaining("Cannot create a snapshot")]);
     } finally {
       if (previous === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previous;

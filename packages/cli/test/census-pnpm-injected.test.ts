@@ -136,9 +136,22 @@ describe("pnpm workspace census isolation", () => {
     "refuses %s",
     (_label, injected, options) => {
       const { base, head } = fixture(injected, options);
-      const result = runCheck({ cwd: join(repo.dir, "packages/app"), base, head, mutation: false });
-      expect(result).toMatchObject({ status: "error", error: { code: "census_unverified" } });
-      expect(result.error?.message).toContain("injected workspace dependencies");
+      const diagnostics: string[] = [];
+      const result = runCheck({
+        cwd: join(repo.dir, "packages/app"),
+        base,
+        head,
+        mutation: false,
+        onDiagnostic: (message) => diagnostics.push(message),
+      });
+      expect(result).toMatchObject({
+        status: "error",
+        error: {
+          code: "census_unverified",
+          message: "Inspect the local verdict and logs, then rerun Sniff.",
+        },
+      });
+      expect(diagnostics).toEqual([expect.stringContaining("injected workspace dependencies")]);
     },
     60_000,
   );
@@ -149,9 +162,22 @@ describe("pnpm workspace census isolation", () => {
     const contents = JSON.parse(readFileSync(metadata, "utf8")) as Record<string, unknown>;
     contents.injectedDeps = {};
     writeFileSync(metadata, JSON.stringify(contents));
-    const result = runCheck({ cwd: join(repo.dir, "packages/app"), base, head, mutation: false });
-    expect(result).toMatchObject({ status: "error", error: { code: "census_unverified" } });
-    expect(result.error?.message).toContain("injected workspace dependencies");
+    const diagnostics: string[] = [];
+    const result = runCheck({
+      cwd: join(repo.dir, "packages/app"),
+      base,
+      head,
+      mutation: false,
+      onDiagnostic: (message) => diagnostics.push(message),
+    });
+    expect(result).toMatchObject({
+      status: "error",
+      error: {
+        code: "census_unverified",
+        message: "Inspect the local verdict and logs, then rerun Sniff.",
+      },
+    });
+    expect(diagnostics).toEqual([expect.stringContaining("injected workspace dependencies")]);
   }, 60_000);
 
   it("refuses injected dependencies recorded by older YAML-format pnpm metadata", () => {

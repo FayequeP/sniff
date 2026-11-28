@@ -1,0 +1,8 @@
+{
+  "name": "sniff",
+  "version": "0.1.0",
+  "description": "Diff-scoped test integrity checks for coding agents",
+  "author": {
+    "name": "Fayeque Peerzade"
+  }
+}

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { renderFixPrompt } from "../src/prompt.js";
+import { redactEnvironment } from "../src/redact.js";
 import { renderMarkdown, renderText } from "../src/render.js";
 import { rememberSourceTitles } from "../src/source-titles.js";
 import { buildVerdict, type Verdict } from "../src/verdict.js";
@@ -13,6 +14,27 @@ import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
 import { createRepo } from "./helpers/repo.js";
 
 const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+
+it("removes unlabelled environment values from local diagnostics", () => {
+  const previousValue = process.env.SNIFF_TEST_SYNTHETIC_VALUE;
+  const previousToken = process.env.SNIFF_TEST_TOKEN;
+  process.env.SNIFF_TEST_SYNTHETIC_VALUE = "synthetic_unlabelled_env_8f54c70e";
+  process.env.SNIFF_TEST_TOKEN = "q!";
+  try {
+    const output = redactEnvironment(
+      "failure: synthetic_unlabelled_env_8f54c70e and q!; retry the test",
+    );
+    expect(output).not.toContain("synthetic_unlabelled_env_8f54c70e");
+    expect(output).not.toContain("q!");
+    expect(output).toContain("[redacted]");
+    expect(output).toContain("retry the test");
+  } finally {
+    if (previousValue === undefined) delete process.env.SNIFF_TEST_SYNTHETIC_VALUE;
+    else process.env.SNIFF_TEST_SYNTHETIC_VALUE = previousValue;
+    if (previousToken === undefined) delete process.env.SNIFF_TEST_TOKEN;
+    else process.env.SNIFF_TEST_TOKEN = previousToken;
+  }
+});
 
 it.skipIf(process.platform === "win32")(
   "keeps mutmut runtime output out of human formats and masks JSON diagnostics",
@@ -58,13 +80,19 @@ else { console.log('runtime-sentinel-71c2'); console.log('password=example-secre
         expect(result.stdout).not.toContain("runtime-sentinel-71c2");
         expect(result.stdout).not.toContain("example-secret-value");
         expect(result.stdout).toContain("Inspect the local engine logs");
+        expect(result.stderr).toContain("runtime-sentinel-71c2");
+        expect(result.stderr).toContain("password=[redacted]");
+        expect(result.stderr).not.toContain("example-secret-value");
       }
       const result = run("json");
       expect(result.status, result.stderr).toBe(2);
       const verdict = JSON.parse(result.stdout);
-      expect(verdict.error.message).toContain("runtime-sentinel-71c2");
-      expect(verdict.error.message).toContain("password=[redacted]");
-      expect(verdict.error.message).not.toContain("example-secret-value");
+      expect(verdict.error.message).toBe("Inspect the local engine logs, then rerun Sniff.");
+      expect(result.stdout).not.toContain("runtime-sentinel-71c2");
+      expect(result.stdout).not.toContain("example-secret-value");
+      expect(result.stderr).toContain("runtime-sentinel-71c2");
+      expect(result.stderr).toContain("password=[redacted]");
+      expect(result.stderr).not.toContain("example-secret-value");
     } finally {
       repo.cleanup();
       rmSync(fakeBin, { recursive: true, force: true });
