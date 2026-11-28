@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx -y @sniffci/cli@0 hook claude --max-minutes 1",
+            "command": "npx -y @sniffci/cli@1 hook claude --max-minutes 1",
             "timeout": 120
           }
         ]

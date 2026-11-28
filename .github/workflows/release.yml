@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: ${{ !github.event.deleted }}
+    runs-on: namespace-profile-sniff-linux
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate release
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::Release tag must be an exact vX.Y.Z version without leading zeroes.'
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo '::error::Release commit must be an ancestor of origin/main.'
+            exit 1
+          fi
+          node -e '
+            const pkg = require("./packages/cli/package.json");
+            if (pkg.name !== "@sniffci/cli" || pkg.private === true || "v" + pkg.version !== process.env.GITHUB_REF_NAME) {
+              console.error("::error::Release tag must match the public @sniffci/cli package version.");
+              process.exit(1);
+            }
+          '
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node scripts/check-generated.mjs dist schema
+      - name: Pack and validate package
+        working-directory: packages/cli
+        run: |
+          tarball=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          if [[ "$tarball" != "sniffci-cli-${GITHUB_REF_NAME#v}.tgz" ]]; then
+            echo '::error::Unexpected package tarball name.'
+            exit 1
+          fi
+          tar -tzf "$RUNNER_TEMP/$tarball" > "$RUNNER_TEMP/sniff-packlist.txt"
+          for file in \
+            package/package.json \
+            package/LICENSE \
+            package/README.md \
+            package/dist/main.js \
+            package/dist/index.js \
+            package/py/sniff_mutmut.py \
+            package/py/sniff_pyscan.py; do
+            if ! grep -Fxq "$file" "$RUNNER_TEMP/sniff-packlist.txt"; then
+              echo "::error::Package is missing $file."
+              exit 1
+            fi
+          done
+      - name: Configure npm registry
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org/
+      - name: Publish package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            echo '::error::NPM_TOKEN is required to publish.'
+            exit 1
+          fi
+          npm publish "$RUNNER_TEMP/sniffci-cli-${GITHUB_REF_NAME#v}.tgz" --access public --ignore-scripts
