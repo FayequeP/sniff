@@ -23,6 +23,7 @@ export interface CheckOptions {
   testGlobs?: string[];
   maxMinutes?: number;
   presentation?: boolean;
+  quietEngineOutput?: boolean;
 }
 
 export const DEFAULT_BASE = "origin/HEAD";
@@ -202,6 +203,7 @@ export function runCheck(options: CheckOptions): Verdict {
                 files: scripts,
                 concurrency: options.concurrency,
                 budget,
+                quiet: options.quietEngineOutput,
               });
             }
             if (python.length > 0) {
