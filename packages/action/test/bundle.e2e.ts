@@ -45,6 +45,10 @@ async function execute(
   mode = "gate",
   denied = false,
   install = true,
+  options: {
+    prHead?: "missing" | "null" | "invalid" | "no-payload";
+    eventName?: "pull_request" | "push";
+  } = {},
 ) {
   const fixture =
     name === "synthetic-120"
@@ -125,14 +129,40 @@ async function execute(
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No server address");
   const event = join(dir, "event.json");
+  const eventName = options.eventName ?? "pull_request";
+  const prHeadSha =
+    options.prHead === "null" ? null : options.prHead === "invalid" ? "invalid" : fixture.head;
+  const workflowSha = options.prHead
+    ? fixture.repo
+        .git(
+          "commit-tree",
+          `${fixture.head}^{tree}`,
+          "-p",
+          fixture.base,
+          "-p",
+          fixture.head,
+          "-m",
+          "synthetic merge",
+        )
+        .trim()
+    : eventName === "push"
+      ? fixture.head
+      : "a".repeat(40);
   writeFileSync(
     event,
-    JSON.stringify({
-      pull_request: {
-        head: { sha: fixture.head, repo: { full_name: fork ? "fork/repo" : "owner/repo" } },
-        base: { sha: fixture.base, repo: { full_name: "owner/repo" } },
-      },
-    }),
+    JSON.stringify(
+      eventName === "push" || options.prHead === "no-payload"
+        ? {}
+        : {
+            pull_request: {
+              head: {
+                ...(options.prHead === "missing" ? {} : { sha: prHeadSha }),
+                repo: { full_name: fork ? "fork/repo" : "owner/repo" },
+              },
+              base: { sha: fixture.base, repo: { full_name: "owner/repo" } },
+            },
+          },
+    ),
   );
   const outputs = join(dir, "outputs");
   const summary = join(dir, "summary");
@@ -145,15 +175,16 @@ async function execute(
     env: {
       ...process.env,
       GITHUB_API_URL: `http://127.0.0.1:${address.port}`,
-      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_NAME: eventName,
       GITHUB_EVENT_PATH: event,
       GITHUB_OUTPUT: outputs,
       GITHUB_REPOSITORY: "owner/repo",
-      GITHUB_SHA: "a".repeat(40),
+      GITHUB_SHA: workflowSha,
       GITHUB_STEP_SUMMARY: summary,
       GITHUB_WORKSPACE: fixture.repo.dir,
       INPUT_TOKEN: token,
       INPUT_MODE: mode,
+      INPUT_BASE: eventName === "push" ? fixture.base : "",
       GITHUB_TOKEN: token,
       GH_TOKEN: token,
       CUSTOM_TOKEN: token,
@@ -187,6 +218,33 @@ async function execute(
 }
 
 describe("isolated Action bundle integration", () => {
+  it.each(["missing", "null", "invalid", "no-payload"] as const)(
+    "fails before creating a check when the PR head is %s",
+    { timeout: 30_000 },
+    async (prHead) => {
+      const result = await execute(false, "weakening-clean-refactor", "gate", false, true, {
+        prHead,
+      });
+      expect(result.exit).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.log).toContain(
+        "Pull request head SHA is missing or invalid; no check was created.",
+      );
+      expect(output(result.outputs, "status")).toBe("error");
+      expect(output(result.outputs, "check-run-id")).toBe("");
+      expect(output(result.outputs, "verdict-path")).toBe("");
+    },
+  );
+
+  it("uses the workflow SHA for non-PR events", { timeout: 30_000 }, async () => {
+    const result = await execute(false, "weakening-clean-refactor", "gate", false, true, {
+      eventName: "push",
+    });
+    expect(result.exit).toBe(0);
+    expect(result.calls[0]?.body).toMatchObject({ head_sha: result.fixture.head });
+    expect(result.calls.at(-1)?.body).toMatchObject({ status: "completed", conclusion: "neutral" });
+  });
+
   it("runs a real fixture and reports the PR head, outputs and annotations", {
     timeout: 30_000,
   }, async () => {

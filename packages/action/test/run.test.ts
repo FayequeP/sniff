@@ -68,6 +68,38 @@ describe("Action result presentation", () => {
     }
   });
 
+  it("omits directory and missing paths without removing findings from the summary", async () => {
+    const repo = createRepo();
+    try {
+      repo.write("src/a.ts", "export const value = 1;\n");
+      const head = repo.commit("head");
+      const verdict = buildVerdict({
+        base: head,
+        head,
+        mutants: [
+          { ...mutant(1), file: "src" },
+          { ...mutant(1), file: "src/a.ts" },
+          { ...mutant(1), file: "missing.ts" },
+        ],
+        durationMs: 1,
+      });
+      const report = annotations(verdict, repo.dir, head);
+      expect(report.items.map(({ path }) => path)).toEqual(["src/a.ts"]);
+      expect(report.omitted).toBe(2);
+      const update = vi.fn().mockResolvedValue({});
+      const client = { rest: { checks: { update } } } as unknown as Parameters<
+        typeof updateCheck
+      >[0];
+      await updateCheck(client, { owner: "owner", repo: "repo" }, 7, verdict, "gate", report);
+      const body = update.mock.calls[0]?.[0] as { output: { summary: string; text: string } };
+      expect(body.output.summary).toContain("### src\n");
+      expect(body.output.summary).toContain("### missing.ts\n");
+      expect(body.output.text).toContain('"file":"src"');
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   it("omits deleted, invalid, masked and out-of-bounds locations, and caps annotations at 200", () => {
     const repo = createRepo();
     try {
