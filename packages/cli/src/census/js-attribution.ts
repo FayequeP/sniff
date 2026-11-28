@@ -211,6 +211,7 @@ function scanAssertionEvidence(
 ): AssertionEvidence | null {
   try {
     const program = parseFile(file);
+    const realRoot = realpathSync(root);
     type Binding = { source?: string; member?: string; value?: Node };
     type Scope = { parent: Scope | null; functionScope: boolean; bindings: Map<string, Binding> };
     const scopes = new WeakMap<Node, Scope>();
@@ -387,7 +388,7 @@ function scanAssertionEvidence(
       if (modules.has(key)) return modules.get(key) as boolean;
       try {
         const target = realpathSync(createRequire(from).resolve(request));
-        const relative = path.relative(root, target);
+        const relative = path.relative(realRoot, target);
         if (
           relative === ".." ||
           relative.startsWith(`..${path.sep}`) ||
@@ -1188,7 +1189,7 @@ function scanAssertionEvidence(
         if (!request.startsWith("./") && !request.startsWith("../")) continue;
         try {
           const target = realpathSync(createRequire(file).resolve(request));
-          const relative = path.relative(root, target);
+          const relative = path.relative(realRoot, target);
           if (
             relative === ".." ||
             relative.startsWith(`..${path.sep}`) ||
