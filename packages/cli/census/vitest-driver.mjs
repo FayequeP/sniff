@@ -1,6 +1,8 @@
-import { writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "@babel/parser";
 import { createIsolatedVitest } from "./vitest-isolated.mjs";
 
 const input = JSON.parse(process.env.SNIFF_CENSUS_INPUT);
@@ -12,6 +14,89 @@ let suiteAssertionFailed = false;
 
 function problem(message) {
   throw new Error(message);
+}
+
+function simpleConfig(file, source) {
+  if (!file) return true;
+  if (typeof source !== "string") return false;
+  try {
+    const program = parse(source, {
+      sourceType: "module",
+      plugins: /\.[cm]?ts$/.test(file) ? ["typescript"] : [],
+    }).program;
+    let config;
+    if (program.body.length === 1 && program.body[0].type === "ExportDefaultDeclaration") {
+      config = program.body[0].declaration;
+    } else if (program.body.length === 2) {
+      const [imported, exported] = program.body;
+      if (
+        imported.type !== "ImportDeclaration" ||
+        !["vitest/config", "vite"].includes(imported.source.value) ||
+        imported.importKind === "type" ||
+        imported.attributes?.length ||
+        imported.specifiers.length !== 1 ||
+        imported.specifiers[0].type !== "ImportSpecifier" ||
+        imported.specifiers[0].importKind === "type" ||
+        imported.specifiers[0].imported.type !== "Identifier" ||
+        imported.specifiers[0].imported.name !== "defineConfig" ||
+        imported.specifiers[0].local.name !== "defineConfig" ||
+        exported.type !== "ExportDefaultDeclaration" ||
+        exported.declaration.type !== "CallExpression" ||
+        exported.declaration.callee.type !== "Identifier" ||
+        exported.declaration.callee.name !== "defineConfig" ||
+        exported.declaration.typeArguments ||
+        exported.declaration.arguments.length !== 1
+      )
+        return false;
+      if (
+        realpathSync(createRequire(file).resolve(imported.source.value)) !==
+        realpathSync(createRequire(input.runner).resolve(imported.source.value))
+      )
+        return false;
+      [config] = exported.declaration.arguments;
+    } else return false;
+    if (!config) return false;
+    if (config.type !== "ObjectExpression") return false;
+    if (config.properties.length === 0) return true;
+    if (config.properties.length !== 1) return false;
+    const test = config.properties[0];
+    if (
+      test.type !== "ObjectProperty" ||
+      test.computed ||
+      test.key.type !== "Identifier" ||
+      test.key.name !== "test" ||
+      test.value.type !== "ObjectExpression"
+    )
+      return false;
+    return test.value.properties.every((property) => {
+      if (
+        property.type !== "ObjectProperty" ||
+        property.computed ||
+        property.key.type !== "Identifier"
+      )
+        return false;
+      if (property.key.name === "globals") return property.value.type === "BooleanLiteral";
+      if (property.key.name === "environment")
+        return property.value.type === "StringLiteral" && property.value.value === "node";
+      if (["include", "exclude"].includes(property.key.name))
+        return (
+          property.value.type === "ArrayExpression" &&
+          property.value.elements.every((value) => value?.type === "StringLiteral")
+        );
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function sameConfig(file, source, resolved) {
+  if (!file) return !resolved;
+  try {
+    return Boolean(resolved) && resolve(resolved) === file && readFileSync(file, "utf8") === source;
+  } catch {
+    return false;
+  }
 }
 
 function assertionError(error) {
@@ -96,7 +181,6 @@ function scanTasks(task, file, tests, parents = []) {
       meta.matchersVerified &&
       typeof meta.concurrent === "boolean" &&
       meta.nativeInstrumentation &&
-      !meta.nativeAssertion &&
       !meta.unsupportedChaiAssertion &&
       !(meta.concurrent && (!meta.local || meta.unsafeConcurrentExpect))
     ) {
@@ -110,9 +194,10 @@ function scanTasks(task, file, tests, parents = []) {
     status,
     assertions,
     line: Number.isSafeInteger(task.location?.line) ? task.location.line : null,
-    fileUnobservable:
-      meta &&
-      (!meta.nativeInstrumentation || meta.nativeAssertion || meta.unattributedChaiAssertion),
+    fileUnobservable: meta && (!meta.nativeInstrumentation || meta.unattributedChaiAssertion),
+    nativeAssertion: Boolean(meta?.nativeAssertion),
+    nativeAssertionDuringTest: Boolean(meta?.nativeAssertionDuringTest),
+    unattributedNativeAssertion: Boolean(meta?.unattributedNativeAssertion),
     unsafeConcurrent: Boolean(meta?.unsafeConcurrentExpect),
     concurrent: Boolean(meta?.concurrent),
   });
@@ -144,8 +229,19 @@ function scanFocus(task, file, focused, parents = []) {
 }
 
 try {
+  const configFile = ["vitest.config", "vite.config"]
+    .flatMap((name) =>
+      [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => resolve(`${name}${ext}`)),
+    )
+    .find(existsSync);
+  let configSource;
+  try {
+    if (configFile) configSource = readFileSync(configFile, "utf8");
+  } catch {}
+  const configSafe = simpleConfig(configFile, configSource);
   vitest = await createIsolatedVitest(input.runner, scratch);
   const unobservableProjects = new Set();
+  const attributableProjects = new Set();
   for (const project of vitest.projects) {
     const config = project.config;
     if (
@@ -167,6 +263,13 @@ try {
     ) {
       unobservableProjects.add(project);
     }
+    if (
+      config.setupFiles.length === 0 &&
+      config.environment === "node" &&
+      configSafe &&
+      sameConfig(configFile, configSource, project.vite.config.configFile)
+    )
+      attributableProjects.add(project);
     config.setupFiles.unshift(setup);
   }
   await vitest.standalone();
@@ -184,6 +287,15 @@ try {
       .filter((spec) => unobservableProjects.has(spec.project))
       .map((spec) => spec.moduleId),
   );
+  const attributableFiles = new Set(
+    specifications
+      .filter((spec) => attributableProjects.has(spec.project))
+      .map((spec) => spec.moduleId),
+  );
+  const sourcesSafe = input.files.every(
+    (file) =>
+      input.localAssertions[file] && attributableFiles.has(file) && !unobservableFiles.has(file),
+  );
   const run = await vitest.runTestSpecifications(specifications);
   if (run.unhandledErrors?.length) problem("Vitest reported an unhandled error");
   const files = vitest.state.getFiles();
@@ -199,14 +311,36 @@ try {
     const start = tests.length;
     scanTasks(file, file.filepath, tests);
     const fileTests = tests.slice(start);
+    const proof = input.localAssertions[file.filepath];
+    const attributable =
+      sourcesSafe &&
+      attributableFiles.has(file.filepath) &&
+      proof &&
+      proof.cases.length === fileTests.length &&
+      fileTests.every((test) => proof.cases.includes(test.identity)) &&
+      fileTests.every((test) => !test.concurrent && !test.unattributedNativeAssertion) &&
+      fileTests.every(
+        (test) => !test.nativeAssertionDuringTest || proof.owners.includes(test.identity),
+      );
     const fileUnobservable =
-      unobservableFiles.has(file.filepath) || fileTests.some((test) => test.fileUnobservable);
+      unobservableFiles.has(file.filepath) ||
+      fileTests.some((test) => test.fileUnobservable) ||
+      (!attributable &&
+        (proof?.owners.length > 0 || fileTests.some((test) => test.nativeAssertion)));
     const unsafeConcurrent = fileTests.some((test) => test.unsafeConcurrent);
     for (const test of fileTests) {
-      if (fileUnobservable || (unsafeConcurrent && test.concurrent)) test.assertions = null;
+      if (
+        fileUnobservable ||
+        (attributable && proof.owners.includes(test.identity)) ||
+        (unsafeConcurrent && test.concurrent)
+      )
+        test.assertions = null;
       delete test.fileUnobservable;
       delete test.unsafeConcurrent;
       delete test.concurrent;
+      delete test.nativeAssertion;
+      delete test.nativeAssertionDuringTest;
+      delete test.unattributedNativeAssertion;
     }
   }
   const focusedFiles = new Set(

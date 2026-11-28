@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { localAssertionProof } from "./js-attribution.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const helper = (name: string) => fileURLToPath(new URL(`../../census/${name}`, import.meta.url));
@@ -66,6 +67,7 @@ const jestObservation = z.object({
   suiteAssertionFailed: z.boolean(),
   afterAllAssertionFailed: z.boolean(),
   nativeAssertion: z.boolean(),
+  nativeAssertionTests: z.array(z.string()),
   nativeInstrumentation: z.boolean(),
 });
 const jestConfig = z.object({
@@ -76,7 +78,10 @@ const jestConfig = z.object({
       testRunner: z.string(),
       runner: z.string(),
       cacheDirectory: z.string(),
+      setupFiles: z.unknown().optional(),
       setupFilesAfterEnv: z.array(z.string()),
+      moduleNameMapper: z.unknown().optional(),
+      transform: z.unknown().optional(),
       resolver: z.string().nullable().optional(),
     }),
   ),
@@ -116,6 +121,59 @@ function within(root: string, file: string): boolean {
   );
 }
 
+function simpleJestConfig(cwd: string, file: string): boolean {
+  if (!within(cwd, file)) return false;
+  if (
+    [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts", ".json"].some((extension) =>
+      existsSync(path.join(cwd, `jest.config${extension}`)),
+    )
+  )
+    return false;
+  let directory = path.dirname(file);
+  while (within(cwd, directory)) {
+    if (
+      [
+        ".babelrc",
+        ".babelrc.js",
+        ".babelrc.cjs",
+        ".babelrc.mjs",
+        ".babelrc.json",
+        ".babelrc.ts",
+        ".babelrc.mts",
+        ".babelrc.cts",
+        "babel.config.js",
+        "babel.config.cjs",
+        "babel.config.mjs",
+        "babel.config.json",
+        "babel.config.ts",
+        "babel.config.mts",
+        "babel.config.cts",
+      ].some((name) => existsSync(path.join(directory, name)))
+    )
+      return false;
+    const manifest = path.join(directory, "package.json");
+    if (existsSync(manifest)) {
+      const data = z
+        .object({ babel: z.unknown().optional(), jest: z.unknown().optional() })
+        .parse(readJson(manifest));
+      if (data.babel !== undefined) return false;
+      if (
+        data.jest !== undefined &&
+        (!data.jest ||
+          typeof data.jest !== "object" ||
+          Array.isArray(data.jest) ||
+          Object.keys(data.jest).some(
+            (key) => !["testMatch", "testRegex", "testEnvironment"].includes(key),
+          ))
+      )
+        return false;
+    }
+    if (directory === cwd) break;
+    directory = path.dirname(directory);
+  }
+  return true;
+}
+
 function runVitest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const pkgPath = require.resolve("vitest/package.json");
@@ -127,11 +185,20 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
   const setup = helper("vitest-setup.mjs");
   if (!existsSync(driver) || !existsSync(setup))
     return unverified("Vitest census helpers are missing");
+  const localAssertions: Record<string, ReturnType<typeof localAssertionProof>> = {};
+  let proofBytes = 0;
+  for (const file of files.keys()) {
+    const proof = localAssertionProof(file, cwd);
+    if (!proof) continue;
+    proofBytes += Buffer.byteLength(JSON.stringify(proof));
+    if (proofBytes <= 32_768) localAssertions[file] = proof;
+  }
   const result = run(driver, [], cwd, {
     ...process.env,
     SNIFF_CENSUS_INPUT: JSON.stringify({
       runner: require.resolve("vitest/node"),
       files: [...files.keys()],
+      localAssertions,
       output,
     }),
     SNIFF_CENSUS_VITEST_API: path.join(path.dirname(pkgPath), "dist/index.js"),
@@ -191,6 +258,20 @@ function runVitest(cwd: string, files: Map<string, string>, directory: string): 
 function runJest(cwd: string, files: Map<string, string>, directory: string): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const binary = require.resolve("jest/bin/jest");
+  const jestRequire = createRequire(binary);
+  let standardEnvironment: string | undefined;
+  let standardTransformer: string | undefined;
+  try {
+    standardEnvironment = jestRequire.resolve("jest-environment-node");
+    standardTransformer = jestRequire.resolve("babel-jest");
+  } catch {}
+  const evidence = new Map(
+    [...files.keys()].map((file) => [
+      file,
+      { proof: localAssertionProof(file, cwd), simpleConfig: simpleJestConfig(cwd, file) },
+    ]),
+  );
+  const sourcesSafe = [...evidence.values()].every((item) => item.proof && item.simpleConfig);
   const cacheDirectory = path.join(directory, "jest-cache");
   const cacheOptions = ["--no-cache", `--cacheDirectory=${cacheDirectory}`];
   const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd);
@@ -308,6 +389,39 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
       return unverified("Jest hook assertion failure evidence was incomplete");
     }
     const repoFile = files.get(file.name) as string;
+    const fileEvidence = evidence.get(file.name);
+    if (!fileEvidence) return unverified("Jest source attribution evidence was incomplete");
+    const { proof } = fileEvidence;
+    const transform = z
+      .array(z.tuple([z.string(), z.string(), z.unknown()]))
+      .safeParse(project.transform);
+    const attributable =
+      sourcesSafe &&
+      proof !== null &&
+      Array.isArray(project.setupFiles) &&
+      project.setupFiles.length === 0 &&
+      project.setupFilesAfterEnv.length === 0 &&
+      Array.isArray(project.moduleNameMapper) &&
+      project.moduleNameMapper.length === 0 &&
+      fileEvidence.simpleConfig &&
+      transform.success &&
+      (transform.data.length === 0 ||
+        (transform.data.length === 1 &&
+          transform.data[0]?.[0] === "\\.[jt]sx?$" &&
+          standardTransformer !== undefined &&
+          transform.data[0]?.[1] === standardTransformer &&
+          JSON.stringify(transform.data[0]?.[2]) === "{}")) &&
+      standardEnvironment !== undefined &&
+      project.testEnvironment === standardEnvironment &&
+      !observation.data.nativeAssertion &&
+      !observation.data.concurrent &&
+      !observation.data.beforeAll &&
+      !project.resolver &&
+      !existsSync(path.join(directory, "unsupported-all")) &&
+      !existsSync(path.join(directory, `unsupported-${key}`)) &&
+      proof.cases.length === observation.data.cases.length &&
+      observation.data.cases.every((test) => proof.cases.includes(test.identity)) &&
+      observation.data.nativeAssertionTests.every((identity) => proof.owners.includes(identity));
     for (const item of observation.data.focused)
       focused.push({ file: repoFile, ...item, line: null });
     for (const [index, test] of file.assertionResults.entries()) {
@@ -325,6 +439,10 @@ function runJest(cwd: string, files: Map<string, string>, directory: string): Ce
           assertionCountsSupported &&
           observation.data.nativeInstrumentation &&
           !observation.data.nativeAssertion &&
+          (attributable
+            ? !proof.owners.includes(JSON.stringify([...test.ancestorTitles, test.title]))
+            : (!proof || proof.owners.length === 0) &&
+              observation.data.nativeAssertionTests.length === 0) &&
           !observation.data.concurrent &&
           !observation.data.beforeAll &&
           !observation.data.suiteAssertionFailed &&
