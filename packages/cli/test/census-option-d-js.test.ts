@@ -199,6 +199,44 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       expect(verdict.status).toBe("pass");
     });
 
+    it.each<Mode>(["working", "fixed"])(
+      "keeps a cached unsupported assertion unobservable despite a static matcher loss (%s)",
+      (mode) => {
+        const owner =
+          runner === "vitest"
+            ? "test('owner', async () => { check = (await import('node:assert/strict')).ifError; });\n"
+            : "test('owner', () => { check = require('node:assert/strict').ifError; });\n";
+        const source =
+          `${imports(runner)}let check;\n${owner}` +
+          `test('subject', () => { expect(check).not.toThrow(); ${two} });\n` +
+          `test('sibling', () => { ${one} });\n`;
+        const verdict = check(
+          fixture(runner, { [file]: source }),
+          {
+            [file]: source.replace(two, one),
+          },
+          mode,
+        );
+
+        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+        for (const side of ["base", "head"] as const) {
+          expect(observed(verdict, side, "owner")?.assertions).toBeNull();
+          expect(observed(verdict, side, "subject")?.assertions).toBeNull();
+          expect(observed(verdict, side, "sibling")?.assertions).toBe(1);
+        }
+        expect(countErrors(verdict)).toEqual([]);
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "assertions_removed",
+            severity: "warning",
+            test: "subject",
+            detail:
+              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+          }),
+        );
+      },
+    );
+
     it("keeps a helper-only runtime loss advisory when the selected body is unchanged", () => {
       const helperImport =
         runner === "vitest"
@@ -547,6 +585,30 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
 });
 
 describe.skipIf(!runners.jest)("Jest counter interference", { timeout: 120_000 }, () => {
+  it.each<Mode>(["working", "fixed"])(
+    "blocks an independent loss when only afterAll uses a native assertion (%s)",
+    (mode) => {
+      const source =
+        "afterAll(() => require('node:assert/strict').equal(1, 1));\n" +
+        `test('subject', () => { ${two} });\n` +
+        `test('sibling', () => { ${one} });\n`;
+      const verdict = check(
+        fixture("jest", { [file]: source }),
+        {
+          [file]: source.replace(two, one),
+        },
+        mode,
+      );
+
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(observed(verdict, "base", "subject")?.assertions).toBe(2);
+      expect(observed(verdict, "head", "subject")?.assertions).toBe(1);
+      expect(observed(verdict, "base", "sibling")?.assertions).toBe(1);
+      expect(observed(verdict, "head", "sibling")?.assertions).toBe(1);
+      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "subject" })]);
+    },
+  );
+
   it.each<Mode>(["working", "fixed"])(
     "warns for an imported afterAll reorder and a harmless recipient edit (%s)",
     (mode) => {

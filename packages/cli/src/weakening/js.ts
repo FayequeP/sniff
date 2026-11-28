@@ -5212,6 +5212,22 @@ export function scanCensusFacts(
     return [...children(node)].some((child) => hookShould(child, bindings));
   };
   if (runnable.length > 0) globalShould ||= hookShould(program, global);
+  function unsupportedHelper(request: string, member: string | null, shouldActive: boolean) {
+    const module = helper(request);
+    const target = module && helperExport(module.program, member);
+    return (
+      !module ||
+      !target ||
+      hasUnsupported(
+        target,
+        module.bindings,
+        false,
+        shouldActive || installsShould(target, module.bindings),
+        new Set(),
+        new Map(),
+      )
+    );
+  }
   const hasUnsupported = (
     node: Node,
     bindings: Bindings,
@@ -5219,7 +5235,6 @@ export function scanCensusFacts(
     shouldActive: boolean,
     contexts: ReadonlySet<string> = new Set(),
     localFunctions: ReadonlyMap<string, Fn | null> = scannedFunctions,
-    activeFunctions: Set<Fn> = new Set(),
     parent?: Node,
   ): boolean => {
     if (node.type === "Identifier") {
@@ -5248,19 +5263,12 @@ export function scanCensusFacts(
         !(parent?.type === "CallExpression" && parent.callee === node)
       ) {
         const fn = localFunctions.get(node.name);
-        if (!followLocal || !fn || activeFunctions.has(fn)) return true;
-        activeFunctions.add(fn);
-        const unsupported = hasUnsupported(
-          fn.body,
-          bindings,
-          false,
-          shouldActive,
-          contexts,
-          localFunctions,
-          activeFunctions,
-        );
-        activeFunctions.delete(fn);
-        if (unsupported) return true;
+        if (
+          !followLocal ||
+          !fn ||
+          hasUnsupported(fn.body, bindings, false, shouldActive, contexts, localFunctions)
+        )
+          return true;
       }
       if (
         bindings.installers.has(node.name) &&
@@ -5287,20 +5295,7 @@ export function scanCensusFacts(
       if (root && bindings.locals.has(root)) {
         if (!followLocal) return true;
         const binding = bindings.locals.get(root) as Local;
-        const module = helper(binding.request);
-        const target = module && helperExport(module.program, binding.member ?? path?.[1] ?? null);
-        if (
-          !module ||
-          !target ||
-          hasUnsupported(
-            target,
-            module.bindings,
-            false,
-            shouldActive || installsShould(target, module.bindings),
-            new Set(),
-            new Map(),
-          )
-        )
+        if (unsupportedHelper(binding.request, binding.member ?? path?.[1] ?? null, shouldActive))
           return true;
       }
       if (node.callee.type === "MemberExpression") {
@@ -5309,40 +5304,19 @@ export function scanCensusFacts(
         const local = request(first.object);
         if (local?.startsWith("./") || local?.startsWith("../")) {
           if (!followLocal) return true;
-          const module = helper(local);
           const member =
             !first.computed && first.property.type === "Identifier" ? first.property.name : null;
-          const target = module && member && helperExport(module.program, member);
-          if (
-            !module ||
-            !target ||
-            hasUnsupported(
-              target,
-              module.bindings,
-              false,
-              shouldActive || installsShould(target, module.bindings),
-              new Set(),
-              new Map(),
-            )
-          )
-            return true;
+          if (!member || unsupportedHelper(local, member, shouldActive)) return true;
         }
       }
       if (root && localFunctions.has(root)) {
         const fn = localFunctions.get(root);
-        if (!followLocal || !fn || activeFunctions.has(fn)) return true;
-        activeFunctions.add(fn);
-        const unsupported = hasUnsupported(
-          fn.body,
-          bindings,
-          false,
-          shouldActive,
-          contexts,
-          localFunctions,
-          activeFunctions,
-        );
-        activeFunctions.delete(fn);
-        if (unsupported) return true;
+        if (
+          !followLocal ||
+          !fn ||
+          hasUnsupported(fn.body, bindings, false, shouldActive, contexts, localFunctions)
+        )
+          return true;
       }
       if (
         node.callee.type === "MemberExpression" &&
@@ -5373,16 +5347,7 @@ export function scanCensusFacts(
     )
       return true;
     return [...children(node)].some((child) =>
-      hasUnsupported(
-        child,
-        bindings,
-        followLocal,
-        shouldActive,
-        contexts,
-        localFunctions,
-        activeFunctions,
-        node,
-      ),
+      hasUnsupported(child, bindings, followLocal, shouldActive, contexts, localFunctions, node),
     );
   };
   const identities = (test: TestCase): string | null => {
@@ -5753,6 +5718,23 @@ export function scanCensusFacts(
   };
   const functions = functionsIn(program, true);
   const active = new Set<Node>();
+  function collectTargetWrites(module: NonNullable<ReturnType<typeof helper>>, target: Node) {
+    const fn =
+      target.type === "FunctionDeclaration" ||
+      target.type === "FunctionExpression" ||
+      target.type === "ArrowFunctionExpression";
+    if (!fn) unknownWrite = true;
+    collectWrites(
+      fn ? target.body : target,
+      module.bindings,
+      module.path,
+      false,
+      shadowsFilename(module.program),
+      functionsIn(module.program),
+      true,
+    );
+    collectExportedWrites(module);
+  }
   const collectWrites = (
     node: Node,
     bindings: Bindings,
@@ -5844,30 +5826,7 @@ export function scanCensusFacts(
         const module = helper(binding.request);
         const target = module && helperExport(module.program, binding.member ?? path?.[1] ?? null);
         if (!module || !target) unknownWrite = true;
-        else {
-          if (
-            target.type !== "FunctionDeclaration" &&
-            target.type !== "FunctionExpression" &&
-            target.type !== "ArrowFunctionExpression"
-          )
-            unknownWrite = true;
-          const body =
-            target.type === "FunctionDeclaration" ||
-            target.type === "FunctionExpression" ||
-            target.type === "ArrowFunctionExpression"
-              ? target.body
-              : target;
-          collectWrites(
-            body,
-            module.bindings,
-            module.path,
-            false,
-            shadowsFilename(module.program),
-            functionsIn(module.program),
-            true,
-          );
-          collectExportedWrites(module);
-        }
+        else collectTargetWrites(module, target);
       }
       if (node.callee.type === "MemberExpression" && followLocal) {
         const local = request(node.callee.object);
@@ -5879,30 +5838,7 @@ export function scanCensusFacts(
               : null;
           const target = module && member && helperExport(module.program, member);
           if (!module || !target) unknownWrite = true;
-          else {
-            if (
-              target.type !== "FunctionDeclaration" &&
-              target.type !== "FunctionExpression" &&
-              target.type !== "ArrowFunctionExpression"
-            )
-              unknownWrite = true;
-            const body =
-              target.type === "FunctionDeclaration" ||
-              target.type === "FunctionExpression" ||
-              target.type === "ArrowFunctionExpression"
-                ? target.body
-                : target;
-            collectWrites(
-              body,
-              module.bindings,
-              module.path,
-              false,
-              shadowsFilename(module.program),
-              functionsIn(module.program),
-              true,
-            );
-            collectExportedWrites(module);
-          }
+          else collectTargetWrites(module, target);
         }
       }
       if (root && available.has(root)) {

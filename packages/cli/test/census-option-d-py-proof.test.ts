@@ -125,6 +125,17 @@ describe("Python assertion-loss proof", () => {
     ]);
   });
 
+  it("requires an unchanged package initializer for an imported helper", () => {
+    const before =
+      "from example.values import value\n\ndef test_value():\n    assert value() == 1\n    assert 2 == 2\n";
+    const after = before.replace("    assert 2 == 2\n", "");
+    const helper = { "example/values.py": "def value():\n    return 1\n" };
+    expect(proof(before, after, { initial: helper }).losses).toEqual([]);
+    expect(
+      proof(before, after, { initial: { ...helper, "example/__init__.py": "" } }).losses,
+    ).toEqual([expected()]);
+  });
+
   it("rejects a changed sibling's non-assertion context", () => {
     const before = `events = []
 def test_value():

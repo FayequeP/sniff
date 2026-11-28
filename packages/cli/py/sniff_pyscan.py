@@ -677,9 +677,7 @@ class ProofSnapshot:
         parts = name.split(".")
         for index in range(1, len(parts)):
             init = prefix + "/".join(parts[:index]) + "/__init__.py"
-            if init not in self.manifest or init in self.paths:
-                return False
-            if not self.check_module(init, ".".join(parts[:index]), None, visiting):
+            if init in self.paths or not self.check_module(init, ".".join(parts[:index]), None, visiting):
                 return False
         return self.check_module(path, name, symbol, visiting)
 
@@ -1102,7 +1100,7 @@ def matches(name, patterns):
     )
 
 
-def collect(body, prefix, inherited, params, tests, cases, names, scope, discovery, tree):
+def collect(body, prefix, inherited, params, tests, cases, names, scope, discovery):
     names = literal_names(body, names)
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and scope(stmt.name):
@@ -1129,7 +1127,7 @@ def collect(body, prefix, inherited, params, tests, cases, names, scope, discove
             marks = inherited + skip_marks(stmt.decorator_list) + module_level_marks(stmt.body)
             groups = params + param_groups(stmt.decorator_list, names)
             path = prefix + stmt.name + "::"
-            collect(stmt.body, path, marks, groups, tests, cases, names, methods, discovery, tree)
+            collect(stmt.body, path, marks, groups, tests, cases, names, methods, discovery)
 
 
 def scan(source, classes, functions, snapshot, path, losses=False):
@@ -1142,7 +1140,7 @@ def scan(source, classes, functions, snapshot, path, losses=False):
     tests = {}
     discovery = {"classes": classes, "functions": lambda name: matches(name, functions)}
     collect(
-        tree.body, "", module_marks, [], tests, set(), {}, discovery["functions"], discovery, tree
+        tree.body, "", module_marks, [], tests, set(), {}, discovery["functions"], discovery
     )
     entries = list(tests.values())
     nodes = [test.pop("_node") for test in entries]
