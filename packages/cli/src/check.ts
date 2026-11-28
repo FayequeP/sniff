@@ -2,13 +2,15 @@ import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { z } from "zod";
 import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget, spawnWithBudget } from "./budget.js";
-import { runCensus } from "./census/index.js";
+import { compareCensus } from "./census/compare.js";
+import { type CensusResult, runCensus } from "./census/index.js";
 import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { rememberSourceTitles } from "./source-titles.js";
 import { ASSERTION_CONTRACT, buildVerdict, type Verdict } from "./verdict.js";
+import type { AssertionLossProof } from "./weakening/assertion-loss.js";
 import { jsWeakening } from "./weakening/js.js";
 import {
   discover,
@@ -48,7 +50,9 @@ const deadline = BigInt(input.deadline);
 const budget = { deadline, check() { if (process.hrtime.bigint() >= deadline) throw new BudgetExceeded(); } };
 const classifications = new Map(input.classifications);
 try {
-  process.stdout.write(JSON.stringify({ findings: jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid) }));
+  const losses = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity);
+  process.stdout.write(JSON.stringify({ findings, losses }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -61,10 +65,16 @@ function javascriptWeakening(
   classify: ReturnType<typeof createClassifier>,
   workingTree: boolean,
   budget?: RunBudget,
-): ReturnType<typeof jsWeakening> {
+  runnerIdentity?: CensusResult["runnerIdentity"],
+): { findings: ReturnType<typeof jsWeakening>; losses: AssertionLossProof[] } {
   const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
   const git = new URL("../dist/diff.js", import.meta.url);
-  if (!budget) return jsWeakening(diff, classify, workingTree);
+  const losses: AssertionLossProof[] = [];
+  if (!budget)
+    return {
+      findings: jsWeakening(diff, classify, workingTree, budget, undefined, losses, runnerIdentity),
+      losses,
+    };
   let compiled = true;
   try {
     const dependencies = [
@@ -84,7 +94,11 @@ function javascriptWeakening(
   } catch {
     compiled = false;
   }
-  if (!compiled) return jsWeakening(diff, classify, workingTree, budget);
+  if (!compiled)
+    return {
+      findings: jsWeakening(diff, classify, workingTree, budget, undefined, losses, runnerIdentity),
+      losses,
+    };
   const paths = diff.files.flatMap((file) =>
     file.oldPath === undefined ? [file.path] : [file.oldPath, file.path],
   );
@@ -100,6 +114,7 @@ function javascriptWeakening(
         git: git.href,
         budgetModule: new URL("../dist/budget.js", import.meta.url).href,
         deadline: String(budget.deadline),
+        runnerIdentity,
         classifications: paths.map((path) => [path, classify(path)]),
       }),
       maxBuffer: 1 << 28,
@@ -111,13 +126,15 @@ function javascriptWeakening(
   }
   const result = JSON.parse(run.stdout) as {
     findings?: ReturnType<typeof jsWeakening>;
+    losses?: AssertionLossProof[];
     gitError?: string;
     budgetError?: string;
   };
   if (result.budgetError) throw new BudgetExceeded(result.budgetError);
   if (result.gitError) throw new GitError(result.gitError);
-  if (!result.findings) throw new Error("JavaScript analyzer returned invalid output");
-  return result.findings;
+  if (!result.findings || !Array.isArray(result.losses))
+    throw new Error("JavaScript analyzer returned invalid output");
+  return { findings: result.findings, losses: result.losses };
 }
 
 export function runCheck(options: CheckOptions): Verdict {
@@ -169,6 +186,8 @@ export function runCheck(options: CheckOptions): Verdict {
   let mutmut: ReturnType<typeof runMutmut> | undefined;
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
   let jsFindings: ReturnType<typeof jsWeakening> = [];
+  let jsLosses: AssertionLossProof[] = [];
+  const pyLosses: AssertionLossProof[] = [];
   let budgetError: Verdict["error"] | undefined;
   let analyzerError: Verdict["error"] | undefined;
   try {
@@ -212,6 +231,7 @@ export function runCheck(options: CheckOptions): Verdict {
         discoverJsHead: !headGlobs,
         matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : undefined,
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
+        budget,
       });
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
@@ -272,6 +292,7 @@ export function runCheck(options: CheckOptions): Verdict {
               files: diff.files,
               changedPaths: diff.changedPaths,
               budget,
+              losses: pyLosses,
             });
           }
           if (mutate) {
@@ -287,11 +308,20 @@ export function runCheck(options: CheckOptions): Verdict {
     try {
       const staticClassify = (path: string): Classification | undefined => {
         const classification = classify(path) ?? classifyBase(path);
-        return classification && (census?.baseTestFiles.has(path) || census?.headTestFiles.has(path))
+        return classification &&
+          (census?.baseTestFiles.has(path) || census?.headTestFiles.has(path))
           ? { ...classification, role: "test" }
           : classification;
       };
-      jsFindings = javascriptWeakening(diff, staticClassify, options.head === undefined, budget);
+      const javascript = javascriptWeakening(
+        diff,
+        staticClassify,
+        options.head === undefined,
+        budget,
+        census?.runnerIdentity,
+      );
+      jsFindings = javascript.findings;
+      jsLosses = javascript.losses;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError =
@@ -324,10 +354,7 @@ export function runCheck(options: CheckOptions): Verdict {
   );
   const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
     results.reduce((sum, result) => sum + result.counts[key], 0);
-  const staticFindings = [
-    ...(weakening?.findings ?? []),
-    ...jsFindings,
-  ].map((finding) => ({
+  const staticFindings = [...(weakening?.findings ?? []), ...jsFindings].map((finding) => ({
     ...finding,
     severity:
       finding.rule !== "assertion_loosened" && finding.severity === "error"
@@ -335,6 +362,17 @@ export function runCheck(options: CheckOptions): Verdict {
         : finding.severity,
   }));
   const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
+  const censusFindings = census?.findings ?? [];
+  const compared =
+    census?.census.base.state === "ok" && census.census.head.state === "ok"
+      ? [
+          ...censusFindings.filter((finding) => finding.rule !== "assertions_removed"),
+          ...compareCensus(census.census.base, census.census.head, diff.files, [
+            ...jsLosses,
+            ...pyLosses,
+          ]).filter((finding) => finding.rule === "assertions_removed"),
+        ]
+      : censusFindings;
 
   const input = {
     ...common,
@@ -349,12 +387,14 @@ export function runCheck(options: CheckOptions): Verdict {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
-    weakening: [...staticFindings, ...(census?.findings ?? [])],
+    weakening: [...staticFindings, ...compared],
     census: census?.census,
     error:
       budgetError ??
       analyzerError ??
-      (census?.error?.code === "test_failed" ? census.error : (engineError ?? census?.error ?? null)),
+      (census?.error?.code === "test_failed"
+        ? census.error
+        : (engineError ?? census?.error ?? null)),
     durationMs: elapsed(),
   };
   const verdict = buildVerdict(input);

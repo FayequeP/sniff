@@ -21,11 +21,12 @@ Surviving or uncovered mutants — add a test that kills each one:
 - None reported.
 
 Weakening errors — restore the test or justify the change:
-- src/math.test.ts:10 test_deleted: test removed and not found renamed or moved in a changed test file
+- src/math.test.ts:10 test_deleted: The test was present in the base census but absent at head.
   Test: src/math.test.ts (dynamic test name)
 
 Verify warnings and informational findings:
-- None reported.
+- src/math.test.ts:10 test_deleted (warning): test removed and not found renamed or moved in a changed test file
+  Test: src/math.test.ts (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".</pre>
 </details>
@@ -34,8 +35,9 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - None reported.
 
 ## Weakening errors
-- src/math.test.ts:10 — test\_deleted (error): test removed and not found renamed or moved in a changed test file
+- src/math.test.ts:10 — test\_deleted (error): The test was present in the base census but absent at head.
   - Test: src/math.test.ts (dynamic test name)
 
 ## Verify
-- None reported.
+- src/math.test.ts:10 — test\_deleted (warning): test removed and not found renamed or moved in a changed test file
+  - Test: src/math.test.ts (dynamic test name)

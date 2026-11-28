@@ -1,9 +1,14 @@
 import {
+  constants,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runJsCensus } from "../src/census/js.js";
 import { runCheck } from "../src/check.js";
+import type { AssertionLossProof } from "../src/weakening/assertion-loss.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 type Runner = "vitest" | "jest";
@@ -51,6 +57,35 @@ function project(runner: Runner) {
   const write = (name: string, source: string) => writeFileSync(path.join(root, name), source);
   const census = (...files: string[]) => runJsCensus({ runner, root, cwd: root, files });
   return { root, write, census };
+}
+
+function copyBlockingPackage(packagePath: string, destination: string) {
+  const source = realpathSync(packagePath);
+  cpSync(source, destination, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  const dependencies = path.join(destination, "node_modules");
+  mkdirSync(dependencies, { recursive: true });
+  for (const name of readdirSync(path.dirname(source))) {
+    if (name === path.basename(source) || name === ".bin") continue;
+    const dependency = path.join(path.dirname(source), name);
+    const target = path.join(dependencies, name);
+    if (
+      statSync(dependency, { throwIfNoEntry: false })?.isDirectory() &&
+      !statSync(target, { throwIfNoEntry: false })
+    )
+      symlinkSync(realpathSync(dependency), target, "dir");
+  }
+  expect(realpathSync(destination)).toBe(
+    path.join(realpathSync(path.dirname(destination)), path.basename(destination)),
+  );
+}
+
+function installBlockingRunner(root: string, runner: Runner) {
+  const destination = path.join(root, "node_modules", runner);
+  if (runner === "jest") {
+    symlinkSync(packages.jest as string, destination, "dir");
+    return;
+  }
+  copyBlockingPackage(packages.vitest as string, destination);
 }
 
 function imports(runner: Runner) {
@@ -101,8 +136,8 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         repo.write("mixed.test.js", source(supported));
         const base = repo.commit("base");
         mkdirSync(path.join(repo.dir, "node_modules"));
-        symlinkSync(packages[runner] as string, path.join(repo.dir, "node_modules", runner), "dir");
-        symlinkSync(libraries.chai as string, path.join(repo.dir, "node_modules", "chai"), "dir");
+        installBlockingRunner(repo.dir, runner);
+        copyBlockingPackage(libraries.chai as string, path.join(repo.dir, "node_modules", "chai"));
         repo.write("mixed.test.js", source(weakened));
         const head = mode === "fixed" ? repo.commit("head") : undefined;
         const status = repo.git("status", "--porcelain", "--untracked-files=all");
@@ -136,7 +171,8 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             rule: "assertions_removed",
             severity: "error",
             test: "supported",
-            detail: "Executed assertions fell from 2 to 1.",
+            detail:
+              "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
           }),
         );
       },
@@ -228,11 +264,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             if (moved) repo.write(otherFile, imports(runner) + nativeTest(runner));
             const base = repo.commit("base");
             mkdirSync(path.join(repo.dir, "node_modules"));
-            symlinkSync(
-              packages[runner] as string,
-              path.join(repo.dir, "node_modules", runner),
-              "dir",
-            );
+            installBlockingRunner(repo.dir, runner);
             repo.write(mainFile, main(weakened));
             if (moved) repo.write(otherFile, `${imports(runner)}${nativeTest(runner)}\n`);
             const head = mode === "fixed" ? repo.commit("head") : undefined;
@@ -322,25 +354,48 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
     });
 
     it("keeps a computed imported subject observable when its implementation is proven clean", () => {
-      const p = project(runner);
-      if (runner === "vitest") p.write("subject.js", "export function total() { return 2 + 2; }");
-      else p.write("subject.cjs", "exports.total = () => 2 + 2;");
+      const repo = createRepo();
+      repos.push(repo);
+      repo.write(".gitignore", "node_modules/\n");
+      repo.write(
+        "package.json",
+        JSON.stringify({
+          private: true,
+          type: runner === "vitest" ? "module" : "commonjs",
+          scripts: { test: runner },
+          devDependencies: { [runner]: "*" },
+        }),
+      );
+      if (runner === "vitest")
+        repo.write("subject.js", "export function total() { return 2 + 2; }");
+      else repo.write("subject.cjs", "exports.total = () => 2 + 2;");
       const subjectImport =
         runner === "vitest"
           ? "import { total } from './subject.js';"
           : "const { total } = require('./subject.cjs');";
       const source = `${imports(runner)}${subjectImport} test('supported', () => { const actual = total(); expect(actual).toBe(4); expect(total()).toBe(4); }); ${nativeTest(runner)}`;
-      p.write("subject.test.js", source);
-      const base = p.census("subject.test.js");
-      p.write("subject.test.js", source.replace(" expect(total()).toBe(4);", ""));
-      const head = p.census("subject.test.js");
-      expect(base).toMatchObject({ state: "ok", tests: [{ assertions: 2 }, { assertions: null }] });
-      expect(head).toMatchObject({ state: "ok", tests: [{ assertions: 1 }, { assertions: null }] });
-      expect(compareCensus(base, head, [])).toContainEqual(
+      repo.write("subject.test.js", source);
+      const base = repo.commit("base");
+      mkdirSync(path.join(repo.dir, "node_modules"));
+      installBlockingRunner(repo.dir, runner);
+      repo.write("subject.test.js", source.replace(" expect(total()).toBe(4);", ""));
+      const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
+      expect(verdict.census?.base).toMatchObject({
+        state: "ok",
+        tests: [{ assertions: 2 }, { assertions: null }],
+      });
+      expect(verdict.census?.head).toMatchObject({
+        state: "ok",
+        tests: [{ assertions: 1 }, { assertions: null }],
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(verdict.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertions_removed",
           severity: "error",
           test: "supported",
+          detail:
+            "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
         }),
       );
     });
@@ -464,8 +519,25 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           expect(compareCensus(base, head, []), module).toContainEqual(
             expect.objectContaining({
               rule: "assertions_removed",
+              severity: "warning",
+              test: "supported",
+              detail:
+                "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+            }),
+          );
+          const syntheticProof: AssertionLossProof = {
+            baseFile: "wrapped.test.js",
+            file: "wrapped.test.js",
+            language: "js",
+            identity: JSON.stringify(["supported"]),
+          };
+          expect(compareCensus(base, head, [], [syntheticProof]), module).toContainEqual(
+            expect.objectContaining({
+              rule: "assertions_removed",
               severity: "error",
               test: "supported",
+              detail:
+                "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
             }),
           );
           rmSync(path.join(p.root, file));

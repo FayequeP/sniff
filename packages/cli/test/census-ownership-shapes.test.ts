@@ -1,4 +1,12 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import {
+  constants,
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,6 +41,26 @@ afterEach(() => {
   for (const repo of repos.splice(0)) repo.cleanup();
 });
 
+function copyBlockingPackage(packagePath: string, destination: string) {
+  const source = realpathSync(packagePath);
+  cpSync(source, destination, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  const dependencies = path.join(destination, "node_modules");
+  mkdirSync(dependencies, { recursive: true });
+  for (const name of readdirSync(path.dirname(source))) {
+    if (name === path.basename(source) || name === ".bin") continue;
+    const dependency = path.join(path.dirname(source), name);
+    const target = path.join(dependencies, name);
+    if (
+      statSync(dependency, { throwIfNoEntry: false })?.isDirectory() &&
+      !statSync(target, { throwIfNoEntry: false })
+    )
+      symlinkSync(realpathSync(dependency), target, "dir");
+  }
+  expect(realpathSync(destination)).toBe(
+    path.join(realpathSync(path.dirname(destination)), path.basename(destination)),
+  );
+}
+
 function fixture(runner: Runner, withChai: boolean): Repo {
   const repo = createRepo();
   repos.push(repo);
@@ -47,8 +75,10 @@ function fixture(runner: Runner, withChai: boolean): Repo {
     }),
   );
   mkdirSync(path.join(repo.dir, "node_modules"));
-  symlinkSync(runners[runner] as string, path.join(repo.dir, "node_modules", runner), "dir");
-  if (withChai) symlinkSync(chai as string, path.join(repo.dir, "node_modules", "chai"), "dir");
+  const destination = path.join(repo.dir, "node_modules", runner);
+  if (runner === "vitest") copyBlockingPackage(runners[runner] as string, destination);
+  else symlinkSync(runners[runner] as string, destination, "dir");
+  if (withChai) copyBlockingPackage(chai as string, path.join(repo.dir, "node_modules", "chai"));
   return repo;
 }
 
@@ -181,11 +211,93 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, shape, mode, ownerFirst, verdict })).toMatchObject(
           {
-            status: "fail",
+            status: shape === "re-export" || shape === "helper" ? "pass" : "fail",
             error: null,
             census: { base: { state: "ok" }, head: { state: "ok" } },
           },
         );
+        for (const [side, count] of [
+          ["base", 2],
+          ["head", 1],
+        ] as const) {
+          const tests = verdict.census?.[side].tests ?? [];
+          expect(tests.find((test) => test.name === "external")).toMatchObject({
+            status: "passed",
+            assertions: null,
+          });
+          expect(tests.find((test) => test.name === "supported")).toMatchObject({
+            status: "passed",
+            assertions: shape === "re-export" ? null : count,
+          });
+        }
+        if (shape === "re-export" || shape === "helper") {
+          expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
+          const warnings = verdict.weakening.filter(
+            (finding) => finding.rule === "assertion_count_unverified",
+          );
+          expect(warnings).toHaveLength(1);
+          expect([...(warnings[0]?.tests ?? [])].sort()).toEqual(
+            shape === "re-export" ? ["external", "supported"] : ["external"],
+          );
+          if (shape === "re-export") {
+            expect(warnings[0]).toMatchObject({ severity: "warning", test: null });
+          } else {
+            expect(verdict.weakening).toContainEqual(
+              expect.objectContaining({
+                rule: "assertions_removed",
+                severity: "warning",
+                test: "supported",
+                detail:
+                  "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+              }),
+            );
+          }
+        } else {
+          expect(verdict.weakening).toContainEqual(
+            expect.objectContaining({
+              rule: "assertions_removed",
+              severity: "error",
+              test: "supported",
+              detail:
+                "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
+            }),
+          );
+        }
+        expectUnobservableWarning(verdict, "external", shape === "re-export");
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "blocks an independent loss beside an unchanged Node-assert helper (%s)",
+      (mode) => {
+        const repo = fixture(runner, false);
+        const helper = runner === "vitest" ? "native-helper.js" : "native-helper.cjs";
+        repo.write(
+          helper,
+          runner === "vitest"
+            ? "import { equal } from 'node:assert/strict'; export function verify() { equal(1, 1); }\n"
+            : "const { equal } = require('node:assert/strict'); exports.verify = () => equal(1, 1);\n",
+        );
+        const owner =
+          runner === "vitest"
+            ? "test('external', async () => { const { verify } = await import('./native-helper.js'); verify(); });\n"
+            : "test('external', () => { const { verify } = require('./native-helper.cjs'); verify(); });\n";
+        const source = (sibling: string) => imports(runner) + owner + sibling;
+        repo.write("ownership.test.js", source(supported));
+        const base = repo.commit("base");
+        repo.write("ownership.test.js", source(weakened));
+        const head = mode === "fixed" ? repo.commit("head") : undefined;
+        const status = repo.git("status", "--porcelain", "--untracked-files=all");
+        const worktrees = repo.git("worktree", "list", "--porcelain");
+        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+
+        expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
+        expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
+        expect(verdict, JSON.stringify({ runner, mode, verdict })).toMatchObject({
+          status: "fail",
+          error: null,
+          census: { base: { state: "ok" }, head: { state: "ok" } },
+        });
         for (const [side, count] of [
           ["base", 2],
           ["head", 1],
@@ -205,10 +317,16 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
             rule: "assertions_removed",
             severity: "error",
             test: "supported",
-            detail: "Executed assertions fell from 2 to 1.",
+            detail:
+              "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
           }),
         );
         expectUnobservableWarning(verdict, "external");
+        expect(
+          verdict.weakening
+            .filter((finding) => finding.rule === "assertion_count_unverified")
+            .map((finding) => finding.tests),
+        ).toEqual([["external"]]);
       },
     );
 

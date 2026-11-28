@@ -1,5 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  constants,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -273,7 +284,12 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
     ) {
       repo = createRepo();
       cpSync(baseDir, join(repo.dir, "project"), { recursive: true });
-      if (options.plain && runner !== "pytest") {
+      if (options.plain && runner === "pytest") {
+        repo.write(
+          testPath,
+          'import pytest\n\ndef test_stable():\n    assert 2 + 2 == 4\n    assert len("sniff") == 5\n',
+        );
+      } else if (options.plain) {
         repo.remove(`project/${runner === "vitest" ? "vitest.config.js" : "jest.config.cjs"}`);
         const imports = runner === "vitest" ? 'import { expect, test } from "vitest";\n' : "";
         const concurrent =
@@ -304,11 +320,24 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       }
       const head = repo.commit("head");
       if (runner !== "pytest" && options.dependencies !== false) {
-        symlinkSync(
-          join(project, "node_modules"),
-          join(repo.dir, "project", "node_modules"),
-          "dir",
-        );
+        const source = join(project, "node_modules");
+        const destination = join(repo.dir, "project", "node_modules");
+        if (runner === "vitest" && options.plain) {
+          mkdirSync(destination);
+          for (const name of readdirSync(source)) {
+            const entry = join(source, name);
+            const target = join(destination, name);
+            if (name === "vitest")
+              cpSync(realpathSync(entry), target, {
+                recursive: true,
+                mode: constants.COPYFILE_FICLONE,
+              });
+            else symlinkSync(entry, target, statSync(entry).isDirectory() ? "dir" : "file");
+          }
+          expect(realpathSync(join(destination, "vitest"))).toBe(
+            join(realpathSync(destination), "vitest"),
+          );
+        } else symlinkSync(source, destination, "dir");
       }
       return { repo, base, head, original };
     }
@@ -381,6 +410,25 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
           file: testPath,
           tests: expect.arrayContaining([name]),
         }),
+      );
+    }
+
+    function runtimeOnlyLoss(verdict: ReturnType<typeof check>, name: string) {
+      expect(verdict.status).toBe("pass");
+      expect(caseIn(verdict, "base", name)?.assertions).toBe(2);
+      expect(caseIn(verdict, "head", name)?.assertions).toBe(1);
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          file: testPath,
+          test: name,
+          detail:
+            "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+        }),
+      );
+      expect(verdict.weakening).not.toContainEqual(
+        expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
       );
     }
 
@@ -515,6 +563,10 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
         fixture.repo.cleanup();
         verdict = check(makeRepo({ headChange: "assertion", plain: true }));
         expect(caseIn(verdict, "base", "zero")?.assertions).toBe(0);
+      } else {
+        runtimeOnlyLoss(verdict, name);
+        fixture.repo.cleanup();
+        verdict = check(makeRepo({ headChange: "assertion", plain: true }));
       }
       expect(verdict.status).toBe("fail");
       found(verdict, "assertions_removed", name);
@@ -598,6 +650,17 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
       if (runner !== "pytest") {
         expect(verdict.status).toBe("pass");
         unobservable(verdict, "stable");
+        fixture.repo.cleanup();
+        fixture = makeRepo({ headChange: "assertion", plain: true });
+        fixture.repo.write(testPath, changeSource(runner, fixture.original, "skip"));
+        verdict = check(fixture);
+      } else {
+        runtimeOnlyLoss(verdict, "test_stable");
+        expect(
+          verdict.weakening.some(
+            (finding) => finding.rule === "test_skipped" && finding.severity === "error",
+          ),
+        ).toBe(false);
         fixture.repo.cleanup();
         fixture = makeRepo({ headChange: "assertion", plain: true });
         fixture.repo.write(testPath, changeSource(runner, fixture.original, "skip"));
@@ -836,8 +899,22 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
         expect(caseIn(verdict, "base", "stable")?.assertions).toBe(2);
         expect(caseIn(verdict, "head", "stable")?.status).toBe("passed");
         if (caseIn(verdict, "head", "stable")?.assertions === 1) {
-          expect(verdict.status).toBe("fail");
-          found(verdict, "assertions_removed", "stable");
+          expect(verdict.status).toBe("pass");
+          expect(verdict.weakening).toContainEqual(
+            expect.objectContaining({
+              rule: "assertions_removed",
+              severity: "warning",
+              file: testPath,
+              test: "stable",
+              detail:
+                "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+            }),
+          );
+          expect(
+            verdict.weakening.some(
+              (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
+            ),
+          ).toBe(false);
         } else {
           expect(verdict.status).toBe("pass");
           expect(caseIn(verdict, "head", "stable")?.assertions).toBeNull();
@@ -876,9 +953,22 @@ describe.each<Runner>(["vitest", "jest", "pytest"])(
           ),
         ).toBe(true);
         const verdict = check(fixture);
-        found(verdict, "assertions_removed", "test_stable");
-        expect(caseIn(verdict, "base", "test_stable")?.assertions).toBe(2);
-        expect(caseIn(verdict, "head", "test_stable")?.assertions).toBe(1);
+        runtimeOnlyLoss(verdict, "test_stable");
+        fixture.repo.cleanup();
+        const plain = makeRepo({ headChange: "assertion", plain: true });
+        expect(
+          invoke(python, ["-m", "pytest", "-q", file], join(plain.repo.dir, "project")),
+        ).toMatch(/1 passed/);
+        expect(
+          readdirSync(join(plain.repo.dir, "project", "tests", "__pycache__")).some(
+            (name) => name.startsWith("test_cases.") && name.endsWith(".pyc"),
+          ),
+        ).toBe(true);
+        const plainVerdict = check(plain);
+        expect(plainVerdict.status).toBe("fail");
+        found(plainVerdict, "assertions_removed", "test_stable");
+        expect(caseIn(plainVerdict, "base", "test_stable")?.assertions).toBe(2);
+        expect(caseIn(plainVerdict, "head", "test_stable")?.assertions).toBe(1);
       });
 
       it("preserves outcomes when an imported assertion count is unobservable", () => {

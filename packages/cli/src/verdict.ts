@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { redactSecrets, TRUNCATED } from "./redact.js";
+import { REDACTED, redactSecrets, TRUNCATED } from "./redact.js";
 import { VERSION } from "./version.js";
 
 const count = z.int().nonnegative();
@@ -104,7 +104,7 @@ export const ASSERTION_CONTRACT = {
   otherAssertions: "advisory_only",
   nullCount: "unobservable",
   nullCountWarning: "per_file",
-  attribution: "proven_test_only",
+  attribution: "static_runtime_corroboration",
   comparison: "positive_base_only",
 } as const;
 
@@ -129,12 +129,12 @@ export const Census = z.object({
       .literal(ASSERTION_CONTRACT.attribution)
       .optional()
       .describe(
-        "When evidence makes counts unreliable or ownership uncertain, observed possible owners are unobservable without hiding independent tests.",
+        "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership.",
       ),
     comparison: z
       .literal(ASSERTION_CONTRACT.comparison)
       .describe(
-        "Assertion loss requires a positive observable base count and an observable head count.",
+        "A runtime count drop requires a positive observable base count and an observable head count.",
       ),
   }),
   base: CensusRun,
@@ -226,12 +226,44 @@ export interface VerdictInput {
   durationMs: number;
 }
 
+function redactIdentity(value: string): string | undefined {
+  const trimmed = value.trimStart();
+  const unescaped = value.replace(/\\+(?=["'`])/g, "");
+  const fallback =
+    value.includes("\\") &&
+    (/^(?:\[|\{|")/.test(trimmed) ||
+      /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/i.test(value) ||
+      (unescaped !== value && redactSecrets(unescaped) !== unescaped))
+      ? REDACTED
+      : undefined;
+  if (!trimmed.startsWith("[")) return fallback;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return fallback;
+    if (parsed.every((segment: unknown) => typeof segment === "string")) {
+      return JSON.stringify(parsed.map(redactSecrets));
+    }
+    if (
+      parsed.length === 2 &&
+      (parsed[0] === "test" || parsed[0] === "suite") &&
+      Array.isArray(parsed[1]) &&
+      parsed[1].every((segment: unknown) => typeof segment === "string")
+    ) {
+      return JSON.stringify([parsed[0], parsed[1].map(redactSecrets)]);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
 export function serializeVerdict(verdict: Verdict, space?: number): string {
   return JSON.stringify(
     verdict,
-    (_key, value: unknown) => {
+    (key, value: unknown) => {
       if (typeof value !== "string") return value;
-      const text = Array.from(redactSecrets(value));
+      const identity = key === "identity" ? redactIdentity(value) : undefined;
+      const text = Array.from(identity ?? redactSecrets(value));
       return text.length > 2_000
         ? `${text.slice(0, 2_000 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}`
         : text.join("");

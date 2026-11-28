@@ -1,6 +1,7 @@
-Sniff: skipped
+Sniff: error
 Kill rate: n/a (threshold 80.0%)
 Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
+Run incomplete: census_unverified — Inspect the local verdict and logs, then rerun Sniff.
 
 Surviving and uncovered mutants
 - None reported.
@@ -9,4 +10,5 @@ Weakening errors
 - None reported.
 
 Verify
+- pyproject.toml:1 — census_unverified (warning): Verification was incomplete; inspect the local JSON verdict for details.
 - pyproject.toml:6 — test_config_changed (info): [tool.pytest.ini_options] in pyproject.toml changed

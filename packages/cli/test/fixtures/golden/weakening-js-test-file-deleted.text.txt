@@ -6,7 +6,12 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- src/math.test.ts:1 — test_file_deleted (error): test file deleted with 3 tests not found in another changed test file
+- src/math.test.ts:5 — test_deleted (error): The test was present in the base census but absent at head.
+  Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:10 — test_deleted (error): The test was present in the base census but absent at head.
+  Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:14 — test_deleted (error): The test was present in the base census but absent at head.
+  Test: src/math.test.ts (dynamic test name)
 
 Verify
-- None reported.
+- src/math.test.ts:1 — test_file_deleted (warning): test file deleted with 3 tests not found in another changed test file

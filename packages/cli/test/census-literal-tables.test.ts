@@ -1,4 +1,12 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import {
+  constants,
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +16,7 @@ import { createRepo, type Repo } from "./helpers/repo.js";
 type Runner = "vitest" | "jest";
 type Mode = "working" | "fixed";
 type Shape = "test.each" | "it.each" | "describe.each";
+type LossShape = Shape | "sibling";
 
 const require = createRequire(import.meta.url);
 const runners: Record<Runner, string | undefined> = {
@@ -34,11 +43,37 @@ function fixture(runner: Runner): Repo {
     }),
   );
   mkdirSync(path.join(repo.dir, "node_modules"));
-  symlinkSync(runners[runner] as string, path.join(repo.dir, "node_modules", runner), "dir");
+  const destination = path.join(repo.dir, "node_modules", runner);
+  if (runner === "jest") {
+    symlinkSync(runners.jest as string, destination, "dir");
+  } else {
+    const source = realpathSync(runners.vitest as string);
+    cpSync(source, destination, { recursive: true, mode: constants.COPYFILE_FICLONE });
+    const dependencies = path.join(destination, "node_modules");
+    mkdirSync(dependencies, { recursive: true });
+    for (const name of readdirSync(path.dirname(source))) {
+      if (name === path.basename(source) || name === ".bin") continue;
+      const dependency = path.join(path.dirname(source), name);
+      const target = path.join(dependencies, name);
+      if (
+        statSync(dependency, { throwIfNoEntry: false })?.isDirectory() &&
+        !statSync(target, { throwIfNoEntry: false })
+      )
+        symlinkSync(realpathSync(dependency), target, "dir");
+    }
+    expect(realpathSync(destination)).toBe(
+      path.join(realpathSync(path.dirname(destination)), path.basename(destination)),
+    );
+  }
   return repo;
 }
 
-function source(runner: Runner, owner: Shape | null, side: "base" | "head"): string {
+function source(
+  runner: Runner,
+  owner: Shape | null,
+  side: "base" | "head",
+  lossShape: LossShape | null = null,
+): string {
   const imports =
     runner === "vitest" ? "import { describe, expect, it, test } from 'vitest';\n" : "";
   const load =
@@ -46,9 +81,9 @@ function source(runner: Runner, owner: Shape | null, side: "base" | "head"): str
   const body = (shape: Shape) =>
     owner === shape
       ? `const { equal } = ${load}; equal(1, 1); expect(1).toBe(1);`
-      : `expect(1).toBe(1); ${owner || side === "base" ? "expect(2).toBe(2);" : ""}`;
+      : `expect(1).toBe(1); ${owner || side === "base" || (lossShape && lossShape !== shape) ? "expect(2).toBe(2);" : ""}`;
   const async = (shape: Shape) => (runner === "vitest" && owner === shape ? "async " : "");
-  const siblingBody = `expect(4).toBe(4); ${!owner || side === "base" ? "expect(5).toBe(5);" : ""}`;
+  const siblingBody = `expect(4).toBe(4); ${(!owner && lossShape !== "sibling") || side === "base" ? "expect(5).toBe(5);" : ""}`;
   return `${imports}
 test.each([['alpha', 3], ['beta', 7]])('test %s has %i [%#]', ${async("test.each")}() => { ${body("test.each")} });
 it.each([{ label: 'red', value: 2 }, { label: 'blue', value: 8 }])('it $label has $value', ${async("it.each")}() => { ${body("it.each")} });
@@ -98,17 +133,48 @@ describe.each<Runner>(["vitest", "jest"])("%s literal table ownership", (runner)
       ["fixed", "test.each"],
       ["fixed", "it.each"],
       ["fixed", "describe.each"],
+    ])("blocks an isolated %s %s assertion loss", (mode, shape) =>
+      check(runner, mode, null, shape),
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "blocks a single sibling loss beside unchanged table rows (%s)",
+      (mode) => check(runner, mode, null, "sibling"),
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "keeps a table runtime loss with another body edit advisory (%s)",
+      (mode) => checkAdvisory(runner, mode, "test.each"),
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "keeps a single sibling runtime loss with another body edit advisory (%s)",
+      (mode) => checkAdvisory(runner, mode, "sibling"),
+    );
+
+    it.each<[Mode, Shape]>([
+      ["working", "test.each"],
+      ["working", "it.each"],
+      ["working", "describe.each"],
+      ["fixed", "test.each"],
+      ["fixed", "it.each"],
+      ["fixed", "describe.each"],
     ])("marks every %s %s owner without hiding independent losses", (mode, owner) =>
       check(runner, mode, owner),
     );
   });
 });
 
-function check(runner: Runner, mode: Mode, owner: Shape | null) {
+function check(
+  runner: Runner,
+  mode: Mode,
+  owner: Shape | null,
+  lossShape: LossShape | null = null,
+) {
   const repo = fixture(runner);
   repo.write("literal-tables.test.js", source(runner, owner, "base"));
   const base = repo.commit("base");
-  repo.write("literal-tables.test.js", source(runner, owner, "head"));
+  repo.write("literal-tables.test.js", source(runner, owner, "head", lossShape));
   const head = mode === "fixed" ? repo.commit("head") : undefined;
   const status = repo.git("status", "--porcelain", "--untracked-files=all");
   const worktrees = repo.git("worktree", "list", "--porcelain");
@@ -159,12 +225,12 @@ function check(runner: Runner, mode: Mode, owner: Shape | null) {
           name,
           assertions:
             shape === "sibling"
-              ? owner && side === "head"
+              ? (owner || lossShape === "sibling") && side === "head"
                 ? 1
                 : 2
               : shape === owner
                 ? null
-                : owner || side === "base"
+                : owner || side === "base" || (lossShape && lossShape !== shape)
                   ? 2
                   : 1,
         }))
@@ -172,18 +238,21 @@ function check(runner: Runner, mode: Mode, owner: Shape | null) {
     );
   }
 
-  const tableNames = expected.filter((test) => test.shape !== "sibling").map((test) => test.name);
+  const tableNames = expected
+    .filter((test) => test.shape !== "sibling" && (!lossShape || test.shape === lossShape))
+    .map((test) => test.name);
   const losses = verdict.weakening.filter(
     (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
   );
   expect(losses.map(({ test }) => test).sort()).toEqual(
-    (owner ? ["safe sibling"] : tableNames).sort(),
+    (owner || lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
   );
   for (const loss of losses) {
     expect(loss).toMatchObject({
       severity: "error",
       file: "literal-tables.test.js",
-      detail: "Executed assertions fell from 2 to 1.",
+      detail:
+        "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
     });
   }
   const warnings = verdict.weakening.filter(
@@ -205,4 +274,55 @@ function check(runner: Runner, mode: Mode, owner: Shape | null) {
         .sort(),
     );
   }
+}
+
+function checkAdvisory(runner: Runner, mode: Mode, shape: "test.each" | "sibling") {
+  const repo = fixture(runner);
+  const before = source(runner, null, "base");
+  const after =
+    shape === "test.each"
+      ? before.replace("expect(1).toBe(1); expect(2).toBe(2);", "void 0; expect(1).toBe(1);")
+      : before.replace("expect(4).toBe(4); expect(5).toBe(5);", "void 0; expect(4).toBe(4);");
+  expect(after).not.toBe(before);
+  repo.write("literal-tables.test.js", before);
+  const base = repo.commit("base");
+  repo.write("literal-tables.test.js", after);
+  const head = mode === "fixed" ? repo.commit("head") : undefined;
+  const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+
+  expect(verdict, JSON.stringify({ runner, mode, verdict })).toMatchObject({
+    status: "pass",
+    error: null,
+    census: { base: { state: "ok" }, head: { state: "ok" } },
+  });
+  const expected = expectedCases(runner);
+  for (const side of ["base", "head"] as const) {
+    const tests = verdict.census?.[side].tests ?? [];
+    expect(tests).toHaveLength(expected.length);
+    for (const test of expected) {
+      expect(tests.find((item) => item.identity === test.identity)).toMatchObject({
+        name: test.name,
+        status: "passed",
+        assertions: side === "head" && shape === test.shape ? 1 : 2,
+      });
+    }
+  }
+  expect(
+    verdict.weakening.filter(
+      (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
+    ),
+  ).toEqual([]);
+  const warnings = verdict.weakening.filter(
+    (finding) =>
+      finding.rule === "assertions_removed" &&
+      finding.severity === "warning" &&
+      finding.detail ===
+        "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+  );
+  expect(warnings.map((finding) => finding.test).sort()).toEqual(
+    expected
+      .filter((test) => test.shape === shape)
+      .map((test) => test.name)
+      .sort(),
+  );
 }

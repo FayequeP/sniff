@@ -1,12 +1,19 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runJsCensus } from "../src/census/js.js";
-import { assertionEvidence, matchAssertionEvidence } from "../src/census/js-attribution.js";
+import { matchCensusFacts, readCensusModule } from "../src/census/js-attribution.js";
+import type { CensusRun } from "../src/census/types.js";
+import type { AssertionLossProof } from "../src/weakening/assertion-loss.js";
+import { analyzeJsTests, type CensusFacts, scanCensusFacts } from "../src/weakening/js.js";
 
 const roots: string[] = [];
+const require = createRequire(import.meta.url);
+const vitest =
+  process.env.SNIFF_TEST_VITEST ?? path.dirname(require.resolve("vitest/package.json"));
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -18,32 +25,106 @@ function fixture() {
   const file = path.join(root, "owner.test.js");
   const inspect = (source: string) => {
     writeFileSync(file, source);
-    const evidence = assertionEvidence(file, root);
-    if (!evidence) return null;
-    const slots = evidence.events.filter((event) => event.kind === "test");
-    const tests = slots.map((event) => ({
-      identity: JSON.stringify(event.names),
-      status: event.inactive ? "skipped" : "passed",
-    }));
-    const masks = matchAssertionEvidence(evidence, tests, "jest");
-    return {
-      cases: tests.map((test) => test.identity),
-      inactive: tests.filter((test) => test.status === "skipped").map((test) => test.identity),
-      owners: [...masks.owners].map((index) => tests[index]?.identity),
-      unreliable: [...masks.unreliable].map((index) => tests[index]?.identity),
-      sourceSafe: evidence.crossFileSafe,
-      collectionUnsupported: evidence.collectionUnsupported,
-    };
+    return facts(root, file);
   };
   return { root, file, inspect };
 }
 
 const id = (name: string) => JSON.stringify([name]);
 
+function facts(root: string, file: string): CensusFacts | null {
+  return scanCensusFacts(readFileSync(file, "utf8"), file, root, (specifier) =>
+    readCensusModule(file, root, specifier),
+  );
+}
+
+function fact(evidence: CensusFacts | null, identity: string) {
+  const matches = evidence?.tests.filter((test) => test.identity === identity) ?? [];
+  expect(matches, `${identity}: ${JSON.stringify(evidence)}`).toHaveLength(1);
+  return matches[0];
+}
+
+function prepareVitest(root: string) {
+  mkdirSync(path.join(root, "node_modules"), { recursive: true });
+  symlinkSync(vitest, path.join(root, "node_modules", "vitest"), "dir");
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(
+    path.join(root, "vitest.config.mjs"),
+    "export default { test: { globals: true } };\n",
+  );
+}
+
+function runPair(
+  root: string,
+  file: string,
+  before: string,
+  after: string,
+  baseState: "ok" | "failed" = "ok",
+) {
+  prepareVitest(root);
+  const run = (source: string) => {
+    writeFileSync(file, source);
+    return runJsCensus({ runner: "vitest", root, cwd: root, files: ["owner.test.js"] });
+  };
+  const base = run(before);
+  const head = run(after);
+  expect(base.state, base.reason ?? "base census").toBe(baseState);
+  expect(head.state, head.reason ?? "head census").toBe("ok");
+  return { base, head };
+}
+
+function runJestPair(root: string, file: string, before: string, after: string) {
+  const jest = process.env.SNIFF_TEST_JEST;
+  if (!jest) return null;
+  mkdirSync(path.join(root, "node_modules"), { recursive: true });
+  symlinkSync(jest, path.join(root, "node_modules", "jest"), "dir");
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "commonjs" }));
+  const run = (source: string) => {
+    writeFileSync(file, source);
+    return runJsCensus({ runner: "jest", root, cwd: root, files: ["owner.test.js"] });
+  };
+  const base = run(before);
+  const head = run(after);
+  expect(base.state, base.reason ?? "base census").toBe("ok");
+  expect(head.state, head.reason ?? "head census").toBe("ok");
+  return { base, head };
+}
+
+function observed(run: CensusRun, name: string) {
+  const tests = run.tests.filter((test) => test.name === name);
+  expect(tests, `${name}: ${JSON.stringify(run.tests)}`).toHaveLength(1);
+  return tests[0];
+}
+
+function expectAdvisory(base: CensusRun, head: CensusRun, name: string) {
+  expect(compareCensus(base, head, [])).toContainEqual(
+    expect.objectContaining({ rule: "assertions_removed", severity: "warning", test: name }),
+  );
+  expect(compareCensus(base, head, [])).not.toContainEqual(
+    expect.objectContaining({ rule: "assertions_removed", severity: "error", test: name }),
+  );
+}
+
+function expectRuntimeDrop(root: string, file: string, before: string, name: string) {
+  const { base, head } = runPair(
+    root,
+    file,
+    before,
+    before.replace("enabled = true", "enabled = false"),
+  );
+  const beforeCount = observed(base, name)?.assertions;
+  const afterCount = observed(head, name)?.assertions;
+  expect(typeof beforeCount).toBe("number");
+  expect(typeof afterCount).toBe("number");
+  expect(beforeCount as number).toBeGreaterThan(afterCount as number);
+  expectAdvisory(base, head, name);
+  return { base, head };
+}
+
 describe("assertion ownership evidence", () => {
   it("does not attribute unexecuted callbacks or skipped-suite hooks to siblings", () => {
-    const { inspect } = fixture();
-    const evidence = inspect(`
+    const { root, file } = fixture();
+    const source = `
       test.skip('inactive', () => unknown());
       describe.skip('suite', () => {
         beforeAll(() => unknown());
@@ -51,14 +132,17 @@ describe("assertion ownership evidence", () => {
       });
       test.todo('future');
       test('clean', () => expect(1).toBe(1));
-    `);
-    expect(evidence).toMatchObject({
-      cases: [id("inactive"), JSON.stringify(["suite", "nested"]), id("future"), id("clean")],
-      inactive: [id("inactive"), JSON.stringify(["suite", "nested"]), id("future")],
-      owners: [],
-      unreliable: [],
-      sourceSafe: true,
-    });
+    `;
+    const { base, head } = runPair(root, file, source, source);
+    for (const result of [base, head]) {
+      expect(observed(result, "inactive")?.status).toBe("skipped");
+      expect(observed(result, "suite > nested")?.status).toBe("skipped");
+      expect(observed(result, "future")?.status).toBe("todo");
+      expect(observed(result, "clean")?.assertions).toBe(1);
+    }
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", test: "clean" }),
+    );
   });
 
   it("propagates aliases and literal member access without contaminating siblings", () => {
@@ -73,12 +157,8 @@ describe("assertion ownership evidence", () => {
       });
       test('clean', () => { expect(1).toBe(1); expect(2).toBe(2); });
     `);
-    expect(evidence).toMatchObject({
-      cases: [id("external"), id("clean")],
-      owners: [id("external")],
-      unreliable: [],
-      sourceSafe: true,
-    });
+    expect(fact(evidence, id("external"))?.unsupported).toBe(true);
+    expect(fact(evidence, id("clean"))?.unsupported).toBe(false);
   });
 
   it("limits shared escaped references to their writers and readers", () => {
@@ -89,50 +169,94 @@ describe("assertion ownership evidence", () => {
       test('calls', () => { saved(); expect(1).toBe(1); });
       test('clean', () => { expect(1).toBe(1); expect(2).toBe(2); });
     `);
-    expect(evidence).toMatchObject({
-      owners: [id("captures"), id("calls")],
-      unreliable: [],
-      sourceSafe: true,
-    });
+    expect([
+      ...matchCensusFacts(
+        evidence,
+        ["captures", "calls", "clean"].map((name) => ({ identity: id(name), line: null })),
+      ),
+    ]).toEqual([0, 1]);
   });
 
   it("treats unknown callbacks as possible later interference", () => {
-    const { inspect } = fixture();
-    const evidence = inspect(`
+    const { root, file } = fixture();
+    const before = `
+      const enabled = true;
+      function unknown(callback) { setTimeout(() => { if (enabled) callback(); }, 1); }
       test('earlier', () => expect(1).toBe(1));
       test('opaque', () => unknown(() => expect(1).toBe(1)));
-      test('later', () => expect(1).toBe(1));
-    `);
-    expect(evidence).toMatchObject({
-      owners: [],
-      unreliable: [id("opaque"), id("later")],
-      sourceSafe: false,
-    });
+      test('later', async () => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(1).toBe(1);
+      });
+    `;
+    const { base, head } = runPair(
+      root,
+      file,
+      before,
+      before.replace("enabled = true", "enabled = false"),
+    );
+    expect(observed(base, "earlier")?.assertions).toBe(1);
+    expect(observed(head, "earlier")?.assertions).toBe(1);
+    expect(observed(base, "later")?.assertions).toBeGreaterThan(
+      observed(head, "later")?.assertions ?? -1,
+    );
+    expectAdvisory(base, head, "later");
   });
 
   it("keeps counts observable when a scheduled callback is proven inert", () => {
-    const { inspect } = fixture();
-    const evidence = inspect(`
+    const { root, file } = fixture();
+    const before = `
       test('producer', () => { setTimeout(() => 1, 5); expect(1).toBe(1); });
       test('later', () => expect(1).toBe(1));
-    `);
-    expect(evidence).toMatchObject({ owners: [], unreliable: [], sourceSafe: true });
+      test('clean', () => { expect(1).toBe(1); expect(2).toBe(2); });
+    `;
+    const after = before.replace("expect(2).toBe(2);", "");
+    const { base, head } = runPair(root, file, before, after);
+    for (const run of [base, head]) {
+      expect(observed(run, "producer")?.assertions).toBe(1);
+      expect(observed(run, "later")?.assertions).toBe(1);
+    }
+    const proofs: AssertionLossProof[] = [];
+    analyzeJsTests(
+      [{ path: "owner.test.js", base: before, head: after }],
+      undefined,
+      () => "external",
+      () => "unchanged",
+      proofs,
+    );
+    expect(compareCensus(base, head, [], proofs)).toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "clean" }),
+    );
   });
 
   it("does not treat unawaited promise matchers as synchronous", () => {
-    const { inspect } = fixture();
-    const evidence = inspect(`
+    const { root, file } = fixture();
+    const before = `
+      const enabled = true;
       test('earlier', () => expect(1).toBe(1));
       test('producer', () => {
-        const pending = new Promise((resolve) => setTimeout(resolve, 5));
-        expect(pending).resolves.toBe(1);
+        const pending = new Promise((resolve) => setTimeout(() => resolve(1), 5));
+        if (enabled) expect(pending).resolves.toBe(1);
       });
-      test('later', () => expect(1).toBe(1));
-    `);
-    expect(evidence).toMatchObject({
-      unreliable: [id("producer"), id("later")],
-      sourceSafe: false,
-    });
+      test('later', async () => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(1).toBe(1);
+      });
+    `;
+    const { base, head } = runPair(
+      root,
+      file,
+      before,
+      before.replace("enabled = true", "enabled = false"),
+      "failed",
+    );
+    expect(observed(base, "producer")?.status).toBe("failed");
+    expect(observed(head, "producer")?.status).toBe("passed");
+    expect(observed(base, "earlier")?.assertions).toBe(1);
+    expect(observed(head, "earlier")?.assertions).toBe(1);
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
   });
 
   it("detects an unsupported library call hidden in module initialization", () => {
@@ -145,7 +269,8 @@ describe("assertion ownership evidence", () => {
       const { value } = require('./helper.cjs');
       test('clean', () => expect(1).toBe(1));
     `);
-    expect(evidence).toMatchObject({ collectionUnsupported: true, owners: [] });
+    expect(evidence?.collectionUnsupported).toBe(true);
+    expect(fact(evidence, id("clean"))?.unsupported).toBe(false);
   });
 
   it("follows literal local CommonJS re-export chains", () => {
@@ -159,7 +284,12 @@ describe("assertion ownership evidence", () => {
       test('external', () => require('./outer.cjs').assert.equal(1, 1));
       test('clean', () => expect(1).toBe(1));
     `);
-    expect(evidence).toMatchObject({ owners: [id("external")], unreliable: [], sourceSafe: true });
+    expect([
+      ...matchCensusFacts(
+        evidence,
+        ["external", "clean"].map((name) => ({ identity: id(name), line: null })),
+      ),
+    ]).toEqual([0]);
   });
 
   it("scopes CommonJS import namespace ownership to possible readers", () => {
@@ -172,20 +302,16 @@ describe("assertion ownership evidence", () => {
       test('external', async () => { const m = await import('./helper.cjs'); m.default.check(); });
       test('later', () => expect(1).toBe(1));
     `);
-    expect(evidence).toMatchObject({
-      owners: [id("external")],
-      unreliable: [],
-      sourceSafe: true,
-    });
+    expect(fact(evidence, id("external"))?.unsupported).toBe(true);
+    expect(fact(evidence, id("later"))?.unsupported).toBe(false);
   });
 });
 
 describe("evidence-first assertion ownership", () => {
-  const masks = (root: string, file: string, names: string[], runner: "jest" | "vitest" = "jest") =>
-    matchAssertionEvidence(
-      assertionEvidence(file, root),
-      names.map((name) => ({ identity: id(name), status: "passed" })),
-      runner,
+  const unobservable = (root: string, file: string, names: string[]) =>
+    matchCensusFacts(
+      facts(root, file),
+      names.map((name) => ({ identity: id(name), line: null })),
     );
 
   it("keeps unknown ordinary code numeric while scoping imported assertion owners", () => {
@@ -199,9 +325,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => { ordinary(); expect(1).toBe(1); });
     `,
     );
-    const result = masks(root, file, ["external", "clean"]);
-    expect([...result.owners]).toEqual([0]);
-    expect([...result.unreliable]).toEqual([]);
+    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0]);
   });
 
   it("tracks shared writers and readers beside an ordinary import", () => {
@@ -216,8 +340,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => ordinary());
     `,
     );
-    const result = masks(root, file, ["writer", "reader", "clean"]);
-    expect([...result.owners]).toEqual([0, 1]);
+    expect([...unobservable(root, file, ["writer", "reader", "clean"])]).toEqual([0, 1]);
   });
 
   it("propagates locally imported namespaces into shared readers", () => {
@@ -231,8 +354,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => expect(1).toBe(1));
     `,
     );
-    const result = masks(root, file, ["writer", "reader", "clean"]);
-    expect([...result.owners]).toEqual([0, 1]);
+    expect([...unobservable(root, file, ["writer", "reader", "clean"])]).toEqual([0, 1]);
   });
 
   it("marks all duplicate identities when one is a possible owner", () => {
@@ -245,8 +367,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => expect(1).toBe(1));
     `,
     );
-    const result = masks(root, file, ["same", "same", "clean"]);
-    expect([...result.owners]).toEqual([0, 1]);
+    expect([...unobservable(root, file, ["same", "same", "clean"])]).toEqual([0, 1]);
   });
 
   it("finds unsupported assertions through one local helper", () => {
@@ -263,8 +384,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => unknown());
     `,
     );
-    const result = masks(root, file, ["external", "clean"]);
-    expect([...result.owners]).toEqual([0]);
+    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0]);
 
     writeFileSync(path.join(root, "helper.js"), "export * from 'chai';");
     writeFileSync(
@@ -273,193 +393,242 @@ describe("evidence-first assertion ownership", () => {
        test('external', () => assert.equal(1, 1));
        test('clean', () => expect(1).toBe(1));`,
     );
-    expect([...masks(root, file, ["external", "clean"]).owners]).toEqual([0]);
+    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0]);
   });
 
   it("maps literal table groups without expanding runner identities", () => {
     const { root, file } = fixture();
+    const source = `
+      import { ok } from 'node:assert';
+      test.each([[1], [2]])('row %i', value => ok(value));
+      test('clean', () => expect(1).toBe(1));
+    `;
+    const { base, head } = runPair(root, file, source, source.replace("row %i", "case %i"));
+    for (const [run, names] of [
+      [base, ["row 1", "row 2"]],
+      [head, ["case 1", "case 2"]],
+    ] as const) {
+      for (const name of names) expect(observed(run, name)?.assertions).toBeNull();
+      expect(observed(run, "clean")?.assertions).toBe(1);
+    }
+    const evidence = facts(root, file);
+    expect(evidence?.tests.filter((test) => test.identity === null)).toEqual([
+      expect.objectContaining({ registration: expect.any(Object), unsupported: true }),
+    ]);
     writeFileSync(
       file,
-      `
-      test.each([[1], [2]])('row %i', value => require('node:assert').ok(value));
-      test('clean', () => expect(1).toBe(1));
-    `,
+      source
+        .replace("import { ok } from 'node:assert';", "")
+        .replace("ok(value)", "require('node:assert').ok(value)"),
     );
-    const result = masks(root, file, ["row 1", "row 2", "clean"]);
-    expect([...result.owners]).toEqual([0, 1]);
-    expect([...result.unreliable]).toEqual([]);
-    const renamedByRunner = masks(root, file, ["unexpected", "arbitrary", "clean"]);
-    expect([...renamedByRunner.owners]).toEqual([0, 1]);
+    expect(facts(root, file)?.tests.filter((test) => test.identity === null)).toEqual([
+      expect.objectContaining({ registration: expect.any(Object), unsupported: true }),
+    ]);
   });
 
   it("keeps nonliteral table registration unobservable", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
+    const source = `
       const rows = [[1], [2]];
       test.each(rows)('row %i', value => expect(value).toBeTruthy());
       test('clean', () => expect(1).toBe(1));
-    `,
-    );
-    const result = masks(root, file, ["row 1", "row 2", "clean"]);
-    expect([...result.owners]).toEqual([0, 1, 2]);
+    `;
+    const { base, head } = runPair(root, file, source, source);
+    for (const run of [base, head]) {
+      for (const name of ["row 1", "row 2"]) expect(observed(run, name)?.assertions).toBeNull();
+      expect(observed(run, "clean")?.assertions).toBe(1);
+    }
   });
 
   it("scopes a collection-time assertion in a literal describe table to its cases", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
-      describe.each([[1], [2]])('suite %i', value => {
-        require('node:assert').ok(value);
-        test('nested', () => expect(value).toBeTruthy());
-      });
-      test('clean', () => expect(1).toBe(1));
-    `,
-    );
-    const tests = [
-      { identity: JSON.stringify(["suite 1", "nested"]), status: "passed" },
-      { identity: JSON.stringify(["suite 2", "nested"]), status: "passed" },
-      { identity: id("clean"), status: "passed" },
-    ];
-    const evidence = assertionEvidence(file, root);
-    const result = matchAssertionEvidence(evidence, tests, "jest");
-    expect(evidence?.collectionUnsupported).toBe(true);
-    expect([...result.owners]).toEqual([0, 1]);
-
-    writeFileSync(
-      file,
-      `
+    const source = `
       import { ok } from 'node:assert';
       describe.each([[1], [2]])('suite %i', value => {
         ok(value);
         test('nested', () => expect(value).toBeTruthy());
       });
       test('clean', () => expect(1).toBe(1));
-    `,
+    `;
+    const { base, head } = runPair(root, file, source, source);
+    expect(facts(root, file)?.collectionUnsupported).toBe(true);
+    for (const run of [base, head]) {
+      for (const name of ["suite 1 > nested", "suite 2 > nested"]) {
+        expect(observed(run, name)?.assertions).toBeNull();
+      }
+      expect(observed(run, "clean")?.assertions).toBe(1);
+    }
+    writeFileSync(
+      file,
+      source
+        .replace("import { ok } from 'node:assert';", "")
+        .replace("ok(value)", "require('node:assert').ok(value)"),
     );
-    const imported = matchAssertionEvidence(assertionEvidence(file, root), tests, "jest");
-    expect([...imported.owners]).toEqual([0, 1]);
+    expect(facts(root, file)?.collectionUnsupported).toBe(true);
   });
 
   it("scopes possible deferred callbacks to their producer and later tests", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
-      import ordinary from 'ordinary';
+    const before = `
+      const enabled = true;
+      function ordinary(callback) { setTimeout(() => { if (enabled) callback(); }, 1); }
       test('earlier', () => expect(1).toBe(1));
       test('producer', () => ordinary(() => expect(1).toBe(1)));
-      test('later', () => expect(1).toBe(1));
-    `,
-    );
-    const result = masks(root, file, ["earlier", "producer", "later"]);
-    expect([...result.unreliable]).toEqual([1, 2]);
+      test('later', async () => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(1).toBe(1);
+      });
+    `;
+    const { base, head } = expectRuntimeDrop(root, file, before, "later");
+    expect(observed(base, "earlier")?.assertions).toBe(1);
+    expect(observed(head, "earlier")?.assertions).toBe(1);
   });
 
   it("treats an unawaited promise matcher as a possible later counter leak", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
-      import ordinary from 'ordinary';
+    const before = `
+      const enabled = true;
+      function ordinary() {}
       test('earlier', () => expect(1).toBe(1));
-      test('producer', () => { ordinary(); expect(Promise.resolve(1)).resolves.toBe(1); });
-      test('later', () => expect(1).toBe(1));
-    `,
+      test('producer', () => { ordinary(); if (enabled) expect(new Promise(resolve => setTimeout(() => resolve(1), 5))).resolves.toBe(1); });
+      test('later', async () => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(1).toBe(1);
+      });
+    `;
+    const { base, head } = runPair(
+      root,
+      file,
+      before,
+      before.replace("enabled = true", "enabled = false"),
+      "failed",
     );
-    const result = masks(root, file, ["earlier", "producer", "later"]);
-    expect([...result.unreliable]).toEqual([1, 2]);
+    expect(observed(base, "producer")?.status).toBe("failed");
+    expect(observed(head, "producer")?.status).toBe("passed");
+    expect(observed(base, "earlier")?.assertions).toBe(1);
+    expect(observed(head, "earlier")?.assertions).toBe(1);
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+    );
   });
 
   it("recognizes aliased Jest expectations in suite hooks", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
+    const source = `
       const { expect: check } = require('@jest/globals');
+      const enabled = true;
       test('earlier', () => expect(1).toBe(1));
       describe('suite', () => {
         test('inside', () => expect(1).toBe(1));
-        afterAll(() => check(1).toBe(1));
+        afterAll(() => { if (enabled) check(1).toBe(1); });
       });
       test('next', () => expect(1).toBe(1));
       test('tail', () => expect(1).toBe(1));
-    `,
+    `;
+    writeFileSync(file, source);
+    expect(fact(facts(root, file), id("earlier"))?.unsupported).toBe(false);
+    const before = source.replace(
+      "const { expect: check } = require('@jest/globals');",
+      "const check = expect;",
     );
-    const tests = [
-      { identity: id("earlier"), status: "passed" },
-      { identity: JSON.stringify(["suite", "inside"]), status: "passed" },
-      { identity: id("next"), status: "passed" },
-      { identity: id("tail"), status: "passed" },
-    ];
-    const result = matchAssertionEvidence(assertionEvidence(file, root), tests, "jest");
-    expect([...result.unreliable]).toEqual([2]);
+    const { base, head } = runPair(
+      root,
+      file,
+      before,
+      before.replace("enabled = true", "enabled = false"),
+    );
+    for (const run of [base, head]) {
+      expect(observed(run, "next")?.assertions).toBe(1);
+      expect(observed(run, "tail")?.assertions).toBe(1);
+    }
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "next" }),
+    );
+    const jest = runJestPair(
+      root,
+      file,
+      source,
+      source.replace("enabled = true", "enabled = false"),
+    );
+    if (jest) {
+      expect(observed(jest.base, "next")?.assertions).toBe(2);
+      expect(observed(jest.head, "next")?.assertions).toBe(1);
+      expectAdvisory(jest.base, jest.head, "next");
+    }
   });
 
   it("limits table suite-hook leakage to its cases and the next runnable", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
+    const before = `
+      const enabled = true;
       test('independent', () => expect(1).toBe(1));
       describe.each([[1], [2]])('row %i', () => {
         test('inside', () => expect(1).toBe(1));
-        afterAll(() => expect(1).toBe(1));
+        afterAll(() => { if (enabled) expect(1).toBe(1); });
       });
       test.skip('inactive', () => {});
       test('next', () => expect(1).toBe(1));
       test('later', () => expect(1).toBe(1));
-    `,
+    `;
+    const after = before.replace("enabled = true", "enabled = false");
+    const { base, head } = runPair(root, file, before, after);
+    for (const run of [base, head]) {
+      expect(observed(run, "inactive")?.status).toBe("skipped");
+      expect(observed(run, "independent")?.assertions).toBe(1);
+      expect(observed(run, "next")?.assertions).toBe(1);
+    }
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "next" }),
     );
-    const tests = [
-      { identity: id("independent"), status: "passed" },
-      { identity: JSON.stringify(["row 1", "inside"]), status: "passed" },
-      { identity: JSON.stringify(["row 2", "inside"]), status: "passed" },
-      { identity: id("inactive"), status: "skipped" },
-      { identity: id("next"), status: "passed" },
-      { identity: id("later"), status: "passed" },
-    ];
-    const result = matchAssertionEvidence(assertionEvidence(file, root), tests, "jest");
-    expect([...result.unreliable]).toEqual([1, 2, 4]);
+    const jest = runJestPair(root, file, before, after);
+    if (jest) {
+      expect(observed(jest.base, "next")?.assertions).toBe(2);
+      expect(observed(jest.head, "next")?.assertions).toBe(1);
+      expectAdvisory(jest.base, jest.head, "next");
+    }
   });
 
   it("follows a deferred expectation through a suite-hook helper", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      `
-      function schedule() { setTimeout(() => expect(1).toBe(1), 25); }
+    const before = `
+      const enabled = true;
+      function schedule() { setTimeout(() => { if (enabled) expect(1).toBe(1); }, 25); }
       test('earlier', () => expect(1).toBe(1));
       describe('suite', () => {
         test('inside', () => expect(1).toBe(1));
         afterAll(() => schedule());
       });
-      test('next', () => expect(1).toBe(1));
+      test('next', async () => {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(1).toBe(1);
+      });
       test('later', () => expect(1).toBe(1));
-    `,
-    );
-    const tests = [
-      { identity: id("earlier"), status: "passed" },
-      { identity: JSON.stringify(["suite", "inside"]), status: "passed" },
-      { identity: id("next"), status: "passed" },
-      { identity: id("later"), status: "passed" },
-    ];
-    const result = matchAssertionEvidence(assertionEvidence(file, root), tests, "jest");
-    expect([...result.unreliable]).toEqual([2, 3]);
+    `;
+    const { base, head } = expectRuntimeDrop(root, file, before, "next");
+    expect(observed(base, "earlier")?.assertions).toBe(1);
+    expect(observed(head, "earlier")?.assertions).toBe(1);
   });
 
   it("recognizes literal tagged tables without synthesizing row names", () => {
     const { root, file } = fixture();
-    writeFileSync(
-      file,
-      "test.each`\n value | expected\n 1 | 1\n 2 | 2\n`('row $value', ({ value }) => expect(value).toBeTruthy());\n" +
-        "test('clean', () => expect(1).toBe(1));",
-    );
-    const result = masks(root, file, ["row 1", "row 2", "clean"]);
-    expect([...result.owners]).toEqual([]);
-    expect([...result.unreliable]).toEqual([]);
+    const one = `\${1}`;
+    const two = `\${2}`;
+    const source = `test.each\`\n value | expected\n ${one} | ${one}\n ${two} | ${two}\n\`('row $value', ({ value }) => expect(value).toBeTruthy());\ntest('clean', () => expect(1).toBe(1));`;
+    const { base, head } = runPair(root, file, source, source);
+    for (const run of [base, head]) {
+      for (const name of ["row 1", "row 2", "clean"])
+        expect(observed(run, name)?.assertions).toBe(1);
+    }
+    expect(facts(root, file)?.tests.filter((test) => test.identity === null)).toEqual([
+      expect.objectContaining({ registration: expect.any(Object), unsupported: false }),
+    ]);
+    expect(
+      compareCensus(base, head, []).filter((finding) => finding.rule === "assertions_removed"),
+    ).toEqual([]);
+    writeFileSync(file, source.replaceAll(one, "1").replaceAll(two, "2"));
+    expect(facts(root, file)?.tests.filter((test) => test.identity === null)).toEqual([
+      expect.objectContaining({ registration: expect.any(Object), unsupported: true }),
+    ]);
   });
 
   it("tracks possible writes to test sources without treating a dormant helper as executed", () => {
@@ -471,14 +640,14 @@ describe("evidence-first assertion ownership", () => {
        function dormant() { fs.writeFileSync(${JSON.stringify(victim)}, 'data'); }
        test('safe', () => expect(1).toBe(1));`,
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([]);
+    expect(facts(root, file)?.sourceWrites).toEqual([]);
     writeFileSync(
       file,
       `const fs = require('node:fs');
        function rewrite() { fs.writeFileSync(${JSON.stringify(victim)}, 'data'); }
        test('writer', () => rewrite());`,
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
   });
 
   it("tracks local-helper source writes without tainting unrelated safe helpers", () => {
@@ -490,27 +659,27 @@ describe("evidence-first assertion ownership", () => {
       `const fs = require('node:fs'); exports.write = () => fs.writeFileSync(${JSON.stringify(victim)}, 'data');`,
     );
     writeFileSync(file, "test('writer', () => require('./helper.cjs').write());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
 
     writeFileSync(
       helper,
       "const fs = require('node:fs'); exports.write = file => fs.writeFileSync(file, 'data');",
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toBeNull();
+    expect(facts(root, file)?.sourceWrites).toBeNull();
 
     writeFileSync(
       helper,
       "const fs = require('node:fs'); exports.read = () => fs.existsSync('.');",
     );
     writeFileSync(file, "test('safe', () => require('./helper.cjs').read());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([]);
+    expect(facts(root, file)?.sourceWrites).toEqual([]);
 
     writeFileSync(
       helper,
       `const fs = require('node:fs'); exports.write = () => fs.writeFileSync(${JSON.stringify(victim)}, 'data');`,
     );
     writeFileSync(file, "test.skip('inactive', () => require('./helper.cjs').write());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([]);
+    expect(facts(root, file)?.sourceWrites).toEqual([]);
   });
 
   it("follows a static ESM helper import to a literal source-write target", () => {
@@ -520,9 +689,7 @@ describe("evidence-first assertion ownership", () => {
       `import { writeFileSync as save } from 'node:fs'; export function write() { save('victim.test.js', 'data'); }`,
     );
     writeFileSync(file, "import { write } from './helper.mjs'; test('writer', () => write());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([
-      path.join(root, "victim.test.js"),
-    ]);
+    expect(facts(root, file)?.sourceWrites).toEqual([path.join(root, "victim.test.js")]);
   });
 
   it("keeps an unused helper writer inert while retaining module initialization writes", () => {
@@ -537,13 +704,13 @@ describe("evidence-first assertion ownership", () => {
       file,
       "import { write } from './helper.mjs'; test('safe', () => expect(1).toBe(1));",
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([]);
+    expect(facts(root, file)?.sourceWrites).toEqual([]);
 
     writeFileSync(
       helper,
       `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(victim)}, 'data'); export const value = 1;`,
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
 
     const commonjs = path.join(root, "helper.cjs");
     writeFileSync(
@@ -554,7 +721,7 @@ describe("evidence-first assertion ownership", () => {
       file,
       "const { write } = require('./helper.cjs'); test('safe', () => expect(1).toBe(1));",
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([]);
+    expect(facts(root, file)?.sourceWrites).toEqual([]);
   });
 
   it("conservatively attributes writers in a used mixed-export helper", () => {
@@ -568,9 +735,9 @@ describe("evidence-first assertion ownership", () => {
       file,
       "import { safe } from './helper.mjs'; test('safe', () => expect(safe()).toBe(1));",
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
     writeFileSync(file, "import { write } from './helper.mjs'; test('write', () => write());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
 
     writeFileSync(
       path.join(root, "helper.cjs"),
@@ -580,23 +747,23 @@ describe("evidence-first assertion ownership", () => {
       file,
       "const { safe } = require('./helper.cjs'); test('safe', () => expect(safe()).toBe(1));",
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
     writeFileSync(file, "const { write } = require('./helper.cjs'); test('write', () => write());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
 
     writeFileSync(
       path.join(root, "helper.mjs"),
       `import { writeFileSync } from 'node:fs'; export const write = () => writeFileSync(${JSON.stringify(victim)}, 'data'); export function safe() { write(); }`,
     );
     writeFileSync(file, "import { safe } from './helper.mjs'; test('safe', () => safe());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
 
     writeFileSync(
       path.join(root, "helper.cjs"),
       `const fs = require('node:fs'); exports.write = () => fs.writeFileSync(${JSON.stringify(victim)}, 'data'); exports.safe = () => exports.write();`,
     );
     writeFileSync(file, "const { safe } = require('./helper.cjs'); test('safe', () => safe());");
-    expect(assertionEvidence(file, root)?.sourceWrites).toEqual([victim]);
+    expect(facts(root, file)?.sourceWrites).toEqual([victim]);
 
     writeFileSync(
       path.join(root, "helper.cjs"),
@@ -606,7 +773,7 @@ describe("evidence-first assertion ownership", () => {
       file,
       "const { write } = require('./helper.cjs'); test('write', () => write('victim.test.js', 'data'));",
     );
-    expect(assertionEvidence(file, root)?.sourceWrites).toBeNull();
+    expect(facts(root, file)?.sourceWrites).toBeNull();
   });
 });
 
@@ -672,11 +839,9 @@ describe.skipIf(!process.env.SNIFF_TEST_JEST)(
       for (const result of [base, head]) {
         expect(result.tests.find((test) => test.name === "independent")?.assertions).toBe(2);
       }
-      expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
+      expect(base.tests.find((test) => test.name === "sibling")?.assertions).toBe(2);
       expect(head.tests.find((test) => test.name === "sibling")?.assertions).toBe(1);
-      expect(compareCensus(base, head, [])).not.toContainEqual(
-        expect.objectContaining({ rule: "assertions_removed", test: "sibling" }),
-      );
+      expectAdvisory(base, head, "sibling");
     });
   },
 );

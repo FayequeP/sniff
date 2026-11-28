@@ -5,6 +5,7 @@ import picomatch from "picomatch";
 import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import { type ChangedFile, computeDiff, type FileStatus, GitError, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
+import type { AssertionLossProof } from "./assertion-loss.js";
 
 const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
 
@@ -59,6 +60,7 @@ export interface PythonWeakeningInput {
   files: readonly ChangedFile[];
   changedPaths?: readonly string[];
   budget?: RunBudget;
+  losses?: AssertionLossProof[];
 }
 
 export interface Discovery {
@@ -111,6 +113,11 @@ interface PyTest {
   };
   skips: string[];
   params: ParamGroup[];
+  loss?: {
+    context: string;
+    assertions: { anchor: number; expression: string }[];
+    parameterized: boolean;
+  };
 }
 
 interface MatcherFact {
@@ -151,6 +158,7 @@ export function pythonWeakening({
   files,
   changedPaths,
   budget,
+  losses,
 }: PythonWeakeningInput): PythonWeakening {
   budget?.check();
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`], budget);
@@ -293,6 +301,7 @@ export function pythonWeakening({
     [...warnings.values()],
     { root, originRoot, base, head, paths, files },
     budget,
+    unverified ? undefined : losses,
   );
   if (!unverified) return result;
   return {
@@ -331,6 +340,7 @@ export function analyzePython(
   extra: readonly WeakeningFinding[] = [],
   proofOrBudget?: ProofSnapshot | RunBudget,
   budget?: RunBudget,
+  losses?: AssertionLossProof[],
 ): PythonWeakening {
   const proof = proofOrBudget instanceof RunBudget ? undefined : proofOrBudget;
   const runBudget = proofOrBudget instanceof RunBudget ? proofOrBudget : budget;
@@ -339,11 +349,12 @@ export function analyzePython(
     ...extra,
     ...sources.flatMap((source) => (source.kind === "config" ? configFindings(source) : [])),
   ];
+  const proven: AssertionLossProof[] | undefined = losses ? [] : undefined;
   const tests = sources.filter((source) => source.kind === "test");
   if (tests.length > 0) {
-    const scanned = scan(tests, proof, runBudget);
+    const scanned = scan(tests, proof, runBudget, Boolean(proven));
     if ("code" in scanned) return { findings: [], error: scanned };
-    findings.push(...testFindings(tests, scanned));
+    findings.push(...testFindings(tests, scanned, proven));
   }
   findings.sort(
     (a, b) =>
@@ -352,6 +363,7 @@ export function analyzePython(
       (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
   );
   runBudget?.check();
+  if (losses && proven) losses.push(...proven);
   return { findings, error: null };
 }
 
@@ -359,6 +371,7 @@ function scan(
   sources: readonly PySource[],
   proof?: ProofSnapshot,
   budget?: RunBudget,
+  losses = false,
 ): Map<string, PyTest[] | string> | VerdictError {
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
@@ -383,7 +396,7 @@ function scan(
     ...proof,
     tests: sources.flatMap((source) => [source.path, ...(source.oldPath ? [source.oldPath] : [])]),
   };
-  const scanned = runScanner<{ files: ScanResult[] }>({ files, proof: context }, budget);
+  const scanned = runScanner<{ files: ScanResult[] }>({ files, proof: context, losses }, budget);
   if ("code" in scanned) return scanned;
   const results = scanned.files;
   return new Map(
@@ -394,6 +407,7 @@ function scan(
 function testFindings(
   sources: readonly PySource[],
   scanned: Map<string, PyTest[] | string>,
+  losses?: AssertionLossProof[],
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const pairs: [Located, Located][] = [];
@@ -469,6 +483,41 @@ function testFindings(
 
   for (const [before, after] of pairs) {
     const { file, test } = after;
+    const oldLoss = before.test.loss;
+    const newLoss = test.loss;
+    if (
+      losses &&
+      before.test.name === test.name &&
+      oldLoss &&
+      newLoss &&
+      oldLoss.context === newLoss.context &&
+      oldLoss.parameterized === newLoss.parameterized &&
+      [before.test, test].every(
+        (side) =>
+          side.skips.length === 0 &&
+          side.params.every(
+            ({ rows }) => rows && rows.length > 0 && rows.every((row) => row.skips.length === 0),
+          ),
+      ) &&
+      oldLoss.assertions.length > newLoss.assertions.length
+    ) {
+      let retained = 0;
+      for (const assertion of oldLoss.assertions) {
+        const next = newLoss.assertions[retained];
+        if (next && assertion.anchor === next.anchor && assertion.expression === next.expression) {
+          retained++;
+        }
+      }
+      if (retained === newLoss.assertions.length) {
+        losses.push({
+          baseFile: before.file,
+          file,
+          language: "py",
+          identity: test.name,
+          ...(newLoss.parameterized ? { parameterized: true } : {}),
+        });
+      }
+    }
     const id = `${file}::${test.name}`;
     const skipped = (skips: string[], what: string, target: string) => {
       if (skips.length === 0) return;

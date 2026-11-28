@@ -238,7 +238,13 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
         severity: "warning",
         test: `${file}::test_cart`,
       }),
-      expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "test_cart" }),
+      expect.objectContaining({
+        rule: "assertions_removed",
+        severity: "warning",
+        test: "test_cart",
+        detail:
+          "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+      }),
     ]);
     const live = runCheck({ cwd: repo.dir, base });
     expect(live).toMatchObject({
@@ -255,6 +261,58 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
     });
     expect(worktrees()).toBe(1);
   });
+
+  it.each([
+    ["unchanged", "fail", "error"],
+    ["changed", "pass", "warning"],
+  ] as const)(
+    "checks a fixed Python assertion loss when the imported dependency is %s",
+    (dependency, status, severity) => {
+      const file = "tests/test_pricing.py";
+      const strong =
+        "from app.pricing import price\n\n\ndef test_price():\n    assert price(0) == 0\n    assert price(2) == 2\n";
+      repo.write("app/__init__.py", "");
+      repo.write("app/pricing.py", "def price(value):\n    return value\n");
+      repo.write(file, strong);
+      const pythonBase = repo.commit("python proof base");
+      if (dependency === "changed") {
+        repo.write("app/pricing.py", "def price(value):\n    return value + 0\n");
+      }
+      repo.write(file, strong.replace("    assert price(2) == 2\n", ""));
+      const head = repo.commit("python proof head");
+      repo.write(file, strong);
+      repo.write("src/f.test.ts", testFile("strong"));
+      const workingStatus = repo.git("status", "--porcelain", "--untracked-files=all");
+
+      const fixed = runCheck({ cwd: repo.dir, base: pythonBase, head, mutation: false });
+      expect(fixed).toMatchObject({
+        status,
+        error: null,
+        census: {
+          base: { state: "ok", tests: [{ file, name: "test_price", assertions: 2 }] },
+          head: { state: "ok", tests: [{ file, name: "test_price", assertions: 1 }] },
+        },
+      });
+      expect(fixed.weakening).toEqual([
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: `${file}::test_price`,
+        }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity,
+          test: "test_price",
+          detail:
+            dependency === "unchanged"
+              ? "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated."
+              : "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
+        }),
+      ]);
+      expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(workingStatus);
+      expect(worktrees()).toBe(1);
+    },
+  );
 
   it("cannot be flipped by an uncommitted change in a workspace package", () => {
     repo.write("packages/flags/flag", "weak\n");
@@ -347,8 +405,10 @@ describe("a fixed-ref verdict", { timeout: 120_000 }, () => {
         }),
         expect.objectContaining({
           rule: "assertions_removed",
-          severity: "error",
+          severity: "warning",
           test: "test_price",
+          detail:
+            "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
         }),
       ]);
       expect(fixed.mutants.some((mutant) => mutant.file === "src/f.ts")).toBe(true);

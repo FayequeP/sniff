@@ -15,6 +15,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runJsCensus } from "../src/census/js.js";
+import { runCheck } from "../src/check.js";
+import { createRepo } from "./helpers/repo.js";
 
 const require = createRequire(import.meta.url);
 const vitestPackage =
@@ -806,27 +808,76 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
   it("does not attribute a shared beforeAll assertion to a test", () => {
     const p = project("jest");
     const prefix = `beforeAll(() => expect(1).toBe(1));`;
-    p.write("shared.test.cjs", `${prefix} test('stable', () => expect(1).toBe(1));`);
+    const before = `${prefix} test('stable', () => expect(1).toBe(1));`;
+    const after = `${prefix} test('new', () => expect(1).toBe(1)); test('stable', () => expect(1).toBe(1));`;
+    p.write("shared.test.cjs", before);
     const base = p.census("shared.test.cjs");
-    p.write(
-      "shared.test.cjs",
-      `${prefix} test('new', () => expect(1).toBe(1)); test('stable', () => expect(1).toBe(1));`,
-    );
+    p.write("shared.test.cjs", after);
     const head = p.census("shared.test.cjs");
-    expect(base).toMatchObject({ state: "ok", tests: [{ name: "stable", assertions: null }] });
-    expect(head.tests.find((test) => test.name === "new")?.assertions).toBeNull();
+    expect(base).toMatchObject({ state: "ok", tests: [{ name: "stable", assertions: 2 }] });
+    expect(head.tests.find((test) => test.name === "new")?.assertions).toBe(2);
     expect(head.tests.find((test) => test.name === "stable")?.assertions).toBe(1);
     expect(compareCensus(base, head, [])).toContainEqual(
       expect.objectContaining({
-        rule: "assertion_count_unverified",
+        rule: "assertions_removed",
         severity: "warning",
-        tests: expect.arrayContaining(["stable", "new"]),
+        test: "stable",
       }),
     );
     expect(compareCensus(base, head, [])).not.toContainEqual(
-      expect.objectContaining({ rule: "assertions_removed" }),
+      expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
     );
-  }, 30_000);
+
+    const repo = createRepo();
+    roots.push(repo.dir);
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write(
+      "package.json",
+      JSON.stringify({
+        type: "commonjs",
+        scripts: { test: "jest" },
+        devDependencies: { jest: "*" },
+        jest: { testMatch: ["**/*.test.cjs"] },
+      }),
+    );
+    repo.write("shared.test.cjs", before);
+    const baseRevision = repo.commit("base");
+    mkdirSync(path.join(repo.dir, "node_modules"));
+    symlinkSync(jestPackage as string, path.join(repo.dir, "node_modules", "jest"), "dir");
+    repo.write("shared.test.cjs", after);
+    for (const mode of ["working", "fixed"] as const) {
+      const headRevision = mode === "fixed" ? repo.commit("head") : undefined;
+      const verdict = runCheck({
+        cwd: repo.dir,
+        base: baseRevision,
+        head: headRevision,
+        mutation: false,
+      });
+      expect(verdict, `${mode}: ${JSON.stringify(verdict)}`).toMatchObject({
+        status: "pass",
+        error: null,
+        census: { base: { state: "ok" }, head: { state: "ok" } },
+      });
+      expect(verdict.census?.base.tests.map(({ name, assertions }) => [name, assertions])).toEqual([
+        ["stable", 2],
+      ]);
+      expect(verdict.census?.head.tests.map(({ name, assertions }) => [name, assertions])).toEqual([
+        ["new", 2],
+        ["stable", 1],
+      ]);
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: "stable",
+          detail: expect.stringContaining("Static assertion loss could not be verified"),
+        }),
+      );
+      expect(verdict.weakening).not.toContainEqual(
+        expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+      );
+    }
+  }, 120_000);
 
   it("preserves Jest structural identities for tests and focused nodes", () => {
     const p = project("jest");

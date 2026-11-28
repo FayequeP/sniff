@@ -6,7 +6,8 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- tests/test_misc.py:1 — test_file_deleted (error): test file tests/test_misc.py was deleted
+- tests/test_misc.py:4 — test_deleted (error): The test was present in the base census but absent at head.
+  Test: tests/test_misc.py (dynamic test name)
 
 Verify
-- None reported.
+- tests/test_misc.py:1 — test_file_deleted (warning): test file tests/test_misc.py was deleted

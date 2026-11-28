@@ -45,8 +45,10 @@ describe("census orchestration", () => {
     const head = repo.commit("head");
     repo.write("test/a.test.js", "3\n");
     const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
-    expect(fixed.status).toBe("fail");
-    expect(fixed.weakening.map((finding) => finding.rule)).toEqual(["assertions_removed"]);
+    expect(fixed.status).toBe("pass");
+    expect(fixed.weakening).toEqual([
+      expect.objectContaining({ rule: "assertions_removed", severity: "warning" }),
+    ]);
     expect(fixed.census?.base.tests[0]?.assertions).toBe(2);
     expect(fixed.census?.head.tests[0]?.assertions).toBe(1);
     expect(runners.js.mock.calls.map(([request]) => request.files)).toEqual([

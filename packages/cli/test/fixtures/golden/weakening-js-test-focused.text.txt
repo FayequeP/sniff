@@ -6,8 +6,13 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- src/math.test.ts:5 — test_focused (error): it.only added; the other tests in the file are silently skipped
+- src/math.test.ts:5 — test_focused (error): The test runner observed a newly focused test or suite.
+  Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:10 — test_skipped (error): Previously passing test is skipped.
+  Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:14 — test_skipped (error): Previously passing test is skipped.
   Test: src/math.test.ts (dynamic test name)
 
 Verify
-- None reported.
+- src/math.test.ts:5 — test_focused (warning): it.only added; the other tests in the file are silently skipped
+  Test: src/math.test.ts (dynamic test name)
