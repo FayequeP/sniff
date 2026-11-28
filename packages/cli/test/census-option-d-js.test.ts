@@ -140,6 +140,52 @@ function nativeJestCounts(project: ReturnType<typeof fixture>) {
   );
 }
 
+describe.skipIf(!runners.vitest)(
+  "Vitest binding reference regressions",
+  { timeout: 120_000 },
+  () => {
+    it.each<Mode>(["working", "fixed"])(
+      "resolves unrelated should properties independently of runner bindings (%s)",
+      (mode) => {
+        for (const name of ["metrics", "record"]) {
+          const source = `${imports("vitest")}function getExpect() { const metrics = require('vitest'); return metrics.expect; }
+test('plan', () => { const ${name} = { should: 3 }; expect(${name}.should).toBe(3); });
+test('invoice', () => { ${two} });\n`;
+          const verdict = check(
+            fixture("vitest", { [file]: source }),
+            { [file]: source.replace(two, one) },
+            mode,
+          );
+          expect(verdict.status, `${name}: ${JSON.stringify(verdict)}`).toBe("fail");
+          expect(observed(verdict, "base", "invoice")?.assertions).toBe(2);
+          expect(observed(verdict, "head", "invoice")?.assertions).toBe(1);
+          expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "invoice" })]);
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "masks sibling counts when a runner assertion is destructured by assignment (%s)",
+      (mode) => {
+        const source = `${imports("vitest")}import * as runner from 'vitest';
+let inspect; ({ assert: inspect } = runner);
+test('unsupported', () => inspect.equal(1, 1));
+test('subject', () => { ${two} });\n`;
+        const verdict = check(
+          fixture("vitest", { [file]: source }),
+          { [file]: source.replace(two, one) },
+          mode,
+        );
+        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+        expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
+        expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
+        expect(warningFor(verdict, "subject"), JSON.stringify(verdict.weakening)).toBe(true);
+        expect(countErrors(verdict)).toEqual([]);
+      },
+    );
+  },
+);
+
 describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner) => {
   describe.skipIf(!runners[runner])("installed runner", { timeout: 120_000 }, () => {
     it.each<Mode>(["working", "fixed"])(
