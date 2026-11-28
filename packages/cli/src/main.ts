@@ -10,6 +10,8 @@ const USAGE = `Usage:
   sniff check [--base <ref>] [--head <ref>] [--threshold <0-1>] [--max-minutes <minutes>]
               [--format json|text|markdown|prompt] [--no-mutation]
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
+  sniff mcp
+  sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
 
 check   Compare the working tree (or --head) against its merge-base with --base
@@ -17,13 +19,37 @@ check   Compare the working tree (or --head) against its merge-base with --base
         On POSIX, the run budget defaults to 10 minutes; override it with --max-minutes.
         Weakening fails by default; engine concurrency is unchanged unless specified.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
+mcp     Serve the sniff_check tool over MCP stdio.
+hook    Run a Claude Code or Codex Stop hook; defaults to a one-minute budget.
 `;
 
 const EXIT_CODES = { pass: 0, skipped: 0, fail: 1, error: 2, budget_exceeded: 2 } as const;
 
 class UsageError extends Error {}
 
-export function run(argv: string[]): number {
+export async function run(argv: string[]): Promise<number> {
+  if (argv[0] === "hook") {
+    try {
+      const { runHook } = await import("./hook.js");
+      return runHook(argv.slice(1));
+    } catch {
+      process.stdout.write(
+        `${JSON.stringify({ systemMessage: "Sniff could not complete the Stop hook; run sniff check manually." })}\n`,
+      );
+      return 0;
+    }
+  }
+  if (argv[0] === "mcp") {
+    try {
+      if (argv.length !== 1) throw new UsageError();
+      const { serveMcp } = await import("./mcp.js");
+      await serveMcp();
+      return 0;
+    } catch {
+      process.stderr.write("Sniff MCP server could not start.\n");
+      return 2;
+    }
+  }
   try {
     return argv[0] === "check" ? check(argv.slice(1)) : top(argv);
   } catch (error) {
@@ -114,4 +140,4 @@ function check(argv: string[]): number {
   return EXIT_CODES[verdict.status];
 }
 
-process.exitCode = run(process.argv.slice(2));
+process.exitCode = await run(process.argv.slice(2));

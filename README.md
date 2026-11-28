@@ -2,6 +2,8 @@
 
 Sniff is a test-integrity gate for pull requests: it runs real mutation testing (StrykerJS for TypeScript and JavaScript, mutmut for Python) on only the lines a change touches, statically flags deleted, skipped, or weakened tests, and emits one versioned JSON verdict plus a fix prompt, which a GitHub Action posts as a check run and an MCP server and stop hook hand back to coding agents.
 
+For MCP and Stop hook setup in Claude Code or Codex, see [Using Sniff with coding agents](docs/agents.md).
+
 ## CLI output and budget
 
 `sniff check` prints a `sniff.verdict/v1` JSON verdict by default. Use `--format text`, `--format markdown`, or `--format prompt` for a human-readable summary or an agent-ready fix prompt. JSON can also be selected explicitly with `--format json`. Markdown is truncated to fit GitHub's check-summary limit.
