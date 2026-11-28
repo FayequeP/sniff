@@ -1078,14 +1078,14 @@ var require_util = __commonJS({
         }
         const port = url2.port != null ? url2.port : url2.protocol === "https:" ? 443 : 80;
         let origin = url2.origin != null ? url2.origin : `${url2.protocol || ""}//${url2.hostname || ""}:${port}`;
-        let path = url2.path != null ? url2.path : `${url2.pathname || ""}${url2.search || ""}`;
+        let path2 = url2.path != null ? url2.path : `${url2.pathname || ""}${url2.search || ""}`;
         if (origin[origin.length - 1] === "/") {
           origin = origin.slice(0, origin.length - 1);
         }
-        if (path && path[0] !== "/") {
-          path = `/${path}`;
+        if (path2 && path2[0] !== "/") {
+          path2 = `/${path2}`;
         }
-        return new URL(`${origin}${path}`);
+        return new URL(`${origin}${path2}`);
       }
       if (!isHttpOrHttpsPrefixed(url2.origin || url2.protocol)) {
         throw new InvalidArgumentError("Invalid URL protocol: the URL must start with `http:` or `https:`.");
@@ -1536,39 +1536,39 @@ var require_diagnostics = __commonJS({
       });
       diagnosticsChannel.channel("undici:client:sendHeaders").subscribe((evt) => {
         const {
-          request: { method, path, origin }
+          request: { method, path: path2, origin }
         } = evt;
-        debuglog("sending request to %s %s/%s", method, origin, path);
+        debuglog("sending request to %s %s/%s", method, origin, path2);
       });
       diagnosticsChannel.channel("undici:request:headers").subscribe((evt) => {
         const {
-          request: { method, path, origin },
+          request: { method, path: path2, origin },
           response: { statusCode }
         } = evt;
         debuglog(
           "received response to %s %s/%s - HTTP %d",
           method,
           origin,
-          path,
+          path2,
           statusCode
         );
       });
       diagnosticsChannel.channel("undici:request:trailers").subscribe((evt) => {
         const {
-          request: { method, path, origin }
+          request: { method, path: path2, origin }
         } = evt;
-        debuglog("trailers received from %s %s/%s", method, origin, path);
+        debuglog("trailers received from %s %s/%s", method, origin, path2);
       });
       diagnosticsChannel.channel("undici:request:error").subscribe((evt) => {
         const {
-          request: { method, path, origin },
+          request: { method, path: path2, origin },
           error: error63
         } = evt;
         debuglog(
           "request to %s %s/%s errored - %s",
           method,
           origin,
-          path,
+          path2,
           error63.message
         );
       });
@@ -1617,9 +1617,9 @@ var require_diagnostics = __commonJS({
         });
         diagnosticsChannel.channel("undici:client:sendHeaders").subscribe((evt) => {
           const {
-            request: { method, path, origin }
+            request: { method, path: path2, origin }
           } = evt;
-          debuglog("sending request to %s %s/%s", method, origin, path);
+          debuglog("sending request to %s %s/%s", method, origin, path2);
         });
       }
       diagnosticsChannel.channel("undici:websocket:open").subscribe((evt) => {
@@ -1682,7 +1682,7 @@ var require_request = __commonJS({
     var kHandler = /* @__PURE__ */ Symbol("handler");
     var Request = class {
       constructor(origin, {
-        path,
+        path: path2,
         method,
         body,
         headers,
@@ -1697,11 +1697,11 @@ var require_request = __commonJS({
         expectContinue,
         servername
       }, handler2) {
-        if (typeof path !== "string") {
+        if (typeof path2 !== "string") {
           throw new InvalidArgumentError("path must be a string");
-        } else if (path[0] !== "/" && !(path.startsWith("http://") || path.startsWith("https://")) && method !== "CONNECT") {
+        } else if (path2[0] !== "/" && !(path2.startsWith("http://") || path2.startsWith("https://")) && method !== "CONNECT") {
           throw new InvalidArgumentError("path must be an absolute URL or start with a slash");
-        } else if (invalidPathRegex.test(path)) {
+        } else if (invalidPathRegex.test(path2)) {
           throw new InvalidArgumentError("invalid request path");
         }
         if (typeof method !== "string") {
@@ -1767,7 +1767,7 @@ var require_request = __commonJS({
         this.completed = false;
         this.aborted = false;
         this.upgrade = upgrade || null;
-        this.path = query ? buildURL(path, query) : path;
+        this.path = query ? buildURL(path2, query) : path2;
         this.origin = origin;
         this.idempotent = idempotent == null ? method === "HEAD" || method === "GET" : idempotent;
         this.blocking = blocking == null ? false : blocking;
@@ -4107,17 +4107,17 @@ var require_util2 = __commonJS({
       if (!redirectStatusSet.has(response.status)) {
         return null;
       }
-      let location = response.headersList.get("location", true);
-      if (location !== null && isValidHeaderValue(location)) {
-        if (!isValidEncodedURL(location)) {
-          location = normalizeBinaryStringToUtf8(location);
+      let location2 = response.headersList.get("location", true);
+      if (location2 !== null && isValidHeaderValue(location2)) {
+        if (!isValidEncodedURL(location2)) {
+          location2 = normalizeBinaryStringToUtf8(location2);
         }
-        location = new URL(location, responseURL(response));
+        location2 = new URL(location2, responseURL(response));
       }
-      if (location && !location.hash) {
-        location.hash = requestFragment;
+      if (location2 && !location2.hash) {
+        location2.hash = requestFragment;
       }
-      return location;
+      return location2;
     }
     function isValidEncodedURL(url2) {
       for (let i = 0; i < url2.length; ++i) {
@@ -6460,7 +6460,7 @@ var require_client_h1 = __commonJS({
       return method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && method !== "TRACE" && method !== "CONNECT";
     }
     function writeH1(client, request2) {
-      const { method, path, host, upgrade, blocking, reset } = request2;
+      const { method, path: path2, host, upgrade, blocking, reset } = request2;
       let { body, headers, contentLength } = request2;
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH" || method === "QUERY" || method === "PROPFIND" || method === "PROPPATCH";
       if (util.isFormDataLike(body)) {
@@ -6541,7 +6541,7 @@ var require_client_h1 = __commonJS({
       if (blocking) {
         socket[kBlocking] = true;
       }
-      let header = `${method} ${path} HTTP/1.1\r
+      let header = `${method} ${path2} HTTP/1.1\r
 `;
       if (typeof host === "string") {
         header += `host: ${host}\r
@@ -7070,7 +7070,7 @@ var require_client_h2 = __commonJS({
     }
     function writeH2(client, request2) {
       const session = client[kHTTP2Session];
-      const { method, path, host, upgrade, expectContinue, signal, headers: reqHeaders } = request2;
+      const { method, path: path2, host, upgrade, expectContinue, signal, headers: reqHeaders } = request2;
       let { body } = request2;
       if (upgrade) {
         util.errorRequest(client, request2, new Error("Upgrade not supported for H2"));
@@ -7167,7 +7167,7 @@ var require_client_h2 = __commonJS({
         });
         return true;
       }
-      headers[HTTP2_HEADER_PATH] = path;
+      headers[HTTP2_HEADER_PATH] = path2;
       headers[HTTP2_HEADER_SCHEME] = "https";
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH";
       if (body && typeof body.read === "function") {
@@ -7520,9 +7520,9 @@ var require_redirect_handler = __commonJS({
           return this.handler.onHeaders(statusCode, headers, resume, statusText);
         }
         const { origin, pathname, search } = util.parseURL(new URL(this.location, this.opts.origin && new URL(this.opts.path, this.opts.origin)));
-        const path = search ? `${pathname}${search}` : pathname;
+        const path2 = search ? `${pathname}${search}` : pathname;
         this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, this.opts.origin !== origin);
-        this.opts.path = path;
+        this.opts.path = path2;
         this.opts.origin = origin;
         this.opts.maxRedirections = 0;
         this.opts.query = null;
@@ -8761,10 +8761,10 @@ var require_proxy_agent = __commonJS({
         };
         const {
           origin,
-          path = "/",
+          path: path2 = "/",
           headers = {}
         } = opts;
-        opts.path = origin + path;
+        opts.path = origin + path2;
         if (!("host" in headers) && !("Host" in headers)) {
           const { host } = new URL2(origin);
           headers.host = host;
@@ -10736,20 +10736,20 @@ var require_mock_utils = __commonJS({
       }
       return true;
     }
-    function safeUrl(path) {
-      if (typeof path !== "string") {
-        return path;
+    function safeUrl(path2) {
+      if (typeof path2 !== "string") {
+        return path2;
       }
-      const pathSegments = path.split("?");
+      const pathSegments = path2.split("?");
       if (pathSegments.length !== 2) {
-        return path;
+        return path2;
       }
       const qp = new URLSearchParams(pathSegments.pop());
       qp.sort();
       return [...pathSegments, qp.toString()].join("?");
     }
-    function matchKey(mockDispatch2, { path, method, body, headers }) {
-      const pathMatch = matchValue(mockDispatch2.path, path);
+    function matchKey(mockDispatch2, { path: path2, method, body, headers }) {
+      const pathMatch = matchValue(mockDispatch2.path, path2);
       const methodMatch = matchValue(mockDispatch2.method, method);
       const bodyMatch = typeof mockDispatch2.body !== "undefined" ? matchValue(mockDispatch2.body, body) : true;
       const headersMatch = matchHeaders(mockDispatch2, headers);
@@ -10771,7 +10771,7 @@ var require_mock_utils = __commonJS({
     function getMockDispatch(mockDispatches, key) {
       const basePath = key.query ? buildURL(key.path, key.query) : key.path;
       const resolvedPath = typeof basePath === "string" ? safeUrl(basePath) : basePath;
-      let matchedMockDispatches = mockDispatches.filter(({ consumed }) => !consumed).filter(({ path }) => matchValue(safeUrl(path), resolvedPath));
+      let matchedMockDispatches = mockDispatches.filter(({ consumed }) => !consumed).filter(({ path: path2 }) => matchValue(safeUrl(path2), resolvedPath));
       if (matchedMockDispatches.length === 0) {
         throw new MockNotMatchedError(`Mock dispatch not matched for path '${resolvedPath}'`);
       }
@@ -10809,9 +10809,9 @@ var require_mock_utils = __commonJS({
       }
     }
     function buildKey(opts) {
-      const { path, method, body, headers, query } = opts;
+      const { path: path2, method, body, headers, query } = opts;
       return {
-        path,
+        path: path2,
         method,
         body,
         headers,
@@ -11274,10 +11274,10 @@ var require_pending_interceptors_formatter = __commonJS({
       }
       format(pendingInterceptors) {
         const withPrettyHeaders = pendingInterceptors.map(
-          ({ method, path, data: { statusCode }, persist, times, timesInvoked, origin }) => ({
+          ({ method, path: path2, data: { statusCode }, persist, times, timesInvoked, origin }) => ({
             Method: method,
             Origin: origin,
-            Path: path,
+            Path: path2,
             "Status code": statusCode,
             Persistent: persist ? PERSISTENT : NOT_PERSISTENT,
             Invocations: timesInvoked,
@@ -14465,14 +14465,14 @@ var require_fetch = __commonJS({
               if (status < 200) {
                 return;
               }
-              let location = "";
+              let location2 = "";
               const headersList = new HeadersList();
               for (let i = 0; i < rawHeaders.length; i += 2) {
                 headersList.append(bufferToLowerCasedHeaderName(rawHeaders[i]), rawHeaders[i + 1].toString("latin1"), true);
               }
-              location = headersList.get("location", true);
+              location2 = headersList.get("location", true);
               const decoders = [];
-              const willFollow = location && request2.redirect === "follow" && redirectStatusSet.has(status);
+              const willFollow = location2 && request2.redirect === "follow" && redirectStatusSet.has(status);
               if (request2.method !== "HEAD" && request2.method !== "CONNECT" && !nullBodyStatus.includes(status) && !willFollow) {
                 const contentEncoding = headersList.get("content-encoding", true);
                 const codings = contentEncoding ? contentEncoding.toLowerCase().split(",") : [];
@@ -16156,9 +16156,9 @@ var require_util6 = __commonJS({
         }
       }
     }
-    function validateCookiePath(path) {
-      for (let i = 0; i < path.length; ++i) {
-        const code2 = path.charCodeAt(i);
+    function validateCookiePath(path2) {
+      for (let i = 0; i < path2.length; ++i) {
+        const code2 = path2.charCodeAt(i);
         if (code2 < 32 || // exclude CTLs (0-31)
         code2 > 126 || // exclude DEL and non-ascii
         code2 === 59) {
@@ -19078,11 +19078,11 @@ var require_undici = __commonJS({
           if (typeof opts.path !== "string") {
             throw new InvalidArgumentError("invalid opts.path");
           }
-          let path = opts.path;
+          let path2 = opts.path;
           if (!opts.path.startsWith("/")) {
-            path = `/${path}`;
+            path2 = `/${path2}`;
           }
-          url2 = new URL(util.parseOrigin(url2).origin + path);
+          url2 = new URL(util.parseOrigin(url2).origin + path2);
         } else {
           if (!opts) {
             opts = typeof url2 === "object" ? url2 : {};
@@ -20180,8 +20180,8 @@ var require_utils2 = __commonJS({
       }
       return output2;
     };
-    exports.basename = (path, { windows } = {}) => {
-      const segs = path.split(windows ? /[\\/]/ : "/");
+    exports.basename = (path2, { windows } = {}) => {
+      const segs = path2.split(windows ? /[\\/]/ : "/");
       const last = segs[segs.length - 1];
       if (last === "") {
         return segs[segs.length - 2];
@@ -21706,7 +21706,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // ../../node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/command.js
 import * as os from "os";
@@ -22215,8 +22215,8 @@ var Context = class {
       if (existsSync2(process.env.GITHUB_EVENT_PATH)) {
         this.payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
       } else {
-        const path = process.env.GITHUB_EVENT_PATH;
-        process.stdout.write(`GITHUB_EVENT_PATH ${path} does not exist${EOL5}`);
+        const path2 = process.env.GITHUB_EVENT_PATH;
+        process.stdout.write(`GITHUB_EVENT_PATH ${path2} does not exist${EOL5}`);
       }
     }
     this.eventName = process.env.GITHUB_EVENT_NAME;
@@ -27185,10 +27185,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path) {
-  if (!path)
+function getElementAtPath(obj, path2) {
+  if (!path2)
     return obj;
-  return path.reduce((acc, key) => acc?.[key], obj);
+  return path2.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -27528,11 +27528,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path, issues) {
+function prefixIssues(path2, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path);
+    iss.path.unshift(path2);
     return iss;
   });
 }
@@ -27994,16 +27994,16 @@ function flattenError(error63, mapper = (issue3) => issue3.message) {
 }
 function formatError(error63, mapper = (issue3) => issue3.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error64, path = []) => {
+  const processError = (error64, path2 = []) => {
     for (const issue3 of error64.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path, ...issue3.path]));
+        issue3.errors.map((issues) => processError({ issues }, [...path2, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
       } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
       } else {
-        const fullpath = [...path, ...issue3.path];
+        const fullpath = [...path2, ...issue3.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue3));
         } else {
@@ -28042,17 +28042,17 @@ function formatError(error63, mapper = (issue3) => issue3.message) {
 }
 function treeifyError(error63, mapper = (issue3) => issue3.message) {
   const result = { errors: [] };
-  const processError = (error64, path = []) => {
+  const processError = (error64, path2 = []) => {
     var _a3;
     for (const issue3 of error64.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path, ...issue3.path]));
+        issue3.errors.map((issues) => processError({ issues }, [...path2, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
       } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
       } else {
-        const fullpath = [...path, ...issue3.path];
+        const fullpath = [...path2, ...issue3.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue3));
           continue;
@@ -28091,8 +28091,8 @@ function treeifyError(error63, mapper = (issue3) => issue3.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path) {
+  const path2 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path2) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -45230,13 +45230,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path = ref.slice(1).split("/").filter(Boolean);
-  if (path.length === 0) {
+  const path2 = ref.slice(1).split("/").filter(Boolean);
+  if (path2.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path[0] === defsKey) {
-    const key = path[1] === void 0 ? void 0 : decodeJSONPointerSegment(path[1]);
+  if (path2[0] === defsKey) {
+    const key = path2[1] === void 0 ? void 0 : decodeJSONPointerSegment(path2[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -46346,41 +46346,7 @@ var DEFAULT_TEST_GLOBS = [
 ];
 var isRunnerConfig = (0, import_picomatch.default)(`**/{vitest,jest,playwright}.config.${JS_EXT}`, { dot: true });
 var isStrykerConfig = (0, import_picomatch.default)(`**/stryker.{config,conf}.${JS_EXT}`, { dot: true });
-
-// ../cli/dist/engines/mutmut.js
-import { fileURLToPath } from "node:url";
-var HELPER = fileURLToPath(new URL("../../py/sniff_mutmut.py", import.meta.url));
-var MAX_BUFFER = 1 << 28;
-
-// ../cli/dist/engines/stryker.js
-var CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap((name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`));
-var Position = external_exports.object({ line: external_exports.int().positive(), column: external_exports.int().positive() });
-var Report = external_exports.object({
-  files: external_exports.record(external_exports.string(), external_exports.object({
-    source: external_exports.string(),
-    mutants: external_exports.array(external_exports.object({
-      mutatorName: external_exports.string(),
-      replacement: external_exports.string().optional(),
-      status: external_exports.enum([
-        "Killed",
-        "Survived",
-        "NoCoverage",
-        "Timeout",
-        "CompileError",
-        "RuntimeError",
-        "Ignored"
-      ]),
-      location: external_exports.object({ start: Position, end: Position }),
-      coveredBy: external_exports.array(external_exports.string()).optional(),
-      testsCompleted: external_exports.number().optional()
-    }))
-  })),
-  testFiles: external_exports.record(external_exports.string(), external_exports.object({ tests: external_exports.array(external_exports.object({ id: external_exports.string(), name: external_exports.string() })) })).optional()
-});
-var PackageJson = external_exports.object({
-  dependencies: external_exports.record(external_exports.string(), external_exports.string()).optional(),
-  devDependencies: external_exports.record(external_exports.string(), external_exports.string()).optional()
-});
+var isDefaultJestTest = (0, import_picomatch.default)("**/?(*.)+(spec|test).?([mc])[jt]s?(x)", { dot: true });
 
 // ../cli/dist/redact.js
 var REDACTED = "[redacted]";
@@ -46389,31 +46355,31 @@ function redactSecrets(value) {
   return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/g, REDACTED).replace(/\b(Bearer\s+|Basic\s+)[^\s"']+/gi, `$1${REDACTED}`).replace(/\b(?:gh[pousr]_[\w]+|github_pat_[\w]+|sk-[\w-]{12,}|AKIA[\w]{16})\b/g, REDACTED).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*["']?\s*[:=]\s*["'`])[^"'`\r\n]*(["'`])/gi, `$1${REDACTED}$2`).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*[:=]\s*)[^\s,"'`;&}]+/gi, `$1${REDACTED}`).replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${REDACTED}@`);
 }
 
-// ../cli/dist/source-titles.js
-var titles = /* @__PURE__ */ new WeakMap();
-function displayTestNames(verdict, mutant) {
-  const trusted = titles.get(verdict)?.get(mutant);
-  return mutant.tests.map((name) => trusted?.get(name) ?? `${mutant.file} (dynamic test name)`);
-}
-function displayFindingTest(verdict, finding) {
-  return finding.test && titles.get(verdict)?.get(finding)?.get(finding.test) || `${finding.file} (dynamic test name)`;
-}
-
 // ../cli/dist/verdict.js
 var count = external_exports.int().nonnegative();
 var lineNumber = external_exports.int().positive();
 var rate = external_exports.number().min(0).max(1);
 var STATUSES = ["pass", "fail", "skipped", "error", "budget_exceeded"];
-var ERROR_CODES = ["engine_missing", "engine_failed", "budget_exceeded", "git"];
+var ERROR_CODES = [
+  "engine_missing",
+  "engine_failed",
+  "budget_exceeded",
+  "git",
+  "census_unverified",
+  "test_failed"
+];
 var RULES = [
   "test_file_deleted",
   "test_deleted",
   "test_skipped",
+  "test_todo",
   "test_focused",
   "assertions_removed",
+  "assertion_count_unverified",
   "assertion_loosened",
   "no_assertions",
   "test_config_changed",
+  "census_unverified",
   "test_parse_failed",
   "weakening_unverified"
 ];
@@ -46440,6 +46406,7 @@ var WeakeningFinding = external_exports.object({
   file: external_exports.string(),
   line: lineNumber,
   test: external_exports.string().nullable(),
+  tests: external_exports.array(external_exports.string()).optional().describe("Affected test names for a file-level warning."),
   detail: external_exports.string()
 });
 var Skipped = external_exports.object({
@@ -46450,6 +46417,52 @@ var Skipped = external_exports.object({
 var VerdictError = external_exports.object({
   code: external_exports.enum(ERROR_CODES),
   message: external_exports.string()
+});
+var CensusTest = external_exports.object({
+  file: external_exports.string(),
+  name: external_exports.string(),
+  identity: external_exports.string().optional(),
+  runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
+  status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
+  assertions: count.nullable(),
+  line: lineNumber.nullable()
+});
+var CensusRun = external_exports.object({
+  tests: external_exports.array(CensusTest),
+  focused: external_exports.array(external_exports.object({
+    file: external_exports.string(),
+    name: external_exports.string().nullable(),
+    identity: external_exports.string().optional(),
+    runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
+    line: lineNumber.nullable()
+  })),
+  state: external_exports.enum(["ok", "failed", "unverified"]),
+  reason: external_exports.string().nullable(),
+  unverified: external_exports.array(external_exports.string()).optional()
+});
+var ASSERTION_CONTRACT = {
+  vitest: "expect",
+  jest: "expect",
+  pytest: "rewritten_assert",
+  otherAssertions: "advisory_only",
+  nullCount: "unobservable",
+  nullCountWarning: "per_file",
+  attribution: "static_runtime_corroboration",
+  comparison: "positive_base_only"
+};
+var Census = external_exports.object({
+  assertionContract: external_exports.object({
+    vitest: external_exports.literal(ASSERTION_CONTRACT.vitest),
+    jest: external_exports.literal(ASSERTION_CONTRACT.jest),
+    pytest: external_exports.literal(ASSERTION_CONTRACT.pytest),
+    otherAssertions: external_exports.literal(ASSERTION_CONTRACT.otherAssertions),
+    nullCount: external_exports.literal(ASSERTION_CONTRACT.nullCount).describe("A null count was not observed and is not zero; skipped and todo tests did not run."),
+    nullCountWarning: external_exports.literal(ASSERTION_CONTRACT.nullCountWarning).optional().describe("One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs."),
+    attribution: external_exports.literal(ASSERTION_CONTRACT.attribution).optional().describe("A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership."),
+    comparison: external_exports.literal(ASSERTION_CONTRACT.comparison).describe("A runtime count drop requires a positive observable base count and an observable head count.")
+  }),
+  base: CensusRun,
+  head: CensusRun
 });
 var Verdict = external_exports.object({
   schema: external_exports.literal("sniff.verdict/v1"),
@@ -46465,21 +46478,51 @@ var Verdict = external_exports.object({
   score: Score,
   mutants: external_exports.array(Mutant),
   weakening: external_exports.array(WeakeningFinding),
+  census: Census.optional(),
   skipped: external_exports.array(Skipped),
   error: VerdictError.nullable(),
   durationMs: count
 });
+function redactIdentity(value) {
+  const trimmed = value.trimStart();
+  const unescaped = value.replace(/\\+(?=["'`])/g, "");
+  const fallback = value.includes("\\") && (/^(?:\[|\{|")/.test(trimmed) || /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/i.test(value) || unescaped !== value && redactSecrets(unescaped) !== unescaped) ? REDACTED : void 0;
+  if (!trimmed.startsWith("["))
+    return fallback;
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed))
+      return fallback;
+    if (parsed.every((segment) => typeof segment === "string")) {
+      return JSON.stringify(parsed.map(redactSecrets));
+    }
+    if (parsed.length === 2 && (parsed[0] === "test" || parsed[0] === "suite") && Array.isArray(parsed[1]) && parsed[1].every((segment) => typeof segment === "string")) {
+      return JSON.stringify([parsed[0], parsed[1].map(redactSecrets)]);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
 function serializeVerdict(verdict, space) {
-  return JSON.stringify(verdict, (_key, value) => {
+  return JSON.stringify(verdict, (key, value) => {
     if (typeof value !== "string")
       return value;
-    const text = Array.from(redactSecrets(value));
+    const identity = key === "identity" ? redactIdentity(value) : void 0;
+    const text = Array.from(identity ?? redactSecrets(value));
     return text.length > 2e3 ? `${text.slice(0, 2e3 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}` : text.join("");
   }, space);
 }
 
+// ../cli/dist/weakening/py.js
+import { fileURLToPath } from "node:url";
+var SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
+
+// ../cli/dist/census/js.js
+import path from "node:path";
+
 // ../../node_modules/.pnpm/@babel+parser@8.1.3/node_modules/@babel/parser/lib/index.js
-var Position2 = class {
+var Position = class {
   constructor(line, col, index) {
     this.line = void 0;
     this.column = void 0;
@@ -46505,7 +46548,7 @@ function createPositionWithColumnOffset(position, columnOffset) {
     column: column2,
     index
   } = position;
-  return new Position2(line, column2 + columnOffset, index + columnOffset);
+  return new Position(line, column2 + columnOffset, index + columnOffset);
 }
 var code = "BABEL_PARSER_SOURCETYPE_MODULE_REQUIRED";
 var ModuleErrors = {
@@ -46828,7 +46871,7 @@ function toParseErrorConstructor({
         column: column2,
         index = pos
       } = overrides.loc ?? loc;
-      return constructor(new Position2(line, column2), index, {
+      return constructor(new Position(line, column2), index, {
         ...details,
         ...overrides.details
       });
@@ -46893,14 +46936,14 @@ function toESTreeLocation(node2) {
       start,
       end
     } = node2.loc;
-    node2.loc.start = new Position2(start.line, start.column);
-    node2.loc.end = new Position2(end.line, end.column);
+    node2.loc.start = new Position(start.line, start.column);
+    node2.loc.end = new Position(end.line, end.column);
   }
   return node2;
 }
 var estree = (superClass) => class ESTreeParserMixin extends superClass {
   createPosition(loc) {
-    return new Position2(loc.line, loc.column);
+    return new Position(loc.line, loc.column);
   }
   parse() {
     const file2 = super.parse();
@@ -54671,10 +54714,194 @@ var SYNCHRONOUS_MATCHERS = /* @__PURE__ */ new Set([
   "toBeUndefined",
   "toBeNaN"
 ]);
+var LOSS_MATCHERS = /* @__PURE__ */ new Set([
+  ...SYNCHRONOUS_MATCHERS,
+  "toBeCloseTo",
+  "toBeGreaterThan",
+  "toBeGreaterThanOrEqual",
+  "toBeLessThan",
+  "toBeLessThanOrEqual",
+  "toContain",
+  "toContainEqual",
+  "toHaveLength",
+  "toHaveProperty",
+  "toMatch",
+  "toHaveBeenCalledWith",
+  "toHaveBeenLastCalledWith",
+  "toHaveBeenNthCalledWith",
+  "toHaveLastReturnedWith",
+  "toHaveNthReturnedWith"
+]);
 
-// ../cli/dist/weakening/py.js
+// ../cli/dist/census/jest-transform.js
+var jestConfigNames = ["js", "cjs", "mjs", "ts", "cts", "mts", "json"].map((extension) => `jest.config.${extension}`);
+var babelConfigNames = /* @__PURE__ */ new Set([
+  ".babelrc",
+  ...["js", "cjs", "mjs", "json", "ts", "cts", "mts"].flatMap((extension) => [
+    `.babelrc.${extension}`,
+    `babel.config.${extension}`
+  ])
+]);
+
+// ../cli/dist/census/js.js
+var nonnegative = external_exports.number().int().nonnegative().safe();
+var factSchema = external_exports.object({
+  tests: external_exports.array(external_exports.object({
+    identity: external_exports.string().nullable(),
+    registration: external_exports.object({
+      startLine: external_exports.number().int().positive().safe(),
+      endLine: external_exports.number().int().positive().safe()
+    }).refine((range) => range.startLine <= range.endLine).nullable(),
+    unsupported: external_exports.boolean()
+  })),
+  unknownRegistrations: external_exports.boolean(),
+  collectionUnsupported: external_exports.boolean(),
+  onlyAfterAllUnsupported: external_exports.boolean(),
+  sourceWrites: external_exports.array(external_exports.string().refine(path.isAbsolute)).nullable()
+});
+var location = external_exports.object({ line: external_exports.number().int().positive() }).nullable().optional();
+var vitestReport = external_exports.object({
+  suiteAssertionFailed: external_exports.boolean(),
+  tests: external_exports.array(external_exports.object({
+    file: external_exports.string(),
+    name: external_exports.string(),
+    identity: external_exports.string(),
+    status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
+    assertions: nonnegative.nullable(),
+    line: external_exports.number().int().positive().nullable(),
+    fileUnobservable: external_exports.boolean(),
+    nativeAssertionDuringTest: external_exports.boolean().optional(),
+    unattributedNativeAssertion: external_exports.boolean().optional()
+  })),
+  focused: external_exports.array(external_exports.object({
+    file: external_exports.string(),
+    name: external_exports.string().nullable(),
+    identity: external_exports.string(),
+    line: external_exports.number().int().positive().nullable()
+  }))
+});
+var jestReport = external_exports.object({
+  success: external_exports.boolean(),
+  wasInterrupted: external_exports.boolean(),
+  numRuntimeErrorTestSuites: nonnegative,
+  testResults: external_exports.array(external_exports.object({
+    name: external_exports.string(),
+    status: external_exports.string(),
+    message: external_exports.string().optional(),
+    assertionResults: external_exports.array(external_exports.object({
+      ancestorTitles: external_exports.array(external_exports.string()),
+      title: external_exports.string(),
+      fullName: external_exports.string(),
+      status: external_exports.enum(["passed", "failed", "pending", "todo"]),
+      numPassingAsserts: nonnegative.optional(),
+      location
+    }))
+  }))
+});
+var jestObservation = external_exports.object({
+  file: external_exports.string(),
+  hasFocusedTests: external_exports.boolean(),
+  focused: external_exports.array(external_exports.object({ name: external_exports.string(), identity: external_exports.string() })),
+  cases: external_exports.array(external_exports.object({ identity: external_exports.string(), failing: external_exports.boolean() })),
+  concurrent: external_exports.boolean(),
+  beforeAll: external_exports.boolean(),
+  hookFailed: external_exports.boolean(),
+  hookAssertionFailures: external_exports.array(external_exports.string()),
+  suiteAssertionFailed: external_exports.boolean(),
+  afterAllAssertionFailed: external_exports.boolean(),
+  nativeAssertion: external_exports.boolean(),
+  nativeAssertionTests: external_exports.array(external_exports.string()),
+  nativeInstrumentation: external_exports.boolean()
+});
+var jestConfig = external_exports.object({
+  version: external_exports.string(),
+  configs: external_exports.array(external_exports.object({
+    testEnvironment: external_exports.string(),
+    testRunner: external_exports.string(),
+    runner: external_exports.string(),
+    cacheDirectory: external_exports.string(),
+    setupFiles: external_exports.unknown().optional(),
+    setupFilesAfterEnv: external_exports.array(external_exports.string()),
+    moduleNameMapper: external_exports.unknown().optional(),
+    transform: external_exports.unknown().optional(),
+    globals: external_exports.unknown().optional(),
+    resolver: external_exports.string().nullable().optional()
+  })),
+  globalConfig: external_exports.object({
+    testNamePattern: external_exports.unknown().optional(),
+    shard: external_exports.unknown().optional(),
+    onlyChanged: external_exports.unknown().optional(),
+    onlyFailures: external_exports.unknown().optional(),
+    testResultsProcessor: external_exports.unknown().optional()
+  })
+});
+
+// ../cli/dist/census/pytest.js
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-var SCANNER = fileURLToPath2(new URL("../../py/sniff_pyscan.py", import.meta.url));
+var HELPER = fileURLToPath2(new URL("../../py/sniff_census.py", import.meta.url));
+var reportSchema = external_exports.object({
+  tests: external_exports.array(external_exports.object({
+    file: external_exports.string(),
+    name: external_exports.string().min(1),
+    status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
+    assertions: external_exports.number().int().nonnegative().nullable(),
+    line: external_exports.number().int().positive().nullable()
+  })),
+  focused: external_exports.array(external_exports.object({
+    file: external_exports.string(),
+    name: external_exports.string().nullable(),
+    line: external_exports.number().int().positive().nullable()
+  })),
+  collectedFiles: external_exports.array(external_exports.string()),
+  consideredFiles: external_exports.array(external_exports.string()),
+  state: external_exports.enum(["ok", "failed", "unverified"]),
+  reason: external_exports.string().nullable()
+});
+
+// ../cli/dist/engines/mutmut.js
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+var HELPER2 = fileURLToPath3(new URL("../../py/sniff_mutmut.py", import.meta.url));
+var MAX_BUFFER = 1 << 28;
+
+// ../cli/dist/engines/stryker.js
+var CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap((name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`));
+var Position2 = external_exports.object({ line: external_exports.int().positive(), column: external_exports.int().positive() });
+var Report = external_exports.object({
+  files: external_exports.record(external_exports.string(), external_exports.object({
+    source: external_exports.string(),
+    mutants: external_exports.array(external_exports.object({
+      mutatorName: external_exports.string(),
+      replacement: external_exports.string().optional(),
+      status: external_exports.enum([
+        "Killed",
+        "Survived",
+        "NoCoverage",
+        "Timeout",
+        "CompileError",
+        "RuntimeError",
+        "Ignored"
+      ]),
+      location: external_exports.object({ start: Position2, end: Position2 }),
+      coveredBy: external_exports.array(external_exports.string()).optional(),
+      testsCompleted: external_exports.number().optional()
+    }))
+  })),
+  testFiles: external_exports.record(external_exports.string(), external_exports.object({ tests: external_exports.array(external_exports.object({ id: external_exports.string(), name: external_exports.string() })) })).optional()
+});
+var PackageJson = external_exports.object({
+  dependencies: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+  devDependencies: external_exports.record(external_exports.string(), external_exports.string()).optional()
+});
+
+// ../cli/dist/source-titles.js
+var titles = /* @__PURE__ */ new WeakMap();
+function displayTestNames(verdict, mutant) {
+  const trusted = titles.get(verdict)?.get(mutant);
+  return mutant.tests.map((name) => trusted?.get(name) ?? `${mutant.file} (dynamic test name)`);
+}
+function displayFindingTest(verdict, finding) {
+  return finding.test && titles.get(verdict)?.get(finding)?.get(finding.test) || `${finding.file} (dynamic test name)`;
+}
 
 // ../cli/dist/check.js
 var PackageConfig = external_exports.object({
@@ -54917,7 +55144,7 @@ function renderMarkdown(verdict) {
 
 // src/run.ts
 var LIMIT = 65535;
-var CLI = fileURLToPath3(new URL("./cli/dist/main.js", import.meta.url));
+var CLI = fileURLToPath4(new URL("./cli/dist/main.js", import.meta.url));
 var SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 function conclusion(status, mode) {
   if (status === "pass") return "success";
@@ -54995,15 +55222,15 @@ function annotations(verdict, cwd, head) {
       omitted++;
       continue;
     }
-    const path = item.path;
-    if (!path || isAbsolute(path) || Array.from(path).some(
+    const path2 = item.path;
+    if (!path2 || isAbsolute(path2) || Array.from(path2).some(
       (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 || char === "\\"
-    ) || path.split("/").some((part) => !part || part === "." || part === "..") || path.includes("[redacted]") || path.includes("[truncated]") || !Number.isSafeInteger(item.start_line) || !Number.isSafeInteger(item.end_line) || item.start_line < 1 || item.end_line < item.start_line) {
+    ) || path2.split("/").some((part) => !part || part === "." || part === "..") || path2.includes("[redacted]") || path2.includes("[truncated]") || !Number.isSafeInteger(item.start_line) || !Number.isSafeInteger(item.end_line) || item.start_line < 1 || item.end_line < item.start_line) {
       omitted++;
       continue;
     }
-    if (!lengths.has(path)) {
-      const blob = spawnSync("git", ["cat-file", "blob", `${head}:${path}`], {
+    if (!lengths.has(path2)) {
+      const blob = spawnSync("git", ["cat-file", "blob", `${head}:${path2}`], {
         cwd,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,
@@ -55011,9 +55238,9 @@ function annotations(verdict, cwd, head) {
       });
       const content = blob.status === 0 ? blob.stdout : "";
       const lines = content ? content.split("\n").length - (content.endsWith("\n") ? 1 : 0) : 0;
-      lengths.set(path, lines);
+      lengths.set(path2, lines);
     }
-    if (item.end_line > (lengths.get(path) ?? 0)) {
+    if (item.end_line > (lengths.get(path2) ?? 0)) {
       omitted++;
     } else {
       items.push(item);

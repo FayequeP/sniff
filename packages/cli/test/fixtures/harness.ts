@@ -66,6 +66,30 @@ export function installFixtureDependencies(cwd: string, lockfile: string): void 
   );
 }
 
+export function installFixtureRunner(cwd: string): void {
+  const lockfile = join(cwd, "package-lock.json");
+  if (existsSync(lockfile)) {
+    installFixtureDependencies(cwd, lockfile);
+    return;
+  }
+  if (!existsSync(join(cwd, "package.json"))) return;
+  const result = spawnSync(
+    "npm",
+    [
+      "install",
+      "--include=dev",
+      "--no-package-lock",
+      "--no-audit",
+      "--no-fund",
+      "--loglevel=error",
+    ],
+    { cwd, stdio: "ignore" },
+  );
+  if (result.status !== 0) {
+    throw new Error(`npm install failed with exit status ${result.status ?? "unknown"}`);
+  }
+}
+
 export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): FixtureRepo {
   const dir = join(fixturesDir, name);
   const repo = createRepo();
