@@ -15,6 +15,7 @@ import {
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { format } from "node:util";
 import { type ParserPlugin, parse } from "@babel/parser";
+import traverse, { type Scope } from "@babel/traverse";
 import type { CallExpression, Node, OptionalCallExpression, TemplateLiteral } from "@babel/types";
 import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import type { Classification } from "../classify.js";
@@ -5132,6 +5133,7 @@ export function scanCensusFacts(
     return null;
   };
   const literalRequest = (node: Node | null | undefined): string | null => {
+    node = stripType(node);
     const module = request(node);
     if (module) return module;
     if (node?.type === "AwaitExpression") return literalRequest(node.argument);
@@ -5148,89 +5150,99 @@ export function scanCensusFacts(
       ? (argument.quasis[0]?.value.cooked ?? null)
       : null;
   };
-  const vitestNamespaces = (node: Node, names = new Set<string>()): Set<string> => {
-    if (node.type === "ImportDeclaration" && node.source.value === "vitest")
-      for (const specifier of node.specifiers)
-        if (
-          specifier.type === "ImportNamespaceSpecifier" ||
-          specifier.type === "ImportDefaultSpecifier"
-        )
-          names.add(specifier.local.name);
+  const runnerModule = (module: string | null | undefined) =>
+    module === "vitest" || module === "@jest/globals";
+  const unsupportedMember = (property: Node, computed: boolean) =>
+    (property.type === "Identifier" &&
+      !computed &&
+      ["assert", "chai", "should"].includes(property.name)) ||
+    (property.type === "StringLiteral" && ["assert", "chai", "should"].includes(property.value));
+  const runnerNamespace = (value: Node | null | undefined, scope: Scope): boolean => {
+    value = stripType(value);
+    if (runnerModule(literalRequest(value))) return true;
+    if (value?.type !== "Identifier") return false;
+    const binding = scope.getBinding(value.name);
+    if (!binding) return ["globalThis", "global", "window", "self"].includes(value.name);
+    const declaration = binding.path;
     if (
-      node.type === "VariableDeclarator" &&
-      node.id.type === "Identifier" &&
-      literalRequest(node.init) === "vitest"
+      (declaration.isImportNamespaceSpecifier() || declaration.isImportDefaultSpecifier()) &&
+      declaration.parentPath?.isImportDeclaration()
     )
-      names.add(node.id.name);
-    for (const child of children(node)) vitestNamespaces(child, names);
-    return names;
-  };
-  const referencesUnsupported = (
-    node: Node,
-    namespaces: ReadonlySet<string>,
-    localRequests?: Set<string>,
-  ): boolean => {
-    const module =
-      node.type === "ImportDeclaration" ||
-      node.type === "ExportNamedDeclaration" ||
-      node.type === "ExportAllDeclaration"
-        ? node.source?.value
-        : literalRequest(node);
-    if (module && unsupportedModule(module)) return true;
-    if (
-      node.type === "ImportDeclaration" &&
-      module === "vitest" &&
-      node.specifiers.some(
-        (specifier) =>
-          specifier.type === "ImportSpecifier" &&
-          (specifier.imported.type === "Identifier" ||
-            specifier.imported.type === "StringLiteral") &&
-          ["assert", "chai", "should", "Should"].includes(
-            specifier.imported.type === "Identifier"
-              ? specifier.imported.name
-              : specifier.imported.value,
-          ),
-      )
-    )
-      return true;
-    if (
-      node.type === "VariableDeclarator" &&
-      node.id.type === "ObjectPattern" &&
-      (literalRequest(node.init) === "vitest" ||
-        (node.init?.type === "Identifier" && namespaces.has(node.init.name))) &&
-      node.id.properties.some(
-        (property) =>
-          property.type === "ObjectProperty" &&
-          (property.key.type === "Identifier" || property.key.type === "StringLiteral") &&
-          ["assert", "chai", "should", "Should"].includes(
-            property.key.type === "Identifier" ? property.key.name : property.key.value,
-          ),
-      )
-    )
-      return true;
-    if (
-      (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-      (literalRequest(node.object) === "vitest" ||
-        (node.object.type === "Identifier" && namespaces.has(node.object.name))) &&
-      (node.property.type === "Identifier" || node.property.type === "StringLiteral") &&
-      ["assert", "chai", "should", "Should"].includes(
-        node.property.type === "Identifier" ? node.property.name : node.property.value,
-      )
-    )
-      return true;
-    if (module && (module.startsWith("./") || module.startsWith("../"))) localRequests?.add(module);
-    return [...children(node)].some((child) =>
-      referencesUnsupported(child, namespaces, localRequests),
+      return runnerModule(declaration.parentPath.node.source.value);
+    return (
+      declaration.isVariableDeclarator() &&
+      declaration.node.id.type === "Identifier" &&
+      (runnerModule(literalRequest(declaration.node.init)) ||
+        binding.constantViolations.some(
+          (write) =>
+            write.isAssignmentExpression({ operator: "=" }) &&
+            write.node.left.type === "Identifier" &&
+            write.node.left.name === value.name &&
+            runnerModule(literalRequest(write.node.right)),
+        ))
     );
+  };
+  const referencesUnsupported = (program: Node, localRequests?: Set<string>): boolean => {
+    if (program.type !== "Program") return true;
+    let unsupported = false;
+    try {
+      traverse(
+        { type: "File", program },
+        {
+          enter(path) {
+            const node = path.node;
+            const module =
+              node.type === "ImportDeclaration" ||
+              node.type === "ExportNamedDeclaration" ||
+              node.type === "ExportAllDeclaration"
+                ? node.source?.value
+                : literalRequest(node);
+            if (module && (module.startsWith("./") || module.startsWith("../")))
+              localRequests?.add(module);
+            const namedImport =
+              node.type === "ImportDeclaration" &&
+              runnerModule(module) &&
+              node.specifiers.some(
+                (specifier) =>
+                  specifier.type === "ImportSpecifier" &&
+                  unsupportedMember(specifier.imported, false),
+              );
+            const pattern =
+              node.type === "VariableDeclarator" && node.id.type === "ObjectPattern"
+                ? { object: node.init, properties: node.id.properties }
+                : node.type === "AssignmentExpression" && node.left.type === "ObjectPattern"
+                  ? { object: node.right, properties: node.left.properties }
+                  : null;
+            const destructured =
+              pattern &&
+              runnerNamespace(pattern.object, path.scope) &&
+              pattern.properties.some(
+                (property) =>
+                  property.type === "ObjectProperty" &&
+                  unsupportedMember(property.key, property.computed),
+              );
+            const member =
+              (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
+              runnerNamespace(node.object, path.scope) &&
+              unsupportedMember(node.property, node.computed);
+            if ((module && unsupportedModule(module)) || namedImport || destructured || member) {
+              unsupported = true;
+              path.stop();
+            }
+          },
+        },
+      );
+    } catch {
+      return true;
+    }
+    return unsupported;
   };
   const referencedModules = new Set<string>();
   const fileReferencesUnsupported =
-    referencesUnsupported(program, vitestNamespaces(program), referencedModules) ||
+    referencesUnsupported(program, referencedModules) ||
     [...referencedModules].some((name) => {
       const module = helper(name);
-      return module
-        ? referencesUnsupported(module.program, vitestNamespaces(module.program))
-        : false;
+      return module ? referencesUnsupported(module.program) : false;
     });
   for (const local of requests) {
     const module = helper(local);

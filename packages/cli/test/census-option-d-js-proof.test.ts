@@ -509,6 +509,15 @@ describe("census facts from the JavaScript weakening scan", () => {
       path: "/repo/init.js",
       source: "import { writeFileSync } from 'node:fs'; writeFileSync('initialized.js', 'x');",
     },
+    "./runner-mixed.js": {
+      path: "/repo/runner-mixed.js",
+      source: "import * as runner from 'vitest'; let inspect; ({ assert: inspect } = runner);",
+    },
+    "./runner-clean.js": {
+      path: "/repo/runner-clean.js",
+      source:
+        "function load() { const metrics = require('vitest'); return metrics.expect; } function value() { const metrics = { should: 3 }; return metrics.should; }",
+    },
   };
   const facts = (source: string) =>
     scanCensusFacts(
@@ -545,6 +554,62 @@ describe("census facts from the JavaScript weakening scan", () => {
       test('first', () => expect(verify()).toBe(1));
       test('sibling', () => expect(1).toBe(1));`);
     expect(clean?.tests.map((test) => test.unsupported)).toEqual([false, false]);
+  });
+
+  it("resolves runner assertion references against their lexical bindings", () => {
+    for (const name of ["metrics", "record"]) {
+      const result = facts(`import { test, expect } from 'vitest';
+        function getExpect() { const metrics = require('vitest'); return metrics.expect; }
+        test('plan', () => { const ${name} = { should: 3 }; expect(${name}.should).toBe(3); });
+        test('invoice', () => { expect(1).toBe(1); expect(2).toBe(2); });`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        name,
+      ).toEqual([false, false]);
+    }
+    for (const reference of [
+      "import * as runner from 'vitest'; let inspect; ({ assert: inspect } = runner);",
+      "import * as runner from 'vitest'; const { should: inspect } = runner;",
+      "const runner = require('@jest/globals'); let inspect; ({ chai: inspect } = runner);",
+      "import { assert as inspect } from '@jest/globals';",
+      "import runner from 'vitest'; runner['assert'];",
+      "function load() { const runner = require('vitest'); return runner.should; }",
+      "async function load() { const runner = await import('vitest'); return runner.chai; }",
+      "let runner; runner = require('vitest'); runner.assert;",
+      "test('load', () => globalThis.chai);",
+    ]) {
+      const result = facts(`${reference} test('sibling', () => expect(1).toBe(1));`);
+      expect(result?.tests.at(-1)?.unsupported, reference).toBe(true);
+    }
+    for (const reference of [
+      "import * as runner from 'vitest'; function inspect(runner) { return runner.should; }",
+      "const runner = { should: 3 }; function load() { const runner = require('vitest'); return runner.expect; } runner.should;",
+      "const globalThis = { chai: 3 }; globalThis.chai;",
+      "import * as runner from 'vitest'; const assert = 'expect'; runner[assert];",
+    ]) {
+      const result = facts(`${reference} test('sibling', () => expect(1).toBe(1));`);
+      expect(result?.tests.at(-1)?.unsupported, reference).toBe(false);
+    }
+    const mixedHelper = facts(
+      "import './runner-mixed.js'; test('sibling', () => expect(1).toBe(1));",
+    );
+    expect(mixedHelper?.tests[0]?.unsupported).toBe(true);
+    const cleanHelper = facts(
+      "import './runner-clean.js'; test('sibling', () => expect(1).toBe(1));",
+    );
+    expect(cleanHelper?.tests[0]?.unsupported).toBe(false);
+    const typed = (source: string) =>
+      scanCensusFacts(source, "/repo/sample.test.ts", "/repo", () => null);
+    expect(
+      typed(`import * as runner from 'vitest';
+        test('subject', () => { const runner = { should: 3 }; expect(runner.should).toBe(3); });`)
+        ?.tests[0]?.unsupported,
+    ).toBe(false);
+    expect(
+      typed(`import * as runner from 'vitest';
+        test('subject', () => { (runner as typeof import('vitest')).assert; });
+        test('sibling', () => expect(1).toBe(1));`)?.tests.at(-1)?.unsupported,
+    ).toBe(true);
   });
 
   it("masks every test for a file-level unsupported API reference", () => {
