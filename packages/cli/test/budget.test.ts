@@ -131,13 +131,22 @@ describe("Windows budget compatibility", () => {
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
       expect(runCheck({ cwd: repo.dir, base, mutation: false }).status).toBe("skipped");
-      expect(runCheck({ cwd: repo.dir, base, maxMinutes: 1 })).toMatchObject({
+      const diagnostics: string[] = [];
+      expect(
+        runCheck({
+          cwd: repo.dir,
+          base,
+          maxMinutes: 1,
+          onDiagnostic: (text) => diagnostics.push(text),
+        }),
+      ).toMatchObject({
         status: "error",
         error: {
           code: "engine_failed",
-          message: expect.stringContaining("not supported on Windows"),
+          message: "Inspect the local engine logs, then rerun Sniff.",
         },
       });
+      expect(diagnostics).toEqual([expect.stringContaining("not supported on Windows")]);
     } finally {
       if (platform) Object.defineProperty(process, "platform", platform);
     }
@@ -713,7 +722,7 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
         },
       );
       expect(result.status, result.stderr).toBe(2);
-      expect(result.stderr).toBe("");
+      expect(result.stderr).toBe("JavaScript weakening analysis failed.\n");
       if (format === "json") {
         const verdict = JSON.parse(result.stdout);
         expect(verdict).toMatchObject({

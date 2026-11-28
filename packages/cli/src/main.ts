@@ -2,6 +2,7 @@
 import { parseArgs } from "node:util";
 import { runCheck } from "./check.js";
 import { renderFixPrompt } from "./prompt.js";
+import { redactEnvironment, TRUNCATED } from "./redact.js";
 import { renderMarkdown, renderText } from "./render.js";
 import { serializeVerdict } from "./verdict.js";
 import { VERSION } from "./version.js";
@@ -127,6 +128,14 @@ function check(argv: string[]): number {
     mutation: values.mutation,
     maxMinutes,
     presentation: values.format !== "json",
+    onDiagnostic: (message) => {
+      const text = Array.from(redactEnvironment(message));
+      const diagnostic =
+        text.length > 2_000
+          ? `${text.slice(0, 2_000 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}`
+          : text.join("");
+      process.stderr.write(`${diagnostic}\n`);
+    },
   });
   const output =
     values.format === "text"

@@ -7,7 +7,7 @@ import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { rememberSourceTitles } from "./source-titles.js";
-import { buildVerdict, type Verdict } from "./verdict.js";
+import { buildVerdict, type Verdict, type VerdictInput } from "./verdict.js";
 import { jsWeakening } from "./weakening/js.js";
 import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
@@ -24,6 +24,7 @@ export interface CheckOptions {
   maxMinutes?: number;
   presentation?: boolean;
   quietEngineOutput?: boolean;
+  onDiagnostic?: (message: string) => void;
 }
 
 export const DEFAULT_BASE = "origin/HEAD";
@@ -120,12 +121,13 @@ export function runCheck(options: CheckOptions): Verdict {
     threshold: options.threshold,
     failOnWeakening: options.failOnWeakening,
   };
+  const complete = (input: VerdictInput) => buildVerdict(input, options.onDiagnostic);
   const elapsed = () => performance.now() - started;
   const requestedBudget = new RunBudget(options.maxMinutes ?? DEFAULT_MAX_MINUTES);
   const budget = process.platform === "win32" ? undefined : requestedBudget;
 
   if (!budget && options.maxMinutes !== undefined) {
-    return buildVerdict({
+    return complete({
       ...common,
       base: null,
       head: null,
@@ -146,7 +148,7 @@ export function runCheck(options: CheckOptions): Verdict {
       budget,
     });
   } catch (error) {
-    return buildVerdict({
+    return complete({
       ...common,
       base: null,
       head: null,
@@ -234,7 +236,7 @@ export function runCheck(options: CheckOptions): Verdict {
     if (error instanceof BudgetExceeded)
       budgetError = { code: "budget_exceeded", message: error.message };
     else if (error instanceof GitError) {
-      return buildVerdict({
+      return complete({
         ...common,
         base: diff.base,
         head: diff.head,
@@ -275,14 +277,14 @@ export function runCheck(options: CheckOptions): Verdict {
       null,
     durationMs: elapsed(),
   };
-  const verdict = buildVerdict(input);
+  const verdict = complete(input);
   if (options.presentation && !budgetError) {
     try {
       rememberSourceTitles(verdict, diff.root, options.cwd, diff.head, budget);
       verdict.durationMs = Math.max(0, Math.round(elapsed()));
     } catch (error) {
       if (!(error instanceof BudgetExceeded)) throw error;
-      return buildVerdict({
+      return complete({
         ...input,
         error: { code: "budget_exceeded", message: error.message },
         durationMs: elapsed(),

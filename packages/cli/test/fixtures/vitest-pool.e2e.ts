@@ -115,7 +115,8 @@ it("reproduces and fixes the Vitest pool false survivor with the real CLI and en
     status: "error",
     error: {
       code: "engine_failed",
-      message: expect.stringMatching(/10\.1\.0 or newer.*@stryker-mutator\/vitest-runner@latest/),
+      message: "Inspect the local engine logs, then rerun Sniff.",
     },
   });
+  expect(result.stderr).toMatch(/10\.1\.0 or newer.*@stryker-mutator\/vitest-runner@latest/);
 });
