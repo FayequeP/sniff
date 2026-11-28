@@ -18314,18 +18314,18 @@ function scanCensusFacts(source, file, cwd, readModule) {
     const module = node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration" ? node.source?.value : literalRequest(node);
     if (module && unsupportedModule(module)) return true;
     if (node.type === "ImportDeclaration" && module === "vitest" && node.specifiers.some(
-      (specifier) => specifier.type === "ImportSpecifier" && (specifier.imported.type === "Identifier" || specifier.imported.type === "StringLiteral") && ["assert", "chai"].includes(
+      (specifier) => specifier.type === "ImportSpecifier" && (specifier.imported.type === "Identifier" || specifier.imported.type === "StringLiteral") && ["assert", "chai", "should", "Should"].includes(
         specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value
       )
     ))
       return true;
     if (node.type === "VariableDeclarator" && node.id.type === "ObjectPattern" && (literalRequest(node.init) === "vitest" || node.init?.type === "Identifier" && namespaces.has(node.init.name)) && node.id.properties.some(
-      (property) => property.type === "ObjectProperty" && (property.key.type === "Identifier" || property.key.type === "StringLiteral") && ["assert", "chai"].includes(
+      (property) => property.type === "ObjectProperty" && (property.key.type === "Identifier" || property.key.type === "StringLiteral") && ["assert", "chai", "should", "Should"].includes(
         property.key.type === "Identifier" ? property.key.name : property.key.value
       )
     ))
       return true;
-    if ((node.type === "MemberExpression" || node.type === "OptionalMemberExpression") && (literalRequest(node.object) === "vitest" || node.object.type === "Identifier" && namespaces.has(node.object.name)) && (node.property.type === "Identifier" || node.property.type === "StringLiteral") && ["assert", "chai"].includes(
+    if ((node.type === "MemberExpression" || node.type === "OptionalMemberExpression") && (literalRequest(node.object) === "vitest" || node.object.type === "Identifier" && namespaces.has(node.object.name)) && (node.property.type === "Identifier" || node.property.type === "StringLiteral") && ["assert", "chai", "should", "Should"].includes(
       node.property.type === "Identifier" ? node.property.name : node.property.value
     ))
       return true;
@@ -18367,133 +18367,6 @@ function scanCensusFacts(source, file, cwd, readModule) {
     return [...children(node)].some((child) => callsShouldInstaller(child, bindings, skipTests));
   };
   globalShould ||= callsShouldInstaller(program, global, true);
-  const activeSuites = /* @__PURE__ */ new WeakSet();
-  const runnable = suite.tests.filter((test) => !isDefinitelySkipped(test));
-  for (const test of runnable)
-    for (const block of test.chain) if (block.suiteCallback) activeSuites.add(block.suiteCallback);
-  const hookKinds = /* @__PURE__ */ new Set(["beforeAll", "beforeEach", "aroundEach", "afterAll", "afterEach"]);
-  const hookNames = new Map([...hookKinds].map((name) => [name, name]));
-  const eachHookNames = /* @__PURE__ */ new Set(["beforeEach", "aroundEach", "afterEach"]);
-  const afterAllNames = /* @__PURE__ */ new Set(["afterAll"]);
-  const hookNamespaces = /* @__PURE__ */ new Set(["globalThis", "global"]);
-  const addHookAlias = (name, alias, names) => {
-    if (hookKinds.has(name)) names.set(alias, name);
-  };
-  const addHookDeclaration = (declaration, names, namespaces) => {
-    const module = request(declaration.init);
-    if (!module || !RUNNERS.has(module)) return;
-    if (declaration.id.type === "Identifier") namespaces.add(declaration.id.name);
-    if (declaration.id.type === "ObjectPattern") {
-      for (const property of declaration.id.properties)
-        if (property.type === "ObjectProperty" && property.key.type === "Identifier" && property.value.type === "Identifier")
-          addHookAlias(property.key.name, property.value.name, names);
-    }
-  };
-  const removeHookShadows = (statements, names, namespaces) => {
-    for (const statement of statements) {
-      const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-      const shadowed = declaration?.type === "VariableDeclaration" ? declaration.declarations.flatMap((item) => parameterNames(item.id)) : (declaration?.type === "FunctionDeclaration" || declaration?.type === "ClassDeclaration") && declaration.id ? [declaration.id.name] : statement.type === "ImportDeclaration" ? statement.specifiers.map((specifier) => specifier.local.name) : [];
-      for (const name of shadowed) {
-        names.delete(name);
-        namespaces.delete(name);
-      }
-    }
-  };
-  const hoistedHookDeclarations = (root) => {
-    const declarations = [];
-    const visit = (node) => {
-      if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod")
-        return;
-      if (node.type === "VariableDeclaration" && node.kind === "var")
-        declarations.push(...node.declarations);
-      for (const child of children(node)) visit(child);
-    };
-    visit(root);
-    return declarations;
-  };
-  if (program.type === "Program") {
-    removeHookShadows(program.body, hookNames, hookNamespaces);
-    const hoisted = hoistedHookDeclarations(program);
-    for (const declaration of hoisted)
-      for (const name of parameterNames(declaration.id)) {
-        hookNames.delete(name);
-        hookNamespaces.delete(name);
-      }
-    for (const statement of program.body) {
-      if (statement.type === "ImportDeclaration" && RUNNERS.has(statement.source.value)) {
-        for (const specifier of statement.specifiers) {
-          if (specifier.type === "ImportSpecifier" && specifier.imported.type === "Identifier")
-            addHookAlias(specifier.imported.name, specifier.local.name, hookNames);
-          if (specifier.type === "ImportNamespaceSpecifier" || specifier.type === "ImportDefaultSpecifier")
-            hookNamespaces.add(specifier.local.name);
-        }
-      }
-      if (statement.type === "VariableDeclaration")
-        for (const declaration of statement.declarations)
-          addHookDeclaration(declaration, hookNames, hookNamespaces);
-    }
-    for (const declaration of hoisted) addHookDeclaration(declaration, hookNames, hookNamespaces);
-  }
-  const hookExpression = (node) => {
-    while (node.type === "TSAsExpression" || node.type === "TSTypeAssertion" || node.type === "TSSatisfiesExpression" || node.type === "TSNonNullExpression" || node.type === "TSInstantiationExpression" || node.type === "ParenthesizedExpression")
-      node = node.expression;
-    return node;
-  };
-  const hookNamespace = (node, hooks) => {
-    const object = hookExpression(node);
-    return object.type === "Identifier" && hooks.namespaces.has(object.name) || RUNNERS.has(request(object) ?? "");
-  };
-  const hookName = (node, hooks) => {
-    node = hookExpression(node);
-    if (node.type === "Identifier") return hooks.names.get(node.name) ?? null;
-    if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
-      if (hookNamespace(node.object, hooks) && (!node.computed && node.property.type === "Identifier" || node.computed && node.property.type === "StringLiteral")) {
-        const name = node.property.type === "Identifier" ? node.property.name : node.property.value;
-        if (hookKinds.has(name)) return name;
-      }
-    }
-    return null;
-  };
-  const scopedHooks = (fn, outer) => {
-    const shadowed = new Set(localNames(fn));
-    if (fn.type !== "ArrowFunctionExpression" && fn.id) shadowed.add(fn.id.name);
-    const hoisted = hoistedHookDeclarations(fn.body);
-    for (const declaration of hoisted)
-      for (const name of parameterNames(declaration.id)) shadowed.add(name);
-    const names = new Map([...outer.names].filter(([name]) => !shadowed.has(name)));
-    const namespaces = new Set([...outer.namespaces].filter((name) => !shadowed.has(name)));
-    if (fn.body.type === "BlockStatement") {
-      for (const statement of fn.body.body)
-        if (statement.type === "VariableDeclaration")
-          for (const declaration of statement.declarations)
-            addHookDeclaration(declaration, names, namespaces);
-    }
-    for (const declaration of hoisted) addHookDeclaration(declaration, names, namespaces);
-    return { names, namespaces };
-  };
-  const hookShould = (node, bindings, hooks) => {
-    if (testBodies.has(node)) return false;
-    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
-      if (!activeSuites.has(node)) return false;
-      bindings = scopedBindings(node, bindings);
-      hooks = scopedHooks(node, hooks);
-    }
-    if (node.type === "IfStatement") {
-      const condition = literalTruthiness(node.test);
-      return hookShould(node.test, bindings, hooks) || condition !== false && hookShould(node.consequent, bindings, hooks) || condition !== true && node.alternate !== null && node.alternate !== void 0 && hookShould(node.alternate, bindings, hooks);
-    }
-    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && hookName(node.callee, hooks)) {
-      const callback = node.arguments[0];
-      if (callback?.type === "ArrowFunctionExpression" || callback?.type === "FunctionExpression") {
-        const hookBindings = scopedBindings(callback, bindings);
-        if (installsShould(callback.body, hookBindings) || callsShouldInstaller(callback.body, hookBindings, false))
-          return true;
-      }
-    }
-    return [...children(node)].some((child) => hookShould(child, bindings, hooks));
-  };
-  if (runnable.length > 0)
-    globalShould ||= hookShould(program, global, { names: hookNames, namespaces: hookNamespaces });
   function unsupportedHelper(request2, member, shouldActive) {
     const module = helper(request2);
     const target = module && helperExport(module.program, member);
@@ -18671,7 +18544,7 @@ function scanCensusFacts(source, file, cwd, readModule) {
     uncertain,
     localShould
   } of prepared) {
-    const unsupported = !test.counts?.proofBody || Boolean(uncertain) || !parameterized && identity === null || hasUnsupported(
+    const unsupported = fileReferencesUnsupported || !test.counts?.proofBody || Boolean(uncertain) || !parameterized && identity === null || hasUnsupported(
       test.counts.proofBody,
       bindings,
       true,
@@ -18687,160 +18560,6 @@ function scanCensusFacts(source, file, cwd, readModule) {
       registration: block?.registration ?? null,
       unsupported: unsupported || Boolean(old?.unsupported)
     });
-  }
-  const unsupportedHookScopes = /* @__PURE__ */ new Set();
-  let afterAllUnsupported = false;
-  let otherUnsupportedHook = false;
-  const makesCall = (node) => node.type === "CallExpression" || node.type === "OptionalCallExpression" || node.type === "NewExpression" || node.type === "ImportExpression" || node.type === "TaggedTemplateExpression" || [...children(node)].some(makesCall);
-  const inspectHooks = (node, scope, bindings, hooks, directCalls, parent, grandparent) => {
-    if (testBodies.has(node)) return;
-    if (node.type.startsWith("TSType") && node.type !== "TSTypeAssertion") return;
-    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
-      if (testBodies.has(node.body) || suiteCallbacks.has(node) && !activeSuites.has(node))
-        return;
-      if (activeSuites.has(node)) {
-        scope = node;
-        directCalls = true;
-      } else {
-        directCalls = false;
-      }
-      bindings = scopedBindings(node, bindings);
-      hooks = scopedHooks(node, hooks);
-    }
-    if (node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod") {
-      directCalls = false;
-      hooks = { names: new Map(hooks.names), namespaces: new Set(hooks.namespaces) };
-      for (const parameter of node.params)
-        for (const name2 of parameterNames(parameter)) {
-          hooks.names.delete(name2);
-          hooks.namespaces.delete(name2);
-        }
-      const hoisted = hoistedHookDeclarations(node.body);
-      for (const declaration of hoisted)
-        for (const name2 of parameterNames(declaration.id)) {
-          hooks.names.delete(name2);
-          hooks.namespaces.delete(name2);
-        }
-      for (const declaration of hoisted)
-        addHookDeclaration(declaration, hooks.names, hooks.namespaces);
-    }
-    if (node.type === "CatchClause" && node.param) {
-      hooks = { names: new Map(hooks.names), namespaces: new Set(hooks.namespaces) };
-      for (const name2 of parameterNames(node.param)) {
-        hooks.names.delete(name2);
-        hooks.namespaces.delete(name2);
-      }
-    }
-    if (node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement") {
-      const declaration = node.type === "ForStatement" ? node.init : node.left;
-      if (declaration?.type === "VariableDeclaration") {
-        hooks = { names: new Map(hooks.names), namespaces: new Set(hooks.namespaces) };
-        removeHookShadows([declaration], hooks.names, hooks.namespaces);
-        for (const item of declaration.declarations)
-          addHookDeclaration(item, hooks.names, hooks.namespaces);
-      }
-    }
-    if (node.type === "BlockStatement") {
-      hooks = { names: new Map(hooks.names), namespaces: new Set(hooks.namespaces) };
-      removeHookShadows(node.body, hooks.names, hooks.namespaces);
-      for (const statement of node.body)
-        if (statement.type === "VariableDeclaration")
-          for (const declaration of statement.declarations)
-            addHookDeclaration(declaration, hooks.names, hooks.namespaces);
-    }
-    if (node.type === "IfStatement") {
-      const condition = literalTruthiness(node.test);
-      inspectHooks(node.test, scope, bindings, hooks, directCalls, node, parent);
-      if (condition !== false)
-        inspectHooks(node.consequent, scope, bindings, hooks, directCalls, node, parent);
-      if (condition !== true && node.alternate)
-        inspectHooks(node.alternate, scope, bindings, hooks, directCalls, node, parent);
-      return;
-    }
-    if (fileReferencesUnsupported && (node.type === "ExportAllDeclaration" && node.exportKind !== "type" && RUNNERS.has(node.source.value) || node.type === "ExportNamedDeclaration" && node.exportKind !== "type" && node.source && RUNNERS.has(node.source.value) && node.specifiers.some(
-      (specifier) => specifier.type === "ExportNamespaceSpecifier" || specifier.type === "ExportSpecifier" && specifier.exportKind !== "type" && eachHookNames.has(
-        specifier.local.type === "Identifier" ? specifier.local.name : specifier.local.value
-      )
-    ))) {
-      otherUnsupportedHook = true;
-      unsupportedHookScopes.add(scope);
-    }
-    if (fileReferencesUnsupported && node.type === "VariableDeclarator" && node.id.type === "ObjectPattern" && node.init?.type === "Identifier" && hooks.namespaces.has(node.init.name) && node.id.properties.some(
-      (property) => property.type === "ObjectProperty" && (!property.computed && property.key.type === "Identifier" || property.key.type === "StringLiteral") && eachHookNames.has(
-        property.key.type === "Identifier" ? property.key.name : property.key.value
-      )
-    )) {
-      otherUnsupportedHook = true;
-      unsupportedHookScopes.add(scope);
-    }
-    if (fileReferencesUnsupported && (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") && node.computed && node.property.type !== "StringLiteral" && hookNamespace(node.object, hooks)) {
-      otherUnsupportedHook = true;
-      unsupportedHookScopes.add(scope);
-    }
-    const name = node.type === "CallExpression" || node.type === "OptionalCallExpression" ? hookName(node.callee, hooks) : null;
-    if (directCalls && name && (!eachHookNames.has(name) || fileReferencesUnsupported) && (node.type === "CallExpression" || node.type === "OptionalCallExpression")) {
-      const argument = node.arguments[0];
-      const callback = argument?.type === "Identifier" ? scannedFunctions.get(argument.name) : argument;
-      const imported = argument?.type === "Identifier" && bindings.locals.get(argument.name);
-      const importedModule = imported && helper(imported.request);
-      const hookBody = imported ? importedModule && helperExport(importedModule.program, imported.member) : callback;
-      const isFunction = hookBody && (hookBody.type === "FunctionDeclaration" || hookBody.type === "FunctionExpression" || hookBody.type === "ArrowFunctionExpression");
-      if (eachHookNames.has(name) && fileReferencesUnsupported && (!isFunction || makesCall(hookBody.body))) {
-        otherUnsupportedHook = true;
-        unsupportedHookScopes.add(scope);
-      } else if (callback && (callback.type === "FunctionDeclaration" || callback.type === "FunctionExpression" || callback.type === "ArrowFunctionExpression")) {
-        const hookFunctions = new Map(scannedFunctions);
-        for (const name2 of localNames(callback)) hookFunctions.delete(name2);
-        if (callback.body.type === "BlockStatement")
-          for (const statement of callback.body.body) {
-            if (statement.type === "FunctionDeclaration" && statement.id)
-              hookFunctions.set(statement.id.name, statement);
-            if (statement.type === "VariableDeclaration") {
-              for (const declaration of statement.declarations)
-                if (declaration.id.type === "Identifier" && (declaration.init?.type === "ArrowFunctionExpression" || declaration.init?.type === "FunctionExpression"))
-                  hookFunctions.set(declaration.id.name, declaration.init);
-            }
-          }
-        if (hasUnsupported(
-          callback.body,
-          scopedBindings(callback, bindings),
-          true,
-          possibleShould,
-          /* @__PURE__ */ new Set(),
-          hookFunctions
-        )) {
-          if (afterAllNames.has(name)) afterAllUnsupported = true;
-          else otherUnsupportedHook = true;
-          if (eachHookNames.has(name)) unsupportedHookScopes.add(scope);
-        }
-      } else if (!imported || unsupportedHelper(imported.request, imported.member, possibleShould)) {
-        if (afterAllNames.has(name)) afterAllUnsupported = true;
-        else otherUnsupportedHook = true;
-        if (eachHookNames.has(name)) unsupportedHookScopes.add(scope);
-      }
-    }
-    if (fileReferencesUnsupported && parent && eachHookNames.has(hookName(node, hooks) ?? "")) {
-      const reference = node.type !== "Identifier" || !((parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") && parent.property === node && !parent.computed || parent.type === "ObjectProperty" && (parent.key === node && !parent.computed || grandparent?.type === "ObjectPattern") || (parent.type === "ObjectMethod" || parent.type === "ClassMethod" || parent.type === "ClassProperty") && parent.key === node && !parent.computed || parent.type === "VariableDeclarator" && parent.id === node || parent.type === "ImportSpecifier" || parent.type === "ImportDefaultSpecifier" || parent.type === "ImportNamespaceSpecifier" || parent.type === "ExportNamespaceSpecifier" || parent.type === "PrivateName" || parent.type === "ImportAttribute" || parent.type === "TSEnumMember" && parent.id === node || parent.type === "ExportSpecifier" && (parent.local !== node || grandparent?.type === "ExportNamedDeclaration" && !!grandparent.source) || parent.type === "ObjectPattern" || parent.type === "ArrayPattern" || parent.type === "LabeledStatement" || parent.type === "BreakStatement" || parent.type === "ContinueStatement" || parent.type === "AssignmentExpression" && parent.left === node);
-      const directCall = (parent.type === "CallExpression" || parent.type === "OptionalCallExpression") && parent.callee === node;
-      if (reference && !directCall) {
-        otherUnsupportedHook = true;
-        unsupportedHookScopes.add(scope);
-      }
-    }
-    if (hookExpression(node) !== node && hookName(node, hooks)) return;
-    for (const child of children(node))
-      inspectHooks(child, scope, bindings, hooks, directCalls, node, parent);
-  };
-  if (runnable.length > 0)
-    inspectHooks(program, program, global, { names: hookNames, namespaces: hookNamespaces }, true);
-  for (const test of runnable) {
-    if (!unsupportedHookScopes.has(program) && !test.chain.some(
-      (block) => block.suiteCallback && unsupportedHookScopes.has(block.suiteCallback)
-    ))
-      continue;
-    const key = test.chain.at(-1)?.registrationKey ?? `${test.line}:${test.id}`;
-    const fact = facts.get(key);
-    if (fact) fact.unsupported = true;
   }
   const shared = /* @__PURE__ */ new Set();
   if (program.type === "Program")
@@ -19165,7 +18884,6 @@ function scanCensusFacts(source, file, cwd, readModule) {
       const module = helper(request2);
       return module ? collectionImport(module.program) : false;
     }),
-    onlyAfterAllUnsupported: afterAllUnsupported && !otherUnsupportedHook && !unknownRegistrations && ![...facts.values()].some((fact) => fact.unsupported),
     sourceWrites: unknownWrite ? null : [...writes]
   };
 }

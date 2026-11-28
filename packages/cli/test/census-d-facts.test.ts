@@ -462,7 +462,6 @@ const facts = (tests: CensusFacts["tests"], unknownRegistrations = false): Censu
   tests,
   unknownRegistrations,
   collectionUnsupported: false,
-  onlyAfterAllUnsupported: false,
   sourceWrites: [],
 });
 const test = (name: string, line: number | null, unsupported = false) => ({
@@ -572,36 +571,33 @@ describe("census runtime and static fact matching", () => {
 });
 
 describe("real Vitest census facts", { timeout: 30_000 }, () => {
-  it.each([false, true])(
-    "keeps supported siblings numeric beside unsupported table rows (%s)",
-    (table) => {
-      const root = project();
-      try {
-        writeFileSync(
-          path.join(root, "sample.test.js"),
-          `import { test, expect } from 'vitest';
+  it.each([false, true])("masks supported siblings beside unsupported table rows (%s)", (table) => {
+    const root = project();
+    try {
+      writeFileSync(
+        path.join(root, "sample.test.js"),
+        `import { test, expect } from 'vitest';
 import { ok } from 'node:assert/strict';
 ${table ? "test.each([[1], [2]])('row %i', (value) => ok(value));" : "test('external', () => ok(true));"}
 test('independent', () => { expect(1).toBe(1); expect(2).toBe(2); });\n`,
-        );
-        const result = runJsCensus({
-          root,
-          cwd: root,
-          files: ["sample.test.js"],
-          runner: "vitest",
-        });
-        expect(result.state).toBe("ok");
-        expect(
-          result.tests.filter((item) => item.name !== "independent").map((item) => item.assertions),
-        ).toEqual(table ? [null, null] : [null]);
-        expect(result.tests.find((item) => item.name === "independent")?.assertions).toBe(2);
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
+      );
+      const result = runJsCensus({
+        root,
+        cwd: root,
+        files: ["sample.test.js"],
+        runner: "vitest",
+      });
+      expect(result.state).toBe("ok");
+      expect(
+        result.tests.filter((item) => item.name !== "independent").map((item) => item.assertions),
+      ).toEqual(table ? [null, null] : [null]);
+      expect(result.tests.find((item) => item.name === "independent")?.assertions).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
-  it("keeps an unknown registration null without hiding an independent test", () => {
+  it("masks an independent test beside an unsupported unknown registration", () => {
     const root = project();
     try {
       writeFileSync(
@@ -615,7 +611,7 @@ test('independent', () => { expect(1).toBe(1); expect(2).toBe(2); });\n`,
       const result = runJsCensus({ root, cwd: root, files: ["sample.test.js"], runner: "vitest" });
       expect(result.state).toBe("ok");
       expect(result.tests.find((item) => item.name === "dynamic")?.assertions).toBeNull();
-      expect(result.tests.find((item) => item.name === "independent")?.assertions).toBe(2);
+      expect(result.tests.find((item) => item.name === "independent")?.assertions).toBeNull();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -256,7 +256,7 @@
               "const": "per_file"
             },
             "attribution": {
-              "description": "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership.",
+              "description": "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory.",
               "type": "string",
               "const": "static_runtime_corroboration"
             },

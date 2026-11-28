@@ -37,7 +37,6 @@ const factSchema = z.object({
   ),
   unknownRegistrations: z.boolean(),
   collectionUnsupported: z.boolean(),
-  onlyAfterAllUnsupported: z.boolean(),
   sourceWrites: z.array(z.string().refine(path.isAbsolute)).nullable(),
 });
 const factWorker = `
@@ -374,8 +373,7 @@ function runVitest(
       !sourceUnchanged(file, source.source) ||
       mayWriteSource(source, realFile) ||
       (fileTests.some((test) => test.unattributedNativeAssertion) &&
-        !source?.fallback?.collectionUnsupported &&
-        !source?.fallback?.onlyAfterAllUnsupported) ||
+        !source?.fallback?.collectionUnsupported) ||
       [...evidence.entries()].some(
         ([other, item]) => other !== file && mayWriteSource(item, realFile),
       );

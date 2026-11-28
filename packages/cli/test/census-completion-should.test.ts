@@ -276,7 +276,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
   });
 
   it.skipIf(!chaiPackage)(
-    "attributes activated external Chai should users without hiding siblings",
+    "warns for sibling losses beside activated external Chai should users",
     () => {
       const p = project(true);
       const source = `import { test, expect } from 'vitest';
@@ -288,21 +288,25 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       const verdict = p.check(source, source.replace("() => expect(1).toBe(1)", "() => {}"));
       expect(verdict.census?.base).toMatchObject({
         state: "ok",
-        tests: [{ assertions: null }, { assertions: 1 }],
+        tests: [{ assertions: null }, { assertions: null }],
       });
       expect(verdict.census?.head).toMatchObject({
         state: "ok",
-        tests: [{ assertions: null }, { assertions: 0 }],
+        tests: [{ assertions: null }, { assertions: null }],
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
       expect(verdict.weakening).toContainEqual(
-        expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "sibling" }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: "sibling",
+        }),
       );
       expect(verdict.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertion_count_unverified",
           severity: "warning",
-          tests: expect.arrayContaining(["chai user"]),
+          tests: expect.arrayContaining(["chai user", "sibling"]),
         }),
       );
     },
@@ -319,7 +323,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       tests: [
         { name: "activate" },
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
@@ -335,7 +339,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
@@ -353,7 +357,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
@@ -369,7 +373,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
     p.writeExtra(
@@ -384,8 +388,8 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
     expect(p.census()).toMatchObject({
       state: "ok",
       tests: [
-        { name: "lookalike", assertions: 0 },
-        { name: "sibling", assertions: 1 },
+        { name: "lookalike", assertions: null },
+        { name: "sibling", assertions: null },
       ],
     });
     p.writeExtra(
@@ -400,8 +404,8 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
     expect(p.census()).toMatchObject({
       state: "ok",
       tests: [
-        { name: "lookalike", assertions: 0 },
-        { name: "sibling", assertions: 1 },
+        { name: "lookalike", assertions: null },
+        { name: "sibling", assertions: null },
       ],
     });
     p.writeExtra(
@@ -417,7 +421,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
     p.write(`import * as helper from './install.mjs';
@@ -430,7 +434,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
@@ -455,9 +459,9 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
-        { name: "lookalike", assertions: 1 },
-        { name: "shadowed", assertions: 1 },
+        { name: "sibling", assertions: null },
+        { name: "lookalike", assertions: null },
+        { name: "shadowed", assertions: null },
       ],
     });
     p.write(`import { should } from 'chai';
@@ -471,7 +475,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
     p.write(`import { should } from 'chai';
@@ -484,7 +488,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "shadowed", assertions: 1 },
+        { name: "shadowed", assertions: null },
       ],
     });
   });
@@ -499,7 +503,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
@@ -522,7 +526,7 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
@@ -538,29 +542,26 @@ describe("completion hooks and Chai should attribution", { timeout: 120_000 }, (
       state: "ok",
       tests: [
         { name: "chai user", assertions: null },
-        { name: "sibling", assertions: 1 },
+        { name: "sibling", assertions: null },
       ],
     });
   });
 
-  it.skipIf(!chaiPackage)(
-    "does not mistake an inactive or shadowed Chai installer for activation",
-    () => {
-      const p = project(true);
-      p.write(`import { test, expect } from 'vitest';
+  it.skipIf(!chaiPackage)("masks inactive or shadowed Chai installers at file scope", () => {
+    const p = project(true);
+    p.write(`import { test, expect } from 'vitest';
       import { should as install } from 'chai';
       const facade = { should: { equal: () => true } };
       test('shadowed installer', () => { const install = () => {}; install(); });
       test('lookalike', () => facade.should.equal(1));
       test('sibling', () => expect(1).toBe(1));`);
-      expect(p.census()).toMatchObject({
-        state: "ok",
-        tests: [
-          { name: "shadowed installer", assertions: 0 },
-          { name: "lookalike", assertions: 0 },
-          { name: "sibling", assertions: 1 },
-        ],
-      });
-    },
-  );
+    expect(p.census()).toMatchObject({
+      state: "ok",
+      tests: [
+        { name: "shadowed installer", assertions: null },
+        { name: "lookalike", assertions: null },
+        { name: "sibling", assertions: null },
+      ],
+    });
+  });
 });

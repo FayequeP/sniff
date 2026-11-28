@@ -46512,7 +46512,7 @@ var Census = external_exports.object({
     otherAssertions: external_exports.literal(ASSERTION_CONTRACT.otherAssertions),
     nullCount: external_exports.literal(ASSERTION_CONTRACT.nullCount).describe("A null count was not observed and is not zero; skipped and todo tests did not run."),
     nullCountWarning: external_exports.literal(ASSERTION_CONTRACT.nullCountWarning).optional().describe("One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs."),
-    attribution: external_exports.literal(ASSERTION_CONTRACT.attribution).optional().describe("A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership."),
+    attribution: external_exports.literal(ASSERTION_CONTRACT.attribution).optional().describe("A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory."),
     comparison: external_exports.literal(ASSERTION_CONTRACT.comparison).describe("A runtime count drop requires a positive observable base count and an observable head count.")
   }),
   base: CensusRun,
@@ -54811,7 +54811,6 @@ var factSchema = external_exports.object({
   })),
   unknownRegistrations: external_exports.boolean(),
   collectionUnsupported: external_exports.boolean(),
-  onlyAfterAllUnsupported: external_exports.boolean(),
   sourceWrites: external_exports.array(external_exports.string().refine(path.isAbsolute)).nullable()
 });
 var location = external_exports.object({ line: external_exports.number().int().positive() }).nullable().optional();

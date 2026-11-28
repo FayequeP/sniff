@@ -566,7 +566,7 @@ describe("Vitest runtime census", () => {
       result.tests
         .filter((test) => test.file.endsWith("mixed.test.js"))
         .map((test) => test.assertions),
-    ).toEqual([1, null]);
+    ).toEqual([null, null]);
     expect(result.tests.find((test) => test.name === "clean")?.assertions).toBe(1);
   }, 30_000);
 
@@ -665,7 +665,7 @@ describe("Vitest runtime census", () => {
     });
   }, 30_000);
 
-  it("detects a sibling assertion loss when another test uses Chai", () => {
+  it("masks a sibling assertion loss when another test uses Chai", () => {
     const p = project("vitest");
     const source = `import { test, expect, assert } from 'vitest';
       test('sibling', () => { expect(1).toBe(1); expect(2).toBe(2); });
@@ -674,10 +674,16 @@ describe("Vitest runtime census", () => {
     const base = p.census("sibling.test.js");
     p.write("sibling.test.js", source.replace(" expect(2).toBe(2);", ""));
     const head = p.census("sibling.test.js");
-    expect(base).toMatchObject({ state: "ok", tests: [{ assertions: 2 }, { assertions: null }] });
-    expect(head).toMatchObject({ state: "ok", tests: [{ assertions: 1 }, { assertions: null }] });
-    expect(compareCensus(base, head, [])).toContainEqual(
-      expect.objectContaining({ rule: "assertions_removed", test: "sibling" }),
+    expect(base).toMatchObject({
+      state: "ok",
+      tests: [{ assertions: null }, { assertions: null }],
+    });
+    expect(head).toMatchObject({
+      state: "ok",
+      tests: [{ assertions: null }, { assertions: null }],
+    });
+    expect(compareCensus(base, head, [])).not.toContainEqual(
+      expect.objectContaining({ rule: "assertions_removed", severity: "error", test: "sibling" }),
     );
   }, 30_000);
 

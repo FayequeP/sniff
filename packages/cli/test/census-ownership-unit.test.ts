@@ -145,7 +145,7 @@ describe("assertion ownership evidence", () => {
     );
   });
 
-  it("propagates aliases and literal member access without contaminating siblings", () => {
+  it("masks siblings beside aliases and literal member access", () => {
     const { inspect } = fixture();
     const evidence = inspect(`
       test('external', () => {
@@ -158,10 +158,10 @@ describe("assertion ownership evidence", () => {
       test('clean', () => { expect(1).toBe(1); expect(2).toBe(2); });
     `);
     expect(fact(evidence, id("external"))?.unsupported).toBe(true);
-    expect(fact(evidence, id("clean"))?.unsupported).toBe(false);
+    expect(fact(evidence, id("clean"))?.unsupported).toBe(true);
   });
 
-  it("limits shared escaped references to their writers and readers", () => {
+  it("masks siblings beside shared escaped assertion references", () => {
     const { inspect } = fixture();
     const evidence = inspect(`
       let saved;
@@ -174,7 +174,7 @@ describe("assertion ownership evidence", () => {
         evidence,
         ["captures", "calls", "clean"].map((name) => ({ identity: id(name), line: null })),
       ),
-    ]).toEqual([0, 1]);
+    ]).toEqual([0, 1, 2]);
   });
 
   it("treats unknown callbacks as possible later interference", () => {
@@ -270,7 +270,7 @@ describe("assertion ownership evidence", () => {
       test('clean', () => expect(1).toBe(1));
     `);
     expect(evidence?.collectionUnsupported).toBe(true);
-    expect(fact(evidence, id("clean"))?.unsupported).toBe(false);
+    expect(fact(evidence, id("clean"))?.unsupported).toBe(true);
   });
 
   it("follows literal local CommonJS re-export chains", () => {
@@ -292,7 +292,7 @@ describe("assertion ownership evidence", () => {
     ]).toEqual([0]);
   });
 
-  it("scopes CommonJS import namespace ownership to possible readers", () => {
+  it("masks siblings beside a CommonJS helper that references Chai", () => {
     const { root, inspect } = fixture();
     writeFileSync(
       path.join(root, "helper.cjs"),
@@ -303,7 +303,7 @@ describe("assertion ownership evidence", () => {
       test('later', () => expect(1).toBe(1));
     `);
     expect(fact(evidence, id("external"))?.unsupported).toBe(true);
-    expect(fact(evidence, id("later"))?.unsupported).toBe(false);
+    expect(fact(evidence, id("later"))?.unsupported).toBe(true);
   });
 });
 
@@ -314,7 +314,7 @@ describe("evidence-first assertion ownership", () => {
       names.map((name) => ({ identity: id(name), line: null })),
     );
 
-  it("keeps unknown ordinary code numeric while scoping imported assertion owners", () => {
+  it("masks unknown ordinary code beside imported assertion owners", () => {
     const { root, file } = fixture();
     writeFileSync(
       file,
@@ -325,7 +325,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => { ordinary(); expect(1).toBe(1); });
     `,
     );
-    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0]);
+    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0, 1]);
   });
 
   it("tracks shared writers and readers beside an ordinary import", () => {
@@ -340,7 +340,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => ordinary());
     `,
     );
-    expect([...unobservable(root, file, ["writer", "reader", "clean"])]).toEqual([0, 1]);
+    expect([...unobservable(root, file, ["writer", "reader", "clean"])]).toEqual([0, 1, 2]);
   });
 
   it("propagates locally imported namespaces into shared readers", () => {
@@ -354,7 +354,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => expect(1).toBe(1));
     `,
     );
-    expect([...unobservable(root, file, ["writer", "reader", "clean"])]).toEqual([0, 1]);
+    expect([...unobservable(root, file, ["writer", "reader", "clean"])]).toEqual([0, 1, 2]);
   });
 
   it("marks all duplicate identities when one is a possible owner", () => {
@@ -367,7 +367,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => expect(1).toBe(1));
     `,
     );
-    expect([...unobservable(root, file, ["same", "same", "clean"])]).toEqual([0, 1]);
+    expect([...unobservable(root, file, ["same", "same", "clean"])]).toEqual([0, 1, 2]);
   });
 
   it("finds unsupported assertions through one local helper", () => {
@@ -384,7 +384,7 @@ describe("evidence-first assertion ownership", () => {
       test('clean', () => unknown());
     `,
     );
-    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0]);
+    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0, 1]);
 
     writeFileSync(path.join(root, "helper.js"), "export * from 'chai';");
     writeFileSync(
@@ -393,7 +393,7 @@ describe("evidence-first assertion ownership", () => {
        test('external', () => assert.equal(1, 1));
        test('clean', () => expect(1).toBe(1));`,
     );
-    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0]);
+    expect([...unobservable(root, file, ["external", "clean"])]).toEqual([0, 1]);
   });
 
   it("maps literal table groups without expanding runner identities", () => {
@@ -409,7 +409,7 @@ describe("evidence-first assertion ownership", () => {
       [head, ["case 1", "case 2"]],
     ] as const) {
       for (const name of names) expect(observed(run, name)?.assertions).toBeNull();
-      expect(observed(run, "clean")?.assertions).toBe(1);
+      expect(observed(run, "clean")?.assertions).toBeNull();
     }
     const evidence = facts(root, file);
     expect(evidence?.tests.filter((test) => test.identity === null)).toEqual([
@@ -440,7 +440,7 @@ describe("evidence-first assertion ownership", () => {
     }
   });
 
-  it("scopes a collection-time assertion in a literal describe table to its cases", () => {
+  it("masks a collection-time assertion in a literal describe table and its siblings", () => {
     const { root, file } = fixture();
     const source = `
       import { ok } from 'node:assert';
@@ -456,7 +456,7 @@ describe("evidence-first assertion ownership", () => {
       for (const name of ["suite 1 > nested", "suite 2 > nested"]) {
         expect(observed(run, name)?.assertions).toBeNull();
       }
-      expect(observed(run, "clean")?.assertions).toBe(1);
+      expect(observed(run, "clean")?.assertions).toBeNull();
     }
     writeFileSync(
       file,

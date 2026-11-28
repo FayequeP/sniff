@@ -112,7 +112,7 @@ describe("Vitest TypeScript helper resolution", { timeout: 120_000 }, () => {
     ["explicit index .ts", "./checks/index.ts", "checks/index.ts"],
     ["index .js fallback", "./checks/index.js", "checks/index.ts"],
   ] as const)(
-    "keeps %s ownership local and proves an independent loss",
+    "warns for an independent loss beside a %s unsupported helper",
     (_label, specifier, helper) => {
       const before = `import { test, expect } from 'vitest';
 import { check } from '${specifier}';
@@ -127,9 +127,10 @@ test('independent', () => { ${two} });
       const verdict = check(project, { "checks.test.ts": before.replace(two, one) }, "working");
       expect(counts(verdict, "native")).toEqual([null, null]);
       expect(warned(verdict, "native"), JSON.stringify(verdict.weakening)).toBe(true);
-      expect(counts(verdict, "independent")).toEqual([2, 1]);
-      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "independent" })]);
-      expect(verdict.status).toBe("fail");
+      expect(counts(verdict, "independent")).toEqual([null, null]);
+      expect(warned(verdict, "independent")).toBe(true);
+      expect(countErrors(verdict)).toEqual([]);
+      expect(verdict.status).toBe("pass");
     },
   );
 
@@ -263,7 +264,7 @@ describe.skipIf(!runners.jest)(
     it.each([
       ["explicit .ts", "./checks.ts", "checks.ts"],
       ["index directory", "./checks", "checks/index.js"],
-    ] as const)("scopes a %s assertion helper to its owner", (_label, specifier, helper) => {
+    ] as const)("warns for a sibling beside a %s assertion helper", (_label, specifier, helper) => {
       const before = `const { check } = require('${specifier}');
 test('native', () => check());
 test('independent', () => { ${two} });
@@ -276,9 +277,10 @@ test('independent', () => { ${two} });
       const verdict = check(project, { "sample.test.js": before.replace(two, one) }, "working");
       expect(counts(verdict, "native")).toEqual([null, null]);
       expect(warned(verdict, "native"), JSON.stringify(verdict.weakening)).toBe(true);
-      expect(counts(verdict, "independent")).toEqual([2, 1]);
-      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "independent" })]);
-      expect(verdict.status).toBe("fail");
+      expect(counts(verdict, "independent")).toEqual([null, null]);
+      expect(warned(verdict, "independent")).toBe(true);
+      expect(countErrors(verdict)).toEqual([]);
+      expect(verdict.status).toBe("pass");
     });
 
     it("warns for a runtime-only drop from an overwritten imported afterAll hook", () => {

@@ -113,7 +113,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
       ["fixed", "destructured", true],
       ["fixed", "destructured", false],
     ] as const)(
-      "blocks a sibling assertion loss with local Chai (%s, %s, external first: %s)",
+      "warns for a sibling assertion loss with local Chai (%s, %s, external first: %s)",
       (mode, binding, externalFirst) => {
         const repo = createRepo();
         repos.push(repo);
@@ -149,13 +149,10 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           verdict,
           JSON.stringify({ runner, mode, binding, externalFirst, verdict }),
         ).toMatchObject({
-          status: "fail",
+          status: "pass",
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
-        for (const [side, count] of [
-          ["base", 2],
-          ["head", 1],
-        ] as const) {
+        for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "external")).toMatchObject({
             status: "passed",
@@ -163,23 +160,23 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           });
           expect(tests.find((test) => test.name === "supported")).toMatchObject({
             status: "passed",
-            assertions: count,
+            assertions: null,
           });
         }
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "error",
+            severity: "warning",
             test: "supported",
             detail:
-              "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
+              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
           }),
         );
       },
     );
 
     it.skipIf(!libraries.chai)(
-      "scopes repeated direct Chai namespace assertions to their callbacks",
+      "masks siblings beside repeated direct Chai namespace assertions",
       () => {
         const p = project(runner);
         const async = runner === "vitest" ? "async " : "";
@@ -192,7 +189,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           state: "ok",
           tests: [
             { name: "first", status: "passed", assertions: null },
-            { name: "supported", status: "passed", assertions: 2 },
+            { name: "supported", status: "passed", assertions: null },
             { name: "second", status: "passed", assertions: null },
           ],
         });
@@ -228,14 +225,14 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             name,
           ).toEqual([
             ["external", "passed", null],
-            ["supported", "passed", ["escaped", "hook"].includes(name) ? null : 2],
+            ["supported", "passed", null],
           ]);
         }
       },
     );
 
     it.each<Mode>(["working", "fixed"])(
-      "blocks the same-file loss in both test orders and its moved-file control (%s)",
+      "warns for same-file losses and blocks the moved-file control (%s)",
       (mode) => {
         for (const reverse of [false, true]) {
           for (const moved of [false, true]) {
@@ -275,7 +272,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
               verdict,
               JSON.stringify({ runner, mode, reverse, moved, verdict }),
             ).toMatchObject({
-              status: "fail",
+              status: moved ? "fail" : "pass",
               census: { base: { state: "ok" }, head: { state: "ok" } },
             });
             for (const [side, count] of [
@@ -283,13 +280,15 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
               ["head", 1],
             ] as const) {
               const tests = verdict.census?.[side].tests ?? [];
-              expect(tests.find((test) => test.name === "supported")?.assertions).toBe(count);
+              expect(tests.find((test) => test.name === "supported")?.assertions).toBe(
+                moved ? count : null,
+              );
               expect(tests.find((test) => test.name === "native")?.assertions).toBeNull();
             }
             expect(verdict.weakening).toContainEqual(
               expect.objectContaining({
                 rule: "assertions_removed",
-                severity: "error",
+                severity: moved ? "error" : "warning",
                 test: "supported",
               }),
             );
@@ -322,13 +321,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         expect(
           result.tests.map((test) => test.assertions),
           name,
-        ).toEqual(
-          name === "shared"
-            ? [null, 2]
-            : name === "afterAll"
-              ? [2, 1]
-              : result.tests.map(() => null),
-        );
+        ).toEqual(result.tests.map(() => null));
       }
     });
 
@@ -347,13 +340,13 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         state: "ok",
         tests: [
           { name: "first", assertions: null },
-          { name: "supported", assertions: 2 },
+          { name: "supported", assertions: null },
           { name: "second", assertions: null },
         ],
       });
     });
 
-    it("keeps a computed imported subject observable when its implementation is proven clean", () => {
+    it("masks a computed imported subject beside an unsupported sibling", () => {
       const repo = createRepo();
       repos.push(repo);
       repo.write(".gitignore", "node_modules/\n");
@@ -382,20 +375,20 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
       const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
       expect(verdict.census?.base).toMatchObject({
         state: "ok",
-        tests: [{ assertions: 2 }, { assertions: null }],
+        tests: [{ assertions: null }, { assertions: null }],
       });
       expect(verdict.census?.head).toMatchObject({
         state: "ok",
-        tests: [{ assertions: 1 }, { assertions: null }],
+        tests: [{ assertions: null }, { assertions: null }],
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
       expect(verdict.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertions_removed",
-          severity: "error",
+          severity: "warning",
           test: "supported",
           detail:
-            "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
+            "The test's static assertion loss was not corroborated by an observable runtime count drop.",
         }),
       );
     });
@@ -421,22 +414,23 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         p.write("helper.test.js", imports(runner) + source + supported);
         const result = p.census("helper.test.js");
         expect(result.state).toBe("ok");
-        expect(result.tests.map((test) => test.assertions)).toEqual([null, null, 2]);
+        expect(result.tests.map((test) => test.assertions)).toEqual([null, null, null]);
       }
     });
 
-    it("scopes mixed files only when other selected sources are also proven safe", () => {
+    it("masks mixed files while keeping other selected sources independent", () => {
       const p = project(runner);
       p.write("mixed.test.js", imports(runner) + supported + nativeTest(runner));
       p.write("safe.test.js", `${imports(runner)}test('other', () => expect(1).toBe(1));`);
       p.write("uncertain.test.js", `${imports(runner)}test('other', () => { String(1); });`);
       const safe = p.census("mixed.test.js", "safe.test.js");
       expect(safe.state).toBe("ok");
-      expect(safe.tests.find((test) => test.name === "supported")?.assertions).toBe(2);
+      expect(safe.tests.find((test) => test.name === "supported")?.assertions).toBeNull();
       expect(safe.tests.find((test) => test.name === "native")?.assertions).toBeNull();
+      expect(safe.tests.find((test) => test.name === "other")?.assertions).toBe(1);
       const uncertain = p.census("mixed.test.js", "uncertain.test.js");
       expect(uncertain.state).toBe("ok");
-      expect(uncertain.tests.find((test) => test.name === "supported")?.assertions).toBe(2);
+      expect(uncertain.tests.find((test) => test.name === "supported")?.assertions).toBeNull();
       expect(uncertain.tests.find((test) => test.name === "native")?.assertions).toBeNull();
     });
 
@@ -487,7 +481,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
     });
 
     it.skipIf(runner !== "vitest")(
-      "attributes local assertions with documented literal defineConfig wrappers",
+      "masks mixed files with documented literal defineConfig wrappers",
       () => {
         const p = project(runner);
         const runnerRequire = createRequire(path.join(packages.vitest as string, "package.json"));
@@ -510,20 +504,14 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           const head = p.census("wrapped.test.js");
           expect(base, module).toMatchObject({
             state: "ok",
-            tests: [{ assertions: 2 }, { assertions: null }],
+            tests: [{ assertions: null }, { assertions: null }],
           });
           expect(head, module).toMatchObject({
             state: "ok",
-            tests: [{ assertions: 1 }, { assertions: null }],
+            tests: [{ assertions: null }, { assertions: null }],
           });
-          expect(compareCensus(base, head, []), module).toContainEqual(
-            expect.objectContaining({
-              rule: "assertions_removed",
-              severity: "warning",
-              test: "supported",
-              detail:
-                "Executed assertions fell from 2 to 1. Static assertion loss could not be verified.",
-            }),
+          expect(compareCensus(base, head, []), module).not.toContainEqual(
+            expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
           );
           const syntheticProof: AssertionLossProof = {
             baseFile: "wrapped.test.js",
@@ -534,10 +522,10 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           expect(compareCensus(base, head, [], [syntheticProof]), module).toContainEqual(
             expect.objectContaining({
               rule: "assertions_removed",
-              severity: "error",
+              severity: "warning",
               test: "supported",
               detail:
-                "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
+                "The test's static assertion loss was not corroborated by an observable runtime count drop.",
             }),
           );
           rmSync(path.join(p.root, file));
@@ -733,7 +721,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
 
     for (const library of ["chai", "power-assert"] as const) {
       it.skipIf(!libraries[library])(
-        `handles a callback-local real ${library} import without losing its sibling`,
+        `masks siblings for a callback-local real ${library} import`,
         () => {
           const p = project(runner);
           const local =
@@ -749,7 +737,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             p.write("external.test.js", imports(runner) + source);
             const result = p.census("external.test.js");
             expect(result.state).toBe("ok");
-            expect(result.tests.find((test) => test.name === "supported")?.assertions).toBe(2);
+            expect(result.tests.find((test) => test.name === "supported")?.assertions).toBeNull();
             expect(result.tests.find((test) => test.name === "external")?.assertions).toBeNull();
           }
         },

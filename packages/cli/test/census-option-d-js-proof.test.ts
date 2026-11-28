@@ -518,7 +518,36 @@ describe("census facts from the JavaScript weakening scan", () => {
       (specifier) => modules[specifier] ?? null,
     );
 
-  it("keeps unsupported APIs and cached references local to their owning test", () => {
+  it("masks every test when an unsupported assertion API is referenced anywhere in the file", () => {
+    for (const reference of [
+      "import assert from 'node:assert/strict';",
+      "import { assert } from 'chai';",
+      "export * from 'power-assert';",
+      "function unused() { return require('node:assert'); }",
+      "function unused() { return import('chai'); }",
+      "function unused() { return import(`power-assert`); }",
+      "import { verify } from './assert.js';",
+      "test('loader', () => require('./cached.js'));",
+      "import { assert } from 'vitest';",
+      "import { should } from 'vitest';",
+      "import * as runner from 'vitest'; runner.chai;",
+    ]) {
+      const result = facts(`${reference}
+        describe('first', () => test('inside', () => expect(1).toBe(1)));
+        test('sibling', () => expect(1).toBe(1));`);
+      expect(
+        result?.tests.map((test) => test.unsupported),
+        reference,
+      ).toEqual(result?.tests.map(() => true));
+      expect(result?.tests.length, reference).toBeGreaterThanOrEqual(2);
+    }
+    const clean = facts(`import { verify } from './clean.js';
+      test('first', () => expect(verify()).toBe(1));
+      test('sibling', () => expect(1).toBe(1));`);
+    expect(clean?.tests.map((test) => test.unsupported)).toEqual([false, false]);
+  });
+
+  it("masks every test for a file-level unsupported API reference", () => {
     const result = facts(`import assert from 'node:assert';
       function check() { assert.strictEqual(1, 1); }
       test('owner', () => assert.strictEqual(1, 1));
@@ -530,20 +559,20 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect.objectContaining({ identity: '["owner"]', unsupported: true }),
       expect.objectContaining({ identity: '["passed"]', unsupported: true }),
       expect.objectContaining({ identity: '["passed function"]', unsupported: true }),
-      expect.objectContaining({ identity: '["shadowed"]', unsupported: false }),
-      expect.objectContaining({ identity: '["clean"]', unsupported: false }),
+      expect.objectContaining({ identity: '["shadowed"]', unsupported: true }),
+      expect.objectContaining({ identity: '["clean"]', unsupported: true }),
     ]);
     expect(result?.collectionUnsupported).toBe(true);
   });
 
-  it("distinguishes an imported helper's unsupported export from a clean helper", () => {
+  it("masks siblings when an imported helper references an unsupported API", () => {
     const result = facts(`import { verify as bad } from './assert.js';
       import { verify as good } from './clean.js';
       test('bad', () => bad());
       test('good', () => good());`);
     expect(result?.tests).toEqual([
       expect.objectContaining({ identity: '["bad"]', unsupported: true }),
-      expect.objectContaining({ identity: '["good"]', unsupported: false }),
+      expect.objectContaining({ identity: '["good"]', unsupported: true }),
     ]);
   });
 
@@ -579,7 +608,7 @@ describe("census facts from the JavaScript weakening scan", () => {
     const imported = "import { strictEqual } from 'node:assert';";
     const clean = facts(`${imported} test('clean', () => expect(1).toBe(1));`);
     expect(clean?.collectionUnsupported).toBe(true);
-    expect(clean?.tests[0]?.unsupported).toBe(false);
+    expect(clean?.tests[0]?.unsupported).toBe(true);
     const topLevel = facts(
       `${imported} strictEqual(1, 1); test('subject', () => expect(1).toBe(1));`,
     );
@@ -596,31 +625,31 @@ describe("census facts from the JavaScript weakening scan", () => {
       test('sibling', () => expect(1).toBe(1));`);
     expect(nested?.collectionUnsupported).toBe(true);
     expect(nested?.tests.map((test) => [test.identity, test.unsupported])).toEqual([
-      ['["outer","clean"]', false],
+      ['["outer","clean"]', true],
       ['["outer","inner","affected"]', true],
-      ['["sibling"]', false],
+      ['["sibling"]', true],
     ]);
   });
 
-  it("ignores inactive or shadowed should installers and lookalike properties", () => {
+  it("masks files that reference should even when the installer is inactive or shadowed", () => {
     const inactive = facts(`import { should as install } from 'chai';
       function unused() { install(); }
       const facade = { should: { equal() {} } };
       test('lookalike', () => facade.should.equal(1));
       test('shadowed', (install) => { install(); facade.should.equal(1); });`);
-    expect(inactive?.tests.map((test) => test.unsupported)).toEqual([false, false]);
+    expect(inactive?.tests.map((test) => test.unsupported)).toEqual([true, true]);
     const fromHelper = facts(`import './inactive.js';
       const facade = { should: { equal() {} } };
       test('lookalike', () => facade.should.equal(1));`);
-    expect(fromHelper?.tests[0]?.unsupported).toBe(false);
+    expect(fromHelper?.tests[0]?.unsupported).toBe(true);
     const active = facts(`import { should } from 'chai'; should();
       test('chai', () => (1).should.equal(1));
       test('computed chai', () => (1)['should'].equal(1));
       test('clean', () => expect(1).toBe(1));`);
-    expect(active?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    expect(active?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
   });
 
-  it("follows called one-hop Chai installer and helper aliases without tainting siblings", () => {
+  it("masks files that reference one-hop Chai installers and helpers", () => {
     for (const setup of [
       "import { should as install } from 'chai'; const activate = install; activate();",
       "import { should } from 'chai'; let activate = should; activate();",
@@ -634,29 +663,29 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         setup,
-      ).toEqual([true, false]);
+      ).toEqual([true, true]);
     }
     const dormant = facts(`import { value } from './install.js'; value();
       const facade = { should: { equal() {} } };
       test('lookalike', () => facade.should.equal(1));
       test('clean', () => expect(1).toBe(1));`);
-    expect(dormant?.tests.map((test) => test.unsupported)).toEqual([false, false]);
+    expect(dormant?.tests.map((test) => test.unsupported)).toEqual([true, true]);
     const helper = facts(`import { should } from 'chai'; should();
       import * as helper from './checks.js'; const run = helper.check;
       test('chai', () => run());
       test('clean', () => expect(helper.value()).toBe(1));
       test('shadowed', (run) => expect(run()).toBe(1));`);
-    expect(helper?.tests.map((test) => test.unsupported)).toEqual([true, false, false]);
+    expect(helper?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
     const localShadow = facts(`import { should } from 'chai';
       import { test, expect } from 'vitest'; should();
       function check() { (1).should.equal(1); }
       test('chai', () => check());
       test('shadowed', () => { const check = () => 1; expect(check()).toBe(1); });`);
-    expect(localShadow?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(localShadow?.tests.map((test) => test.unsupported)).toEqual([true, true]);
     expect(localShadow?.sourceWrites).toEqual([]);
   });
 
-  it("tracks possible test and hook installation without activating skipped or dormant code", () => {
+  it("masks Chai references regardless of test or hook installation", () => {
     for (const setup of [
       "test('activate', () => { const activate = should; activate(); });",
       "beforeAll(() => should());",
@@ -671,7 +700,7 @@ describe("census facts from the JavaScript weakening scan", () => {
         true,
       );
       expect(result?.tests.find((test) => test.identity === '["clean"]')?.unsupported, setup).toBe(
-        false,
+        true,
       );
     }
     for (const setup of [
@@ -690,9 +719,9 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.find((test) => test.identity === '["lookalike"]')?.unsupported,
         setup,
-      ).toBe(false);
+      ).toBe(true);
       expect(result?.tests.find((test) => test.identity === '["clean"]')?.unsupported, setup).toBe(
-        false,
+        true,
       );
     }
     for (const activation of ["beforeAll(() => should());", "test('activate', () => should());"]) {
@@ -707,12 +736,12 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.find((test) => test.identity === '["suite","lookalike"]')?.unsupported,
         activation,
-      ).toBe(false);
-      expect(result?.tests.find((test) => test.identity === '["clean"]')?.unsupported).toBe(false);
+      ).toBe(true);
+      expect(result?.tests.find((test) => test.identity === '["clean"]')?.unsupported).toBe(true);
     }
   });
 
-  it("scopes unsupported per-test hooks to their active suites", () => {
+  it("masks sibling suites when per-test hooks reference an unsupported API", () => {
     for (const hook of ["beforeEach", "aroundEach", "afterEach"]) {
       const result = facts(`import { ${hook} as setup } from 'vitest';
         describe('affected', () => {
@@ -730,12 +759,12 @@ describe("census facts from the JavaScript weakening scan", () => {
         hook,
       ).toBe(true);
       expect(result?.tests.find((test) => test.identity === '["sibling"]')?.unsupported, hook).toBe(
-        false,
+        true,
       );
     }
   });
 
-  it("masks only calling per-test hook scopes when an unsupported API is referenced", () => {
+  it("masks all hook scopes when an unsupported API is referenced", () => {
     for (const reference of [
       "import assert from 'node:assert/strict';",
       "test('load', () => require('node:assert/strict'));",
@@ -759,8 +788,8 @@ describe("census facts from the JavaScript weakening scan", () => {
           test('outside', () => expect(1).toBe(1));`);
         for (const [identity, unsupported] of [
           ['["calling","inside"]', true],
-          ['["empty","inside"]', false],
-          ['["outside"]', false],
+          ['["empty","inside"]', true],
+          ['["outside"]', true],
         ] as const) {
           expect(
             result?.tests.find((test) => test.identity === identity)?.unsupported,
@@ -771,7 +800,7 @@ describe("census facts from the JavaScript weakening scan", () => {
     }
   });
 
-  it("recognizes aliased runner hook registrations in both module formats", () => {
+  it("masks both module formats regardless of aliased hook registration", () => {
     for (const declaration of [
       "import { beforeEach as setup } from 'vitest';",
       "const { beforeEach: setup } = require('@jest/globals');",
@@ -783,7 +812,7 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         declaration,
-      ).toEqual([true, true, false]);
+      ).toEqual([true, true, true]);
     }
     const nested = facts(`test('load', () => require('node:assert/strict'));
       describe('affected', () => {
@@ -791,15 +820,15 @@ describe("census facts from the JavaScript weakening scan", () => {
         setup(() => touch()); test('inside', () => expect(1).toBe(1));
       });
       test('outside', () => expect(1).toBe(1));`);
-    expect(nested?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    expect(nested?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
     const shadowed = facts(`import { beforeEach as setup } from 'vitest';
       test('load', () => require('node:assert/strict'));
       describe('shadowed', () => { const setup = () => {}; setup(() => touch()); test('inside', () => expect(1).toBe(1)); });
       test('outside', () => expect(1).toBe(1));`);
-    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, false, false]);
+    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
   });
 
-  it("treats non-call hook references as opaque within their active lexical suite", () => {
+  it("masks the file for non-call hook registration forms", () => {
     for (const [declaration, reference] of [
       ["", "const setup = beforeEach; setup(() => touch());"],
       ["", "register(afterEach);"],
@@ -821,7 +850,7 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         `${declaration} ${reference}`,
-      ).toEqual([true, true, false]);
+      ).toEqual([true, true, true]);
     }
   });
 
@@ -843,7 +872,7 @@ describe("census facts from the JavaScript weakening scan", () => {
     }
   });
 
-  it("uses the lexical scope of opaque helper references without following calls", () => {
+  it("masks the file for opaque helper references without following calls", () => {
     const result = facts(`test('load', () => require('node:assert/strict'));
       describe('outer', () => {
         const register = () => { const setup = beforeEach; setup(() => touch()); };
@@ -855,7 +884,7 @@ describe("census facts from the JavaScript weakening scan", () => {
         test('outside', () => expect(1).toBe(1));
       });
       test('sibling', () => expect(1).toBe(1));`);
-    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true, true, false]);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true, true, true]);
     const fileHelper = facts(`test('load', () => require('node:assert/strict'));
       function register() { const setup = beforeEach; setup(() => touch()); }
       describe('affected', () => { register(); test('inside', () => expect(1).toBe(1)); });
@@ -865,10 +894,10 @@ describe("census facts from the JavaScript weakening scan", () => {
       describe('clean', () => { const beforeEach = () => {};
         function register() { const setup = beforeEach; } register();
         test('inside', () => expect(1).toBe(1)); });`);
-    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, true]);
   });
 
-  it("ignores dormant, skipped, shadowed, and non-reference hook names", () => {
+  it("masks a mixed file regardless of dormant, skipped, or shadowed hook names", () => {
     const result = facts(`import * as runner from 'vitest';
       test('load', () => require('node:assert/strict'));
       function dormant() { beforeEach(() => touch()); }
@@ -895,28 +924,28 @@ describe("census facts from the JavaScript weakening scan", () => {
       test('outside', () => expect(1).toBe(1));`);
     expect(result?.tests.map((test) => test.unsupported)).toEqual([
       true,
-      false,
-      false,
-      false,
-      false,
-      false,
+      true,
+      true,
+      true,
+      true,
+      true,
     ]);
     const testBody = facts(`test('load', () => require('node:assert/strict'));
       test('body', () => { const setup = beforeEach; expect(1).toBe(1); });
       test('outside', () => expect(1).toBe(1));`);
-    expect(testBody?.tests.map((test) => test.unsupported)).toEqual([true, false, false]);
+    expect(testBody?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
     const rootShadowed = facts(`const beforeEach = () => {};
       test('load', () => require('node:assert/strict'));
       const setup = beforeEach; test('outside', () => expect(1).toBe(1));`);
-    expect(rootShadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(rootShadowed?.tests.map((test) => test.unsupported)).toEqual([true, true]);
     const rootHoisted = facts(`if (false) { var beforeEach = () => {}; }
       test('load', () => require('node:assert/strict'));
       const setup = beforeEach; test('outside', () => expect(1).toBe(1));`);
-    expect(rootHoisted?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(rootHoisted?.tests.map((test) => test.unsupported)).toEqual([true, true]);
     const nestedShadowed = facts(`test('load', () => require('node:assert/strict'));
       describe('clean', () => { { const beforeEach = () => {}; const setup = beforeEach; }
         test('inside', () => expect(1).toBe(1)); });`);
-    expect(nestedShadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(nestedShadowed?.tests.map((test) => test.unsupported)).toEqual([true, true]);
   });
 
   it("does not mask clean tests for unknown or indirect hook callbacks", () => {
@@ -938,7 +967,40 @@ describe("census facts from the JavaScript weakening scan", () => {
     }
   });
 
-  it("distinguishes direct TypeScript hook calls from cast hook references", () => {
+  it("keeps a non-assertion should property observable beside a dormant clean helper", () => {
+    const result = facts(`import { missing } from './clean.js';
+      function unused() { missing(); }
+      test('subject', () => {
+        const facade = { should: { equal() {} } };
+        facade.should.equal(1);
+        expect(1).toBe(1);
+      });`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([false]);
+  });
+
+  it("masks should attribution when a setup callback references Vitest should", () => {
+    const result = facts(`import { should } from 'vitest';
+      beforeEach(() => should());
+      test('subject', () => {
+        const facade = { should: { equal() {} } };
+        facade.should.equal(1);
+        expect(1).toBe(1);
+      });`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true]);
+  });
+
+  it("keeps a non-assertion should property observable beside an ordinary callback", () => {
+    const result = facts(`import * as helper from './clean.js';
+      [1].forEach(() => helper.missing());
+      test('subject', () => {
+        const facade = { should: { equal() {} } };
+        facade.should.equal(1);
+        expect(1).toBe(1);
+      });`);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([false]);
+  });
+
+  it("masks mixed TypeScript files for direct and cast hook references", () => {
     const source = `test('load', () => require('node:assert/strict'));
       describe('direct', () => {
         (beforeEach as typeof beforeEach)(() => {});
@@ -955,10 +1017,10 @@ describe("census facts from the JavaScript weakening scan", () => {
       });
       test('outside', () => expect(1).toBe(1));`;
     const result = scanCensusFacts(source, "/repo/sample.test.ts", "/repo", () => null);
-    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, false, true, true, false]);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true, true, true]);
   });
 
-  it("scopes namespace hook registrations and ignores shadowed namespaces", () => {
+  it("masks mixed files for namespace and shadowed hook registrations", () => {
     for (const declaration of [
       "import * as runner from 'vitest';",
       "const runner = require('@jest/globals');",
@@ -971,11 +1033,11 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         declaration,
-      ).toEqual([true, true, false, false]);
+      ).toEqual([true, true, true, true]);
     }
   });
 
-  it("recognizes global-object hook references and respects global-object shadows", () => {
+  it("masks mixed files for global-object hook references and shadows", () => {
     const result = facts(`test('load', () => require('node:assert/strict'));
       describe('globalThis', () => { const setup = globalThis.beforeEach;
         test('inside', () => expect(1).toBe(1)); });
@@ -993,19 +1055,19 @@ describe("census facts from the JavaScript weakening scan", () => {
       true,
       true,
       true,
-      false,
-      false,
-      false,
+      true,
+      true,
+      true,
     ]);
   });
 
-  it("treats computed runner hook references as opaque within their scope", () => {
+  it("masks mixed files for computed runner hook references", () => {
     const result = facts(`import * as runner from 'vitest';
       test('load', () => require('node:assert/strict'));
       describe('affected', () => { const name = 'beforeEach'; const setup = runner[name];
         test('inside', () => expect(1).toBe(1)); });
       test('outside', () => expect(1).toBe(1));`);
-    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
     const clean = facts(`import * as runner from 'vitest';
       const name = 'beforeEach'; const setup = runner[name];
       test('inside', () => expect(1).toBe(1));`);
@@ -1015,20 +1077,20 @@ describe("census facts from the JavaScript weakening scan", () => {
         test('inside', () => expect(1).toBe(1)); });
       describe('shadowed', () => { const globalThis = {}; const name = 'beforeEach';
         const setup = globalThis[name]; test('inside', () => expect(1).toBe(1)); });`);
-    expect(globals?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    expect(globals?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
   });
 
-  it("uses imported hook bodies for the conservative calling-hook rule", () => {
+  it("masks mixed files regardless of imported hook body", () => {
     const result = facts(`import { verify as calling } from './cached-pure-function.js';
       import { verify as noCall } from './clean.js';
       test('load', () => require('node:assert/strict'));
       describe('calling', () => { beforeEach(calling); test('inside', () => expect(1).toBe(1)); });
       describe('empty', () => { afterEach(noCall); test('inside', () => expect(1).toBe(1)); });
       test('outside', () => expect(1).toBe(1));`);
-    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, false, false]);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true, true]);
   });
 
-  it("scopes cached assertion hooks and conservatively includes shadowed calling hooks", () => {
+  it("masks cached assertion hooks while retaining an unsupported-free control", () => {
     for (const hook of ["beforeEach", "afterEach"]) {
       const isolated = facts(
         `describe('shadowed', () => { ${hook}(() => { const check = () => {}; check(); }); test('subject', () => expect(1).toBe(1)); });`,
@@ -1045,7 +1107,7 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         hook,
-      ).toEqual([true, true, true, false]);
+      ).toEqual([true, true, true, true]);
     }
   });
 
@@ -1057,7 +1119,7 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         result?.tests.map((test) => test.unsupported),
         kind,
-      ).toEqual([true, false]);
+      ).toEqual([true, true]);
     }
   });
 
@@ -1075,7 +1137,7 @@ describe("census facts from the JavaScript weakening scan", () => {
         expect(
           result?.tests.map((test) => test.unsupported),
           `${module}: ${callback}`,
-        ).toEqual([true, false]);
+        ).toEqual([true, true]);
       }
     }
     for (const [module, unsupported] of [
@@ -1088,51 +1150,52 @@ describe("census facts from the JavaScript weakening scan", () => {
       expect(
         clean?.tests.map((test) => test.unsupported),
         module,
-      ).toEqual([unsupported, false]);
+      ).toEqual([unsupported, unsupported]);
     }
     const isolated = facts(`import { verify } from './cached-pure-function.js';
       function implementation() { require('node:assert/strict').equal(1, 1); }
       describe('affected', () => { beforeEach(verify); test('subject', () => expect(1).toBe(1)); });
       test('sibling', () => expect(1).toBe(1));`);
-    expect(isolated?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(isolated?.tests.map((test) => test.unsupported)).toEqual([true, true]);
   });
 
-  it("recognizes an isolated afterAll load without excusing other unsupported uses", () => {
+  it("masks all tests for an afterAll unsupported assertion load", () => {
     const after = "afterAll(() => require('node:assert/strict').equal(1, 1));";
     const clean = "test('clean', () => expect(1).toBe(1));";
-    expect(facts(`${after} ${clean}`)?.onlyAfterAllUnsupported).toBe(true);
+    expect(facts(`${after} ${clean}`)?.tests.map((test) => test.unsupported)).toEqual([true]);
     expect(
-      facts(`${after} beforeEach(() => require('node:assert/strict').equal(1, 1)); ${clean}`)
-        ?.onlyAfterAllUnsupported,
-    ).toBe(false);
+      facts(
+        `${after} beforeEach(() => require('node:assert/strict').equal(1, 1)); ${clean}`,
+      )?.tests.map((test) => test.unsupported),
+    ).toEqual([true]);
     expect(
-      facts(`${after} test('unsupported', () => require('node:assert/strict').equal(1, 1));`)
-        ?.onlyAfterAllUnsupported,
-    ).toBe(false);
+      facts(
+        `${after} test('unsupported', () => require('node:assert/strict').equal(1, 1));`,
+      )?.tests.map((test) => test.unsupported),
+    ).toEqual([true]);
     const vitestShould = `import { should } from 'vitest'; should();
       afterAll(() => (1).should.equal(1));
       test('clean', () => expect(1).toBe(1));`;
-    expect(facts(vitestShould)?.onlyAfterAllUnsupported).toBe(true);
+    expect(facts(vitestShould)?.tests.map((test) => test.unsupported)).toEqual([true]);
     for (const hook of ["beforeEach(unknown);", "afterEach(helper.prepare);"]) {
       const mixed = facts(`${hook} ${vitestShould}`);
       expect(
         mixed?.tests.map((test) => test.unsupported),
         hook,
-      ).toEqual([false]);
-      expect(mixed?.onlyAfterAllUnsupported, hook).toBe(true);
+      ).toEqual([true]);
     }
   });
 
-  it("tracks destructured writes to shared assertion bindings without tainting shadows", () => {
+  it("masks destructured assertion writes and their siblings", () => {
     const result = facts(`let equal;
       test('owner', () => { ({ equal } = require('node:assert/strict')); equal(1, 1); });
       test('reuse', () => { equal(1, 1); expect(1).toBe(1); });
       test('clean', () => expect(1).toBe(1));`);
-    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, false]);
+    expect(result?.tests.map((test) => test.unsupported)).toEqual([true, true, true]);
     const shadowed = facts(`let equal;
       test('local', () => { let equal; ({ equal } = require('node:assert/strict')); equal(1, 1); });
       test('outer', () => { equal?.(); expect(1).toBe(1); });`);
-    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, false]);
+    expect(shadowed?.tests.map((test) => test.unsupported)).toEqual([true, true]);
   });
 
   it("records actual one-hop source writers without activating dormant functions", () => {

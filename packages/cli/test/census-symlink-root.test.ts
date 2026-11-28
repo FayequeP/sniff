@@ -108,7 +108,7 @@ describe("symlinked census roots", { timeout: 120_000 }, () => {
     expect(facts("assert-helper.mjs")).toMatchObject({
       tests: [
         { identity: JSON.stringify(["owner"]), unsupported: true },
-        { identity: JSON.stringify(["independent"]), unsupported: false },
+        { identity: JSON.stringify(["independent"]), unsupported: true },
       ],
       sourceWrites: [],
     });
@@ -118,7 +118,7 @@ describe("symlinked census roots", { timeout: 120_000 }, () => {
       state: "ok",
       tests: [
         { name: "owner", assertions: null },
-        { name: "independent", assertions: 1 },
+        { name: "independent", assertions: null },
       ],
     });
 

@@ -159,7 +159,7 @@ describe.each<Runner>(["vitest", "jest"])("%s literal table ownership", (runner)
       ["fixed", "test.each"],
       ["fixed", "it.each"],
       ["fixed", "describe.each"],
-    ])("marks every %s %s owner without hiding independent losses", (mode, owner) =>
+    ])("masks all rows beside a %s %s unsupported owner", (mode, owner) =>
       check(runner, mode, owner),
     );
   });
@@ -213,7 +213,7 @@ function check(
     ]),
   );
   expect(verdict, JSON.stringify({ runner, mode, owner, counts })).toMatchObject({
-    status: "fail",
+    status: owner ? "pass" : "fail",
     error: null,
     census: { base: { state: "ok" }, head: { state: "ok" } },
   });
@@ -223,16 +223,15 @@ function check(
       expected
         .map(({ name, shape }) => ({
           name,
-          assertions:
-            shape === "sibling"
-              ? (owner || lossShape === "sibling") && side === "head"
+          assertions: owner
+            ? null
+            : shape === "sibling"
+              ? lossShape === "sibling" && side === "head"
                 ? 1
                 : 2
-              : shape === owner
-                ? null
-                : owner || side === "base" || (lossShape && lossShape !== shape)
-                  ? 2
-                  : 1,
+              : side === "base" || (lossShape && lossShape !== shape)
+                ? 2
+                : 1,
         }))
         .sort(byName),
     );
@@ -245,7 +244,7 @@ function check(
     (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
   );
   expect(losses.map(({ test }) => test).sort()).toEqual(
-    (owner || lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
+    (owner ? [] : lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
   );
   for (const loss of losses) {
     expect(loss).toMatchObject({
@@ -268,10 +267,7 @@ function check(
       test: null,
     });
     expect([...(warnings[0]?.tests ?? [])].sort()).toEqual(
-      expected
-        .filter((test) => test.shape === owner)
-        .map((test) => test.name)
-        .sort(),
+      expected.map((test) => test.name).sort(),
     );
   }
 }
