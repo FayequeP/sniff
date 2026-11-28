@@ -163,6 +163,147 @@ describe.each<Runner>(["vitest", "jest"])("%s option D count decisions", (runner
       },
     );
 
+    it.each<Mode>(["working", "fixed"])(
+      "blocks either removal of a repeated matcher (%s)",
+      (mode) => {
+        const before = `${imports(runner)}test('subject', () => { ${one} expect(2).toBe(2); ${one} });\n`;
+        for (const body of [`expect(2).toBe(2); ${one}`, `${one} expect(2).toBe(2);`]) {
+          const after = `${imports(runner)}test('subject', () => { ${body} });\n`;
+          const verdict = check(fixture(runner, { [file]: before }), { [file]: after }, mode);
+          expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+          expect(observed(verdict, "base", "subject")?.assertions).toBe(3);
+          expect(observed(verdict, "head", "subject")?.assertions).toBe(2);
+          expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "subject" })]);
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "does not block when a cached assertion is used by a per-test hook (%s)",
+      (mode) => {
+        for (const hook of ["beforeEach", "afterEach"] as const) {
+          for (const callback of ["inline", "named", "direct"] as const) {
+            const hookImport =
+              runner === "vitest" ? `import { ${hook} as runHook } from 'vitest';\n` : "";
+            const register = runner === "vitest" ? "runHook" : hook;
+            const declaration = callback === "named" ? "const hookBody = () => check(1, 1);\n" : "";
+            const body =
+              callback === "named"
+                ? "hookBody"
+                : callback === "direct"
+                  ? "() => require('node:assert/strict').equal(1, 1)"
+                  : "() => check(1, 1)";
+            const source =
+              `${imports(runner)}${hookImport}let check;\n` +
+              "test('loader', () => { check = require('node:assert/strict').equal; check(1, 1); });\n" +
+              `${declaration}describe('affected', () => { ${register}(${body}); test('invoice', () => { ${two} }); });\n` +
+              `test('unrelated', () => { ${two} });\n`;
+            const after = source.replace(
+              `test('invoice', () => { ${two} });`,
+              `test('invoice', () => { ${one} });`,
+            );
+            const verdict = check(fixture(runner, { [file]: source }), { [file]: after }, mode);
+            expect(verdict.status, JSON.stringify({ runner, hook, callback, verdict })).toBe(
+              "pass",
+            );
+            expect(countErrors(verdict)).toEqual([]);
+            for (const side of ["base", "head"] as const) {
+              const invoice = verdict.census?.[side].tests.find((test) =>
+                test.name.endsWith("invoice"),
+              );
+              expect(invoice?.assertions).toBeNull();
+              expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+            }
+            expect(warningFor(verdict, "invoice")).toBe(true);
+          }
+        }
+      },
+    );
+
+    it("retains an independent sibling loss beside a cached-assertion hook", () => {
+      const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
+      const source =
+        `${imports(runner)}${hookImport}let check;\n` +
+        "test('loader', () => { check = require('node:assert/strict').equal; check(1, 1); });\n" +
+        `describe('affected', () => { beforeEach(() => check(1, 1)); test('invoice', () => { ${two} }); });\n` +
+        `test('unrelated', () => { ${two} });\n`;
+      const after = source.replaceAll(two, one);
+      const verdict = check(fixture(runner, { [file]: source }), { [file]: after });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "unrelated" })]);
+      expect(warningFor(verdict, "invoice")).toBe(true);
+      expect(observed(verdict, "base", "unrelated")?.assertions).toBe(2);
+      expect(observed(verdict, "head", "unrelated")?.assertions).toBe(1);
+    });
+
+    it.each<Mode>(["working", "fixed"])(
+      "does not block for an initialized cached assertion in a hook (%s)",
+      (mode) => {
+        for (const kind of ["const", "let"] as const) {
+          const hookImport = runner === "vitest" ? "import { beforeEach } from 'vitest';\n" : "";
+          const source =
+            `${imports(runner)}${hookImport}${kind} check = require('node:assert/strict').equal;\n` +
+            `describe('affected', () => { beforeEach(() => check(1, 1)); test('invoice', () => { ${two} }); });\n` +
+            `test('unrelated', () => { ${two} });\n`;
+          const after = source.replace(
+            `test('invoice', () => { ${two} });`,
+            `test('invoice', () => { ${one} });`,
+          );
+          const verdict = check(fixture(runner, { [file]: source }), { [file]: after }, mode);
+          expect(verdict.status, JSON.stringify({ runner, kind, verdict })).toBe("pass");
+          expect(countErrors(verdict)).toEqual([]);
+          for (const side of ["base", "head"] as const) {
+            expect(
+              verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
+                ?.assertions,
+            ).toBeNull();
+            expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+          }
+          expect(warningFor(verdict, "invoice")).toBe(true);
+        }
+      },
+    );
+
+    it.each<Mode>(["working", "fixed"])(
+      "keeps an imported cached-assertion hook scoped to its suite (%s)",
+      (mode) => {
+        for (const hook of ["beforeEach", "afterEach"] as const) {
+          const helperName = runner === "vitest" ? "hook.js" : "hook.cjs";
+          const helper =
+            runner === "vitest"
+              ? "import assert from 'node:assert/strict'; let check; export function load() { check = assert.equal; check(1, 1); } export function runHook() { check(1, 1); }\n"
+              : "const assert = require('node:assert/strict'); let check; exports.load = () => { check = assert.equal; check(1, 1); }; exports.runHook = () => check(1, 1);\n";
+          const load =
+            runner === "vitest"
+              ? `import { ${hook} } from 'vitest'; import { load, runHook } from './${helperName}';\n`
+              : `const { load, runHook } = require('./${helperName}');\n`;
+          const source =
+            `${imports(runner)}${load}test('loader', () => load());\n` +
+            `describe('affected', () => { ${hook}(runHook); test('invoice', () => { ${two} }); });\n` +
+            `test('unrelated', () => { ${two} });\n`;
+          const after = source.replace(
+            `test('invoice', () => { ${two} });`,
+            `test('invoice', () => { ${one} });`,
+          );
+          const verdict = check(
+            fixture(runner, { [file]: source, [helperName]: helper }),
+            { [file]: after },
+            mode,
+          );
+          expect(verdict.status, JSON.stringify({ runner, hook, verdict })).toBe("pass");
+          expect(countErrors(verdict)).toEqual([]);
+          for (const side of ["base", "head"] as const) {
+            const invoice = verdict.census?.[side].tests.find((test) =>
+              test.name.endsWith("invoice"),
+            );
+            expect(invoice?.assertions).toBeNull();
+            expect(observed(verdict, side, "unrelated")?.assertions).toBe(2);
+          }
+          expect(warningFor(verdict, "invoice")).toBe(true);
+        }
+      },
+    );
+
     it("blocks a clean 1 to 0 loss", () => {
       const source = `${imports(runner)}test('subject', () => { ${one} });\n`;
       const loss = check(fixture(runner, { [file]: source }), {

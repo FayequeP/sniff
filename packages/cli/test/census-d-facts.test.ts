@@ -552,6 +552,23 @@ describe("census runtime and static fact matching", () => {
     ]);
     expect([...matchCensusFacts(null, tests)]).toEqual([0, 1]);
   });
+
+  it("masks every duplicate of a runtime-flagged identity", () => {
+    for (let flags = 0; flags < 16; flags++) {
+      const tests = ["same", "same", "other", "other"].map((name, index) =>
+        test(name, index + 1, Boolean(flags & (1 << index))),
+      );
+      const runtimeOwners = new Set(
+        tests.filter((item) => item.unsupported).map((item) => item.identity),
+      );
+      for (const fallback of [null, facts([fact("same", 1), fact("other", 3)])]) {
+        const masks = matchCensusFacts(fallback, tests);
+        for (const [index, item] of tests.entries()) {
+          if (runtimeOwners.has(item.identity)) expect(masks.has(index)).toBe(true);
+        }
+      }
+    }
+  });
 });
 
 describe("real Vitest census facts", { timeout: 30_000 }, () => {

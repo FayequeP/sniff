@@ -15,7 +15,7 @@ import {
 } from "../verdict.js";
 import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
 import { type Workspace, withCensusWorkspace } from "../workspace.js";
-import { assertionCountWarnings, compareCensus } from "./compare.js";
+import { assertionCountWarnings, compareCensus, matchCensus } from "./compare.js";
 import { runJsCensus } from "./js.js";
 import { resolveVitestRunnerIdentities } from "./js-attribution.js";
 import { runPytestCensus } from "./pytest.js";
@@ -48,6 +48,7 @@ export interface CensusResult {
   headTestFiles: Set<string>;
   unsafeToMutate: boolean;
   runnerIdentity: { base: Record<string, boolean>; head: Record<string, boolean> };
+  matches?: ReturnType<typeof matchCensus>;
 }
 
 export function runCensus(options: CensusOptions): CensusResult | undefined {
@@ -203,6 +204,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         head,
       };
       const findings: WeakeningFinding[] = [];
+      let matches: ReturnType<typeof matchCensus> | undefined;
       let error: VerdictError | null = null;
       const file =
         [
@@ -286,7 +288,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         error ??= { code: "census_unverified", message };
       }
       if (base.state === "ok" && head.state === "ok") {
-        const compared = compareCensus(base, head, options.files);
+        matches = matchCensus(base, head, options.files);
+        const compared = compareCensus(base, head, options.files, [], matches);
         findings.push(...compared);
         if (compared.some((finding) => finding.rule === "census_unverified")) {
           error = {
@@ -311,6 +314,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         headTestFiles: headFiles,
         unsafeToMutate: baseUnverified || headUnverified || configs.size > 0,
         runnerIdentity: { base: baseRunnerIdentity, head: headRunnerIdentity },
+        matches,
       };
     }),
   );

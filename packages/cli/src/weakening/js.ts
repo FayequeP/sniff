@@ -2873,17 +2873,17 @@ function hasOwnMatcherLoss(before: Counts, after: Counts): boolean {
     remaining.splice(index, 1);
   }
 
-  const excluded = new Set(remaining);
   const concise = Symbol();
-  const normalize = (value: unknown): unknown => {
+  const normalize = (value: unknown, excluded: ReadonlySet<Node>): unknown => {
     if (typeof value === "bigint") return ["<bigint>", value.toString()];
-    if (Array.isArray(value)) return value.filter((item) => !excluded.has(item)).map(normalize);
+    if (Array.isArray(value))
+      return value.filter((item) => !excluded.has(item)).map((item) => normalize(item, excluded));
     if (!value || typeof value !== "object") return value;
     if (excluded.has(value as Node)) return concise;
     return Object.fromEntries(
       Object.entries(value)
         .filter(([key]) => key !== "start" && key !== "end" && !SKIPPED_KEYS.has(key))
-        .map(([key, item]) => [key, normalize(item)]),
+        .map(([key, item]) => [key, normalize(item, excluded)]),
     );
   };
   const isNoop = (value: unknown): boolean => {
@@ -2907,7 +2907,7 @@ function hasOwnMatcherLoss(before: Counts, after: Counts): boolean {
     );
   };
   const equal = (old: unknown, next: unknown): boolean => {
-    if (old === concise) return isNoop(next);
+    if (old === concise) return next === concise || isNoop(next);
     if (Array.isArray(old) || Array.isArray(next))
       return (
         Array.isArray(old) &&
@@ -2926,7 +2926,10 @@ function hasOwnMatcherLoss(before: Counts, after: Counts): boolean {
     }
     return old === next;
   };
-  if (!equal(normalize(before.proofBody), normalize(after.proofBody))) return false;
+  const oldMatchers = new Set(before.lossMatchers);
+  const newMatchers = new Set(after.lossMatchers);
+  if (!equal(normalize(before.proofBody, oldMatchers), normalize(after.proofBody, newMatchers)))
+    return false;
 
   if (remaining.some((matcher) => matcher.type === "CallExpression")) return true;
   const outside = (tokens: ProofToken[], excluded: ReadonlySet<Node>) => {
@@ -2942,8 +2945,8 @@ function hasOwnMatcherLoss(before: Counts, after: Counts): boolean {
         .map((token) => token.text),
     );
   };
-  const oldTokens = outside(before.proofTokens, excluded);
-  return oldTokens !== null && oldTokens === outside(after.proofTokens, new Set());
+  const oldTokens = outside(before.proofTokens, oldMatchers);
+  return oldTokens !== null && oldTokens === outside(after.proofTokens, newMatchers);
 }
 
 function parseProof(
@@ -4823,7 +4826,6 @@ export function scanCensusFacts(
     fs: Set<string>;
     writers: Map<string, string>;
     locals: Map<string, Local>;
-    requests: Set<string>;
   };
   const unsupportedModule = (name: string) =>
     /^(?:(?:node:)?assert(?:\/strict)?|chai(?:\/.*)?|should(?:\/.*)?|power-assert(?:\/.*)?|@power-assert\/.*)$/.test(
@@ -4878,7 +4880,6 @@ export function scanCensusFacts(
     fs: new Set(),
     writers: new Map(),
     locals: new Map(),
-    requests: new Set(),
   });
   const add = (bindings: Bindings, name: string, module: string, member: string | null) => {
     if (
@@ -4907,6 +4908,8 @@ export function scanCensusFacts(
       bindings.locals.set(name, { request: module, member });
     }
   };
+  const global = emptyBindings();
+  const requests = new Set<string>();
   const collect = (node: Node, bindings: Bindings, skipTests: boolean, parent?: Node) => {
     if (skipTests && testBodies.has(node)) return;
     if (
@@ -4918,8 +4921,11 @@ export function scanCensusFacts(
     )
       return;
     if (node.type === "ImportDeclaration") {
-      if (node.source.value.startsWith("./") || node.source.value.startsWith("../"))
-        bindings.requests.add(node.source.value);
+      if (
+        bindings === global &&
+        (node.source.value.startsWith("./") || node.source.value.startsWith("../"))
+      )
+        requests.add(node.source.value);
       for (const specifier of node.specifiers) {
         const member =
           specifier.type === "ImportSpecifier"
@@ -4938,7 +4944,8 @@ export function scanCensusFacts(
       }
     } else if (node.type === "VariableDeclarator") {
       const module = request(node.init);
-      if (module?.startsWith("./") || module?.startsWith("../")) bindings.requests.add(module);
+      if (bindings === global && (module?.startsWith("./") || module?.startsWith("../")))
+        requests.add(module);
       if (module && node.id.type === "Identifier") add(bindings, node.id.name, module, null);
       else if (module && node.id.type === "ObjectPattern") {
         for (const property of node.id.properties) {
@@ -4957,9 +4964,26 @@ export function scanCensusFacts(
           }
         }
       } else if (node.id.type === "Identifier" && node.init) {
+        const access =
+          node.init.type === "MemberExpression" || node.init.type === "OptionalMemberExpression"
+            ? node.init
+            : null;
+        const direct = access && request(access.object);
         const path = memberPath(node.init);
         const root = path?.[0];
-        if (root && parent?.type === "VariableDeclaration") {
+        if (access && direct && unsupportedModule(direct)) {
+          const property = access.property;
+          add(
+            bindings,
+            node.id.name,
+            direct,
+            property.type === "Identifier" && !access.computed
+              ? property.name
+              : property.type === "StringLiteral"
+                ? property.value
+                : null,
+          );
+        } else if (root && parent?.type === "VariableDeclaration") {
           if (
             (path.length === 1 && bindings.installers.has(root)) ||
             (path.length === 2 &&
@@ -4983,18 +5007,8 @@ export function scanCensusFacts(
     }
     for (const child of children(node)) collect(child, bindings, skipTests, node);
   };
-  const global = emptyBindings();
   collect(program, global, true);
-  const scopedBindings = (fn: Fn, outer: Bindings): Bindings => {
-    const bindings: Bindings = {
-      assertions: new Set(outer.assertions),
-      installers: new Set(outer.installers),
-      chai: new Set(outer.chai),
-      fs: new Set(outer.fs),
-      writers: new Map(outer.writers),
-      locals: new Map(outer.locals),
-      requests: new Set(outer.requests),
-    };
+  const localNames = (fn: Fn): string[] => {
     const shadowed = fn.params.flatMap(parameterNames);
     if (fn.body.type === "BlockStatement")
       for (const statement of fn.body.body) {
@@ -5004,7 +5018,18 @@ export function scanCensusFacts(
         if (statement.type === "FunctionDeclaration" && statement.id)
           shadowed.push(statement.id.name);
       }
-    for (const name of shadowed) {
+    return shadowed;
+  };
+  const scopedBindings = (fn: Fn, outer: Bindings): Bindings => {
+    const bindings: Bindings = {
+      assertions: new Set(outer.assertions),
+      installers: new Set(outer.installers),
+      chai: new Set(outer.chai),
+      fs: new Set(outer.fs),
+      writers: new Map(outer.writers),
+      locals: new Map(outer.locals),
+    };
+    for (const name of localNames(fn)) {
       bindings.assertions.delete(name);
       bindings.installers.delete(name);
       bindings.chai.delete(name);
@@ -5107,7 +5132,7 @@ export function scanCensusFacts(
     }
     return null;
   };
-  for (const local of global.requests) {
+  for (const local of requests) {
     const module = helper(local);
     if (!module || installsShould(module.program, module.bindings, true)) globalShould = true;
   }
@@ -5212,20 +5237,94 @@ export function scanCensusFacts(
     return [...children(node)].some((child) => hookShould(child, bindings));
   };
   if (runnable.length > 0) globalShould ||= hookShould(program, global);
-  function unsupportedHelper(request: string, member: string | null, shouldActive: boolean) {
+  const sharedBindings = (body: Node): Set<string> => {
+    const shared = new Set<string>();
+    if (body.type === "Program") {
+      for (const statement of body.body) {
+        const declaration =
+          statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+        if (declaration?.type === "VariableDeclaration" && declaration.kind !== "const")
+          for (const item of declaration.declarations)
+            for (const name of parameterNames(item.id)) shared.add(name);
+      }
+    }
+    return shared;
+  };
+  function unsupportedHelper(
+    request: string,
+    member: string | null,
+    shouldActive: boolean,
+    hook = false,
+  ) {
     const module = helper(request);
     const target = module && helperExport(module.program, member);
-    return (
-      !module ||
-      !target ||
-      hasUnsupported(
+    if (!module || !target) return true;
+    if (!hook)
+      return hasUnsupported(
         target,
         module.bindings,
         false,
         shouldActive || installsShould(target, module.bindings),
         new Set(),
         new Map(),
+      );
+    const shared = sharedBindings(module.program);
+    const assertions = new Set(module.bindings.assertions);
+    const bindings = { ...module.bindings, assertions };
+    const functions = new Map<string, Fn | null>();
+    if (module.program.type === "Program")
+      for (const statement of module.program.body) {
+        const declaration =
+          statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+        if (declaration?.type === "FunctionDeclaration" && declaration.id)
+          define(functions, declaration.id.name, declaration);
+        if (declaration?.type === "VariableDeclaration")
+          for (const item of declaration.declarations)
+            if (
+              item.id.type === "Identifier" &&
+              (item.init?.type === "ArrowFunctionExpression" ||
+                item.init?.type === "FunctionExpression")
+            )
+              define(functions, item.id.name, item.init);
+      }
+    const writes = (node: Node, shadowed: ReadonlySet<string>) => {
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
       )
+        shadowed = new Set([...shadowed, ...localNames(node)]);
+      if (node.type === "AssignmentExpression") {
+        const names = parameterNames(node.left).filter(
+          (name) => shared.has(name) && !shadowed.has(name),
+        );
+        const local = node.right.type === "Identifier" && functions.get(node.right.name);
+        const ambiguous =
+          node.right.type === "Identifier" && functions.has(node.right.name) && !local;
+        if (
+          names.length &&
+          (ambiguous ||
+            hasUnsupported(
+              local ? local.body : node.right,
+              bindings,
+              false,
+              shouldActive,
+              new Set(),
+              functions,
+            ))
+        )
+          for (const name of names) assertions.add(name);
+      }
+      for (const child of children(node)) writes(child, shadowed);
+    };
+    writes(module.program, new Set());
+    return hasUnsupported(
+      target,
+      bindings,
+      false,
+      shouldActive || installsShould(target, bindings),
+      new Set(),
+      new Map(),
     );
   }
   const hasUnsupported = (
@@ -5236,6 +5335,7 @@ export function scanCensusFacts(
     contexts: ReadonlySet<string> = new Set(),
     localFunctions: ReadonlyMap<string, Fn | null> = scannedFunctions,
     parent?: Node,
+    hook = false,
   ): boolean => {
     if (node.type === "Identifier") {
       const property =
@@ -5266,7 +5366,16 @@ export function scanCensusFacts(
         if (
           !followLocal ||
           !fn ||
-          hasUnsupported(fn.body, bindings, false, shouldActive, contexts, localFunctions)
+          hasUnsupported(
+            fn.body,
+            bindings,
+            false,
+            shouldActive,
+            contexts,
+            localFunctions,
+            undefined,
+            hook,
+          )
         )
           return true;
       }
@@ -5295,7 +5404,14 @@ export function scanCensusFacts(
       if (root && bindings.locals.has(root)) {
         if (!followLocal) return true;
         const binding = bindings.locals.get(root) as Local;
-        if (unsupportedHelper(binding.request, binding.member ?? path?.[1] ?? null, shouldActive))
+        if (
+          unsupportedHelper(
+            binding.request,
+            binding.member ?? path?.[1] ?? null,
+            shouldActive,
+            hook,
+          )
+        )
           return true;
       }
       if (node.callee.type === "MemberExpression") {
@@ -5306,7 +5422,7 @@ export function scanCensusFacts(
           if (!followLocal) return true;
           const member =
             !first.computed && first.property.type === "Identifier" ? first.property.name : null;
-          if (!member || unsupportedHelper(local, member, shouldActive)) return true;
+          if (!member || unsupportedHelper(local, member, shouldActive, hook)) return true;
         }
       }
       if (root && localFunctions.has(root)) {
@@ -5314,7 +5430,16 @@ export function scanCensusFacts(
         if (
           !followLocal ||
           !fn ||
-          hasUnsupported(fn.body, bindings, false, shouldActive, contexts, localFunctions)
+          hasUnsupported(
+            fn.body,
+            bindings,
+            false,
+            shouldActive,
+            contexts,
+            localFunctions,
+            undefined,
+            hook,
+          )
         )
           return true;
       }
@@ -5347,7 +5472,16 @@ export function scanCensusFacts(
     )
       return true;
     return [...children(node)].some((child) =>
-      hasUnsupported(child, bindings, followLocal, shouldActive, contexts, localFunctions, node),
+      hasUnsupported(
+        child,
+        bindings,
+        followLocal,
+        shouldActive,
+        contexts,
+        localFunctions,
+        node,
+        hook,
+      ),
     );
   };
   const identities = (test: TestCase): string | null => {
@@ -5393,7 +5527,6 @@ export function scanCensusFacts(
         fs: new Set(global.fs),
         writers: new Map(global.writers),
         locals: new Map(global.locals),
-        requests: new Set(global.requests),
       };
     }
     if (test.counts?.proofBody) collect(test.counts.proofBody, bindings, false);
@@ -5539,44 +5672,72 @@ export function scanCensusFacts(
       const argument = node.arguments[0];
       const callback =
         argument?.type === "Identifier" ? scannedFunctions.get(argument.name) : argument;
+      const imported = argument?.type === "Identifier" && bindings.locals.get(argument.name);
       if (
         callback &&
         (callback.type === "FunctionDeclaration" ||
           callback.type === "FunctionExpression" ||
           callback.type === "ArrowFunctionExpression")
       ) {
+        const hookFunctions = new Map(scannedFunctions);
+        for (const name of localNames(callback)) hookFunctions.delete(name);
+        if (callback.body.type === "BlockStatement")
+          for (const statement of callback.body.body) {
+            if (statement.type === "FunctionDeclaration" && statement.id)
+              hookFunctions.set(statement.id.name, statement);
+            if (statement.type === "VariableDeclaration")
+              for (const declaration of statement.declarations)
+                if (
+                  declaration.id.type === "Identifier" &&
+                  (declaration.init?.type === "ArrowFunctionExpression" ||
+                    declaration.init?.type === "FunctionExpression")
+                )
+                  hookFunctions.set(declaration.id.name, declaration.init);
+          }
         if (
-          hasUnsupported(callback.body, scopedBindings(callback, bindings), true, possibleShould)
+          hasUnsupported(
+            callback.body,
+            scopedBindings(callback, bindings),
+            true,
+            possibleShould,
+            new Set(),
+            hookFunctions,
+            undefined,
+            true,
+          )
         ) {
           if (afterAllNames.has(node.callee.name)) afterAllUnsupported = true;
           else otherUnsupportedHook = true;
           if (eachHookNames.has(node.callee.name)) unsupportedHookScopes.add(scope);
         }
-      } else otherUnsupportedHook = true;
+      } else if (
+        !imported ||
+        unsupportedHelper(imported.request, imported.member, possibleShould, true)
+      ) {
+        if (afterAllNames.has(node.callee.name)) afterAllUnsupported = true;
+        else otherUnsupportedHook = true;
+        if (eachHookNames.has(node.callee.name)) unsupportedHookScopes.add(scope);
+      }
     }
     for (const child of children(node)) inspectHooks(child, scope, bindings);
   };
   if (runnable.length > 0) inspectHooks(program, program, global);
-  for (const test of runnable) {
-    if (
-      !unsupportedHookScopes.has(program) &&
-      !test.chain.some(
-        (block) => block.suiteCallback && unsupportedHookScopes.has(block.suiteCallback),
+  const markHookScopes = () => {
+    for (const test of runnable) {
+      if (
+        !unsupportedHookScopes.has(program) &&
+        !test.chain.some(
+          (block) => block.suiteCallback && unsupportedHookScopes.has(block.suiteCallback),
+        )
       )
-    )
-      continue;
-    const key = test.chain.at(-1)?.registrationKey ?? `${test.line}:${test.id}`;
-    const fact = facts.get(key);
-    if (fact) fact.unsupported = true;
-  }
-  const shared = new Set<string>();
-  if (program.type === "Program") {
-    for (const statement of program.body) {
-      if (statement.type === "VariableDeclaration" && statement.kind !== "const")
-        for (const item of statement.declarations)
-          for (const name of parameterNames(item.id)) shared.add(name);
+        continue;
+      const key = test.chain.at(-1)?.registrationKey ?? `${test.line}:${test.id}`;
+      const fact = facts.get(key);
+      if (fact) fact.unsupported = true;
     }
-  }
+  };
+  markHookScopes();
+  const shared = sharedBindings(program);
   const escaped = new Set<string>();
   const findWrites = (node: Node, shadowed: ReadonlySet<string>) => {
     if (node.type === "AssignmentExpression")
@@ -5599,6 +5760,13 @@ export function scanCensusFacts(
         }
       findWrites(body, shadowed);
     }
+  }
+  if (escaped.size > 0 && runnable.length > 0) {
+    inspectHooks(program, program, {
+      ...global,
+      assertions: new Set([...global.assertions, ...escaped]),
+    });
+    markHookScopes();
   }
   const referencesEscaped = (node: Node, parent?: Node): boolean => {
     if (
@@ -5962,7 +6130,7 @@ export function scanCensusFacts(
     }
     collectWrites(body, all, file, true, filenameShadowed, available, true);
   }
-  for (const request of global.requests) {
+  for (const request of requests) {
     const module = helper(request);
     if (!module) unknownWrite = true;
     else
@@ -5981,7 +6149,7 @@ export function scanCensusFacts(
     unknownRegistrations,
     collectionUnsupported:
       collectionImport(program) ||
-      [...global.requests].some((request) => {
+      [...requests].some((request) => {
         const module = helper(request);
         return module ? collectionImport(module.program) : false;
       }),

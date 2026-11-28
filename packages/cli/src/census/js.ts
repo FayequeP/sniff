@@ -368,15 +368,6 @@ function runVitest(
           test.nativeAssertionDuringTest || (test.status === "passed" && test.assertions === null),
       })),
     );
-    const runtimeOwners = new Set(
-      fileTests
-        .filter(
-          (test) =>
-            test.nativeAssertionDuringTest ||
-            (test.status === "passed" && test.assertions === null),
-        )
-        .map((test) => test.identity),
-    );
     const unobservable =
       fileTests.some((test) => test.fileUnobservable) ||
       !source ||
@@ -395,12 +386,7 @@ function runVitest(
         identity: test.identity,
         status: test.status,
         assertions:
-          unobservable ||
-          masks.has(index) ||
-          runtimeOwners.has(test.identity) ||
-          test.status !== "passed"
-            ? null
-            : test.assertions,
+          unobservable || masks.has(index) || test.status !== "passed" ? null : test.assertions,
         line: test.line,
       });
     }
