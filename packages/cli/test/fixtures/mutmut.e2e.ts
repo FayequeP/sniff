@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { computeDiff } from "../../src/diff.js";
 import { runMutmut } from "../../src/engines/mutmut.js";
 import { renderFixPrompt } from "../../src/prompt.js";
 import { renderMarkdown, renderText } from "../../src/render.js";
@@ -71,6 +72,18 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     );
     console.info(`${name}: ${verdict.durationMs} ms`);
     return verdict;
+  }
+
+  function expectRedEngineFailure(fromHead = false): void {
+    if (!fixture) throw new Error("No fixture repo");
+    const { repo, base, head } = fixture;
+    const diff = computeDiff({ cwd: repo.dir, base: fromHead ? head : base, head: "HEAD" });
+    const files = diff.files.filter(
+      (file) => file.path.startsWith("app/") && file.path.endsWith(".py"),
+    );
+    expect(files.map((file) => file.path)).toEqual([fromHead ? "app/noop.py" : "app/pricing.py"]);
+    const result = runMutmut({ root: repo.dir, projectDir: repo.dir, files });
+    expect(result.error?.code).toBe("engine_failed");
   }
 
   it("py-pytest-weak: survivors match expected.json and module-level lines are skipped", async () => {
@@ -165,7 +178,9 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
       "tests/test_broken.py": "def test_broken():\n    assert False\n",
     });
     expect(verdict.status).toBe("error");
-    expect(verdict.error?.code).toBe("engine_failed");
+    expect(verdict.error?.code).toBe("test_failed");
+    expect(verdict.census?.head.state).toBe("failed");
+    expectRedEngineFailure();
   });
 
   it("fails closed when the suite is red and the only touched function has no mutants", () => {
@@ -178,7 +193,9 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
       true,
     );
     expect(verdict.status).toBe("error");
-    expect(verdict.error?.code).toBe("engine_failed");
+    expect(verdict.error?.code).toBe("test_failed");
+    expect(verdict.census?.head.state).toBe("failed");
+    expectRedEngineFailure(true);
   });
 
   it("runs mutmut from the interpreter it version-checked, not from PATH", () => {

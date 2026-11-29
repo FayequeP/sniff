@@ -6,8 +6,10 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- tests/test_calc.py:8 — assertions_removed (error): assertions fell from 2 to 1
+- tests/test_calc.py:8 — assertions_removed (error): Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.
   Test: tests/test_calc.py (dynamic test name)
 
 Verify
-- None reported.
+- tests/test_calc.py:8 — assertions_removed (warning): assertions fell from 2 to 1
+  Test: tests/test_calc.py (dynamic test name)
+- tests/test_calc.py:16 — assertion_count_unverified (warning): ASSERTION_CONTRACT: Unobservable assertion counts were observed on the base and head sides. The listed executed tests have counts that could not be observed reliably or attributed to a test; unsupported assertion access, uncertain ownership, runner count limitations, or source-integrity barriers may be responsible. Assertion loss cannot be verified from an unobservable count.

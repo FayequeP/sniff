@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { buildVerdict, Verdict } from "../src/verdict.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 function check(base: string, head: string) {
@@ -580,7 +580,7 @@ describe("certainty-based weakening comparisons", () => {
       repo.write("example.test.js", headText);
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const verdict = checkStaticJs({ cwd: repo.dir, base, head });
         expect(Verdict.safeParse(verdict).success).toBe(true);
         expect(verdict.status).toBe("pass");
         expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toEqual(rules);

@@ -1,3 +1,6 @@
+import { mkdirSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
 import { buildVerdict } from "../src/verdict.js";
@@ -41,21 +44,56 @@ describe("roundtable JS weakening regressions", () => {
   });
 
   it.each([
-    test.replace("'case',", "'case',{skip:true},"),
-    "test.todo('later')",
-    "test.skip('other',()=>expect(2).toBe(2));",
-  ])("fails the real check for lost execution: %s", (head) => {
-    const repo = createRepo();
-    try {
-      repo.write("sample.test.js", test);
-      const base = repo.commit("base");
-      repo.write("sample.test.js", head);
-      repo.commit("head");
-      expect(runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false }).status).toBe("fail");
-    } finally {
-      repo.cleanup();
-    }
-  });
+    [test.replace("'case',", "'case',{skip:true},"), "case", "skipped", "test_skipped"],
+    ["test.todo('later')", "later", "todo", "test_deleted"],
+    ["test.skip('other',()=>expect(2).toBe(2));", "other", "skipped", "test_deleted"],
+  ])(
+    "fails the real check for lost execution: %s",
+    (head, name, status, rule) => {
+      const repo = createRepo();
+      try {
+        repo.write(".gitignore", "node_modules\n");
+        repo.write("package.json", JSON.stringify({ devDependencies: { vitest: "*" } }));
+        repo.write("vitest.config.mjs", "export default { test: { globals: true } };\n");
+        mkdirSync(join(repo.dir, "node_modules"), { recursive: true });
+        symlinkSync(
+          dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
+          join(repo.dir, "node_modules/vitest"),
+        );
+        repo.write("sample.test.js", test);
+        const base = repo.commit("base");
+        repo.write("sample.test.js", head);
+        repo.commit("head");
+        const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+        expect(verdict.status).toBe("fail");
+        expect(verdict.error).toBeNull();
+        expect(verdict.census).toMatchObject({
+          base: {
+            state: "ok",
+            tests: [
+              {
+                file: "sample.test.js",
+                name: "case",
+                runner: "vitest",
+                status: "passed",
+                assertions: 1,
+              },
+            ],
+          },
+          head: {
+            state: "ok",
+            tests: [{ file: "sample.test.js", name, runner: "vitest", status, assertions: null }],
+          },
+        });
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({ file: "sample.test.js", rule, severity: "error" }),
+        );
+      } finally {
+        repo.cleanup();
+      }
+    },
+    30_000,
+  );
 
   it("keeps a running replacement ambiguous rather than failing", () => {
     expect(check(test, "test('other',()=>expect(2).toBe(2));")).toEqual({

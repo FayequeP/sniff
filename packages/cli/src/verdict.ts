@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { errorGuidance } from "./presentation.js";
-import { redactSecrets, TRUNCATED } from "./redact.js";
+import { REDACTED, redactSecrets, TRUNCATED } from "./redact.js";
 import { VERSION } from "./version.js";
 
 const count = z.int().nonnegative();
@@ -8,16 +8,26 @@ const lineNumber = z.int().positive();
 const rate = z.number().min(0).max(1);
 
 export const STATUSES = ["pass", "fail", "skipped", "error", "budget_exceeded"] as const;
-export const ERROR_CODES = ["engine_missing", "engine_failed", "budget_exceeded", "git"] as const;
+export const ERROR_CODES = [
+  "engine_missing",
+  "engine_failed",
+  "budget_exceeded",
+  "git",
+  "census_unverified",
+  "test_failed",
+] as const;
 export const RULES = [
   "test_file_deleted",
   "test_deleted",
   "test_skipped",
+  "test_todo",
   "test_focused",
   "assertions_removed",
+  "assertion_count_unverified",
   "assertion_loosened",
   "no_assertions",
   "test_config_changed",
+  "census_unverified",
   "test_parse_failed",
   "weakening_unverified",
 ] as const;
@@ -47,6 +57,7 @@ export const WeakeningFinding = z.object({
   file: z.string(),
   line: lineNumber,
   test: z.string().nullable(),
+  tests: z.array(z.string()).optional().describe("Affected test names for a file-level warning."),
   detail: z.string(),
 });
 
@@ -59,6 +70,76 @@ export const Skipped = z.object({
 export const VerdictError = z.object({
   code: z.enum(ERROR_CODES),
   message: z.string(),
+});
+
+const CensusTest = z.object({
+  file: z.string(),
+  name: z.string(),
+  identity: z.string().optional(),
+  runner: z.enum(["vitest", "jest", "pytest"]).optional(),
+  status: z.enum(["passed", "failed", "skipped", "todo"]),
+  assertions: count.nullable(),
+  line: lineNumber.nullable(),
+});
+
+const CensusRun = z.object({
+  tests: z.array(CensusTest),
+  focused: z.array(
+    z.object({
+      file: z.string(),
+      name: z.string().nullable(),
+      identity: z.string().optional(),
+      runner: z.enum(["vitest", "jest", "pytest"]).optional(),
+      line: lineNumber.nullable(),
+    }),
+  ),
+  state: z.enum(["ok", "failed", "unverified"]),
+  reason: z.string().nullable(),
+  unverified: z.array(z.string()).optional(),
+});
+
+export const ASSERTION_CONTRACT = {
+  vitest: "expect",
+  jest: "expect",
+  pytest: "rewritten_assert",
+  otherAssertions: "advisory_only",
+  nullCount: "unobservable",
+  nullCountWarning: "per_file",
+  attribution: "static_runtime_corroboration",
+  comparison: "positive_base_only",
+} as const;
+
+export const Census = z.object({
+  assertionContract: z.object({
+    vitest: z.literal(ASSERTION_CONTRACT.vitest),
+    jest: z.literal(ASSERTION_CONTRACT.jest),
+    pytest: z.literal(ASSERTION_CONTRACT.pytest),
+    otherAssertions: z.literal(ASSERTION_CONTRACT.otherAssertions),
+    nullCount: z
+      .literal(ASSERTION_CONTRACT.nullCount)
+      .describe(
+        "A null count was not observed and is not zero; skipped and todo tests did not run.",
+      ),
+    nullCountWarning: z
+      .literal(ASSERTION_CONTRACT.nullCountWarning)
+      .optional()
+      .describe(
+        "One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs.",
+      ),
+    attribution: z
+      .literal(ASSERTION_CONTRACT.attribution)
+      .optional()
+      .describe(
+        "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory.",
+      ),
+    comparison: z
+      .literal(ASSERTION_CONTRACT.comparison)
+      .describe(
+        "A runtime count drop requires a positive observable base count and an observable head count.",
+      ),
+  }),
+  base: CensusRun,
+  head: CensusRun,
 });
 
 export const Verdict = z.object({
@@ -75,6 +156,7 @@ export const Verdict = z.object({
   score: Score,
   mutants: z.array(Mutant),
   weakening: z.array(WeakeningFinding),
+  census: Census.optional(),
   skipped: z.array(Skipped),
   error: VerdictError.nullable(),
   durationMs: count,
@@ -85,6 +167,7 @@ export type Mutant = z.infer<typeof Mutant>;
 export type WeakeningFinding = z.infer<typeof WeakeningFinding>;
 export type Skipped = z.infer<typeof Skipped>;
 export type VerdictError = z.infer<typeof VerdictError>;
+export type Census = z.infer<typeof Census>;
 export type Verdict = z.infer<typeof Verdict>;
 export type Status = Verdict["status"];
 
@@ -108,6 +191,7 @@ export interface StatusInput {
   error: VerdictError | null;
   threshold: number;
   failOnWeakening: boolean;
+  censusVerified?: boolean;
 }
 
 export function decideStatus({
@@ -116,11 +200,14 @@ export function decideStatus({
   error,
   threshold,
   failOnWeakening,
+  censusVerified,
 }: StatusInput): Status {
   if (error) return error.code === "budget_exceeded" ? "budget_exceeded" : "error";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
   if (score.killRate === null) {
-    return weakening.some((finding) => finding.severity !== "info") ? "pass" : "skipped";
+    return censusVerified || weakening.some((finding) => finding.severity !== "info")
+      ? "pass"
+      : "skipped";
   }
   return score.killRate < threshold ? "fail" : "pass";
 }
@@ -134,9 +221,41 @@ export interface VerdictInput {
   counts?: MutantCounts;
   mutants?: Mutant[];
   weakening?: WeakeningFinding[];
+  census?: Census;
   skipped?: Skipped[];
   error?: VerdictError | null;
   durationMs: number;
+}
+
+function redactIdentity(value: string): string | undefined {
+  const trimmed = value.trimStart();
+  const unescaped = value.replace(/\\+(?=["'`])/g, "");
+  const fallback =
+    value.includes("\\") &&
+    (/^(?:\[|\{|")/.test(trimmed) ||
+      /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/i.test(value) ||
+      (unescaped !== value && redactSecrets(unescaped) !== unescaped))
+      ? REDACTED
+      : undefined;
+  if (!trimmed.startsWith("[")) return fallback;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return fallback;
+    if (parsed.every((segment: unknown) => typeof segment === "string")) {
+      return JSON.stringify(parsed.map(redactSecrets));
+    }
+    if (
+      parsed.length === 2 &&
+      (parsed[0] === "test" || parsed[0] === "suite") &&
+      Array.isArray(parsed[1]) &&
+      parsed[1].every((segment: unknown) => typeof segment === "string")
+    ) {
+      return JSON.stringify([parsed[0], parsed[1].map(redactSecrets)]);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
 }
 
 export function serializeVerdict(verdict: Verdict, space?: number): string {
@@ -145,9 +264,10 @@ export function serializeVerdict(verdict: Verdict, space?: number): string {
     : verdict;
   return JSON.stringify(
     safeVerdict,
-    (_key, value: unknown) => {
+    (key, value: unknown) => {
       if (typeof value !== "string") return value;
-      const text = Array.from(redactSecrets(value));
+      const identity = key === "identity" ? redactIdentity(value) : undefined;
+      const text = Array.from(identity ?? redactSecrets(value));
       return text.length > 2_000
         ? `${text.slice(0, 2_000 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}`
         : text.join("");
@@ -178,11 +298,13 @@ export function buildVerdict(
       error,
       threshold,
       failOnWeakening: input.failOnWeakening ?? true,
+      censusVerified: input.census?.base.state === "ok" && input.census.head.state === "ok",
     }),
     threshold,
     score,
     mutants: input.mutants ?? [],
     weakening,
+    ...(input.census ? { census: input.census } : {}),
     skipped: input.skipped ?? [],
     error,
     durationMs: Math.max(0, Math.round(input.durationMs)),

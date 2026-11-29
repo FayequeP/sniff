@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
+import { installRealVitest } from "./helpers/real-vitest.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
@@ -42,6 +43,10 @@ describe("sniff hook", () => {
     });
 
   it.each(["claude", "codex"])("blocks once with the M7 prompt for %s", (client) => {
+    repo.git("checkout", "--", "src/a.test.ts");
+    installRealVitest(repo);
+    base = repo.commit("install the Vitest runner");
+    repo.write("src/a.test.ts", 'it.skip("works", () => { expect(1).toBe(1); });\n');
     const first = hook(client, JSON.stringify({ stop_hook_active: false }), ["--base", base]);
     expect(first.status, first.stderr).toBe(0);
     expect(JSON.parse(first.stdout)).toMatchObject({

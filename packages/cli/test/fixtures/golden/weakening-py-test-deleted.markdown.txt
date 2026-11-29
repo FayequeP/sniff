@@ -21,11 +21,13 @@ Surviving or uncovered mutants — add a test that kills each one:
 - None reported.
 
 Weakening errors — restore the test or justify the change:
-- tests/test_calc.py:13 test_deleted: test test_divide was removed and not moved to another changed test file
+- tests/test_calc.py:13 test_deleted: The test was present in the base census but absent at head.
   Test: tests/test_calc.py (dynamic test name)
 
 Verify warnings and informational findings:
-- None reported.
+- tests/test_calc.py:13 assertion_count_unverified (warning): ASSERTION_CONTRACT: Unobservable assertion counts were observed on the base and head sides. The listed executed tests have counts that could not be observed reliably or attributed to a test; unsupported assertion access, uncertain ownership, runner count limitations, or source-integrity barriers may be responsible. Assertion loss cannot be verified from an unobservable count.
+- tests/test_calc.py:13 test_deleted (warning): test test_divide was removed and not moved to another changed test file
+  Test: tests/test_calc.py (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".</pre>
 </details>
@@ -34,8 +36,10 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - None reported.
 
 ## Weakening errors
-- tests/test\_calc.py:13 — test\_deleted (error): test test\_divide was removed and not moved to another changed test file
+- tests/test\_calc.py:13 — test\_deleted (error): The test was present in the base census but absent at head.
   - Test: tests/test\_calc.py (dynamic test name)
 
 ## Verify
-- None reported.
+- tests/test\_calc.py:13 — assertion\_count\_unverified (warning): ASSERTION\_CONTRACT: Unobservable assertion counts were observed on the base and head sides. The listed executed tests have counts that could not be observed reliably or attributed to a test; unsupported assertion access, uncertain ownership, runner count limitations, or source-integrity barriers may be responsible. Assertion loss cannot be verified from an unobservable count.
+- tests/test\_calc.py:13 — test\_deleted (warning): test test\_divide was removed and not moved to another changed test file
+  - Test: tests/test\_calc.py (dynamic test name)

@@ -6,8 +6,9 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- src/math.test.ts:14 — test_skipped (error): it.skip added; 1 existing test no longer run
+- src/math.test.ts:14 — test_skipped (error): Previously passing test is skipped.
   Test: src/math.test.ts (dynamic test name)
 
 Verify
-- None reported.
+- src/math.test.ts:14 — test_skipped (warning): it.skip added; 1 existing test no longer run
+  Test: src/math.test.ts (dynamic test name)

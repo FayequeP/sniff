@@ -1,0 +1,958 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
+import { type Classification, isDefaultJsTest, isTestRunnerConfig } from "../classify.js";
+import { type ChangedFile, git } from "../diff.js";
+import {
+  ASSERTION_CONTRACT,
+  type Census,
+  type VerdictError,
+  type WeakeningFinding,
+} from "../verdict.js";
+import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
+import { type Workspace, withCensusWorkspace } from "../workspace.js";
+import { assertionCountWarnings, compareCensus, matchCensus } from "./compare.js";
+import { runJsCensus } from "./js.js";
+import { resolveVitestRunnerIdentities } from "./js-attribution.js";
+import { runPytestCensus } from "./pytest.js";
+import type { CensusRun } from "./types.js";
+
+type Classifier = (path: string) => Classification | undefined;
+type Runner = "vitest" | "jest" | "pytest";
+
+export interface CensusOptions {
+  root: string;
+  cwd: string;
+  base: string;
+  head: string;
+  workingTree: boolean;
+  files: readonly ChangedFile[];
+  classifyBase: Classifier;
+  classifyHead: Classifier;
+  discoverJsBase: boolean;
+  discoverJsHead: boolean;
+  matchesUnknownBase?: (path: string) => boolean;
+  matchesUnknownHead?: (path: string) => boolean;
+  budget?: RunBudget;
+}
+
+export interface CensusResult {
+  census: Census;
+  findings: WeakeningFinding[];
+  error: VerdictError | null;
+  baseTestFiles: Set<string>;
+  headTestFiles: Set<string>;
+  unsafeToMutate: boolean;
+  runnerIdentity: { base: Record<string, boolean>; head: Record<string, boolean> };
+  matches?: ReturnType<typeof matchCensus>;
+}
+
+export function runCensus(options: CensusOptions): CensusResult | undefined {
+  options.budget?.check();
+  const baseFiles = new Set<string>();
+  const headFiles = new Set<string>();
+  const baseCandidates: string[] = [];
+  const headCandidates: string[] = [];
+  const baseUnknown = new Set<string>();
+  const headUnknown = new Set<string>();
+  const baseExplicitUnknown = new Set<string>();
+  const headExplicitUnknown = new Set<string>();
+  const configs = new Set<string>();
+  for (const file of options.files) {
+    options.budget?.check();
+    const before = file.oldPath ?? file.path;
+    const baseConfig = isTestRunnerConfig(before);
+    const headConfig = isTestRunnerConfig(file.path);
+    if (baseConfig || headConfig) configs.add(file.path);
+    if (embeddedRunnerConfigChanged(options, file)) configs.add(file.path);
+    const baseClass = options.classifyBase(before);
+    const headClass = options.classifyHead(file.path);
+    if (
+      file.status !== "A" &&
+      (baseClass?.role === "test" || before.split("/").at(-1) === "conftest.py")
+    )
+      baseFiles.add(before);
+    else if (
+      file.status !== "A" &&
+      !baseConfig &&
+      options.discoverJsBase &&
+      baseClass?.role === "source" &&
+      baseClass.language !== "py"
+    )
+      baseCandidates.push(before);
+    else if (
+      file.status !== "A" &&
+      !baseConfig &&
+      !baseClass &&
+      (options.matchesUnknownBase?.(before) ||
+        (options.discoverJsBase && !isEmbeddedMetadata(before)))
+    ) {
+      if (options.matchesUnknownBase?.(before)) baseExplicitUnknown.add(before);
+      else {
+        baseCandidates.push(before);
+        baseUnknown.add(before);
+      }
+    }
+    if (
+      file.status !== "D" &&
+      (headClass?.role === "test" || file.path.split("/").at(-1) === "conftest.py")
+    )
+      headFiles.add(file.path);
+    else if (
+      file.status !== "D" &&
+      !headConfig &&
+      options.discoverJsHead &&
+      headClass?.role === "source" &&
+      headClass.language !== "py"
+    )
+      headCandidates.push(file.path);
+    else if (
+      file.status !== "D" &&
+      !headConfig &&
+      !headClass &&
+      (options.matchesUnknownHead?.(file.path) ||
+        (options.discoverJsHead && !isEmbeddedMetadata(file.path)))
+    ) {
+      if (options.matchesUnknownHead?.(file.path)) headExplicitUnknown.add(file.path);
+      else {
+        headCandidates.push(file.path);
+        headUnknown.add(file.path);
+      }
+    }
+  }
+  baseCandidates.splice(
+    0,
+    baseCandidates.length,
+    ...needsDiscovery(options.root, options.base, false, baseCandidates, options.budget),
+  );
+  headCandidates.splice(
+    0,
+    headCandidates.length,
+    ...needsDiscovery(
+      options.root,
+      options.head,
+      options.workingTree,
+      headCandidates,
+      options.budget,
+    ),
+  );
+  options.budget?.check();
+  if (
+    baseFiles.size === 0 &&
+    headFiles.size === 0 &&
+    baseCandidates.length === 0 &&
+    headCandidates.length === 0 &&
+    baseExplicitUnknown.size === 0 &&
+    headExplicitUnknown.size === 0 &&
+    configs.size === 0
+  )
+    return undefined;
+
+  const withSnapshot = <T>(head: string, workingTree: boolean, run: (at: Workspace) => T) =>
+    withCensusWorkspace(options.root, options.cwd, head, workingTree, run, options.budget);
+  return withSnapshot(options.base, false, (baseAt) =>
+    withSnapshot(options.head, options.workingTree, (headAt) => {
+      const {
+        evidence: base,
+        consideredFiles: baseConsidered,
+        discoveryUnverified: baseUnverified,
+        runnerIdentity: baseRunnerIdentity,
+      } = runSide(
+        baseAt,
+        baseFiles,
+        baseCandidates,
+        baseUnknown,
+        baseExplicitUnknown,
+        options.root,
+        options.budget,
+      );
+      const {
+        evidence: head,
+        consideredFiles: headConsidered,
+        discoveryUnverified: headUnverified,
+        runnerIdentity: headRunnerIdentity,
+      } = runSide(
+        headAt,
+        headFiles,
+        headCandidates,
+        headUnknown,
+        headExplicitUnknown,
+        options.root,
+        options.budget,
+      );
+      const fixtureChanged = options.files.some((changed) =>
+        [changed.oldPath ?? changed.path, changed.path].some(
+          (path) => path.split("/").at(-1) === "conftest.py",
+        ),
+      );
+      if (
+        base.state === "ok" &&
+        head.state === "ok" &&
+        !baseConsidered.size &&
+        !headConsidered.size &&
+        !fixtureChanged &&
+        configs.size === 0
+      )
+        return undefined;
+      const census: Census = {
+        assertionContract: ASSERTION_CONTRACT,
+        base,
+        head,
+      };
+      const findings: WeakeningFinding[] = [];
+      let matches: ReturnType<typeof matchCensus> | undefined;
+      let error: VerdictError | null = null;
+      const file =
+        [
+          ...headFiles,
+          ...baseFiles,
+          ...headCandidates,
+          ...baseCandidates,
+          ...headExplicitUnknown,
+          ...baseExplicitUnknown,
+          ...configs,
+        ][0] ?? ".";
+      if (base.state !== "ok") {
+        const message = `Base test census could not be verified: ${base.reason ?? "the test run was incomplete"}`;
+        findings.push({
+          rule: "census_unverified",
+          severity: "warning",
+          file,
+          line: 1,
+          test: null,
+          detail: message,
+        });
+        error = { code: "census_unverified", message };
+      }
+      if (head.state === "unverified" || head.unverified?.length) {
+        const message = `Head test census could not be verified: ${head.unverified?.join("; ") || head.reason || "the test run was incomplete"}`;
+        findings.push({
+          rule: "census_unverified",
+          severity: "warning",
+          file,
+          line: 1,
+          test: null,
+          detail: message,
+        });
+        error ??= { code: "census_unverified", message };
+      }
+      if (head.state === "failed") {
+        error = {
+          code: "test_failed",
+          message: `Head tests failed: ${head.reason ?? "see the test results"}`,
+        };
+      }
+      if (base.state === "ok" && head.state === "ok") {
+        for (const changed of options.files) {
+          const before = changed.oldPath ?? changed.path;
+          const isBaseTest = baseFiles.has(before);
+          const isHeadTest = headFiles.has(changed.path);
+          if (!isBaseTest && !isHeadTest) continue;
+          const fixture = [before, changed.path].some(
+            (path) => path.split("/").at(-1) === "conftest.py",
+          );
+          const noTests =
+            !base.tests.some((test) => test.file === before) &&
+            !head.tests.some((test) => test.file === changed.path);
+          const considered = baseConsidered.has(before) || headConsidered.has(changed.path);
+          if (!fixture && (!noTests || !considered)) continue;
+          const message = fixture
+            ? "A changed pytest fixture can affect unchanged test files outside the census scope."
+            : "The affected file contained no observed tests on either side; its effect on other files is unknown.";
+          findings.push({
+            rule: "census_unverified",
+            severity: "warning",
+            file: changed.path,
+            line: 1,
+            test: null,
+            detail: message,
+          });
+          error ??= { code: "census_unverified", message };
+        }
+      }
+      for (const config of configs) {
+        const message =
+          "A changed test runner configuration can affect unchanged test files outside the census scope.";
+        findings.push({
+          rule: "census_unverified",
+          severity: "warning",
+          file: config,
+          line: 1,
+          test: null,
+          detail: message,
+        });
+        error ??= { code: "census_unverified", message };
+      }
+      if (base.state === "ok" && head.state === "ok") {
+        matches = matchCensus(base, head, options.files);
+        const compared = compareCensus(base, head, options.files, [], matches);
+        findings.push(...compared);
+        if (compared.some((finding) => finding.rule === "census_unverified")) {
+          error = {
+            code: "census_unverified",
+            message: "Test identities could not be paired reliably.",
+          };
+        }
+      } else {
+        findings.push(...assertionCountWarnings(base, head, options.files));
+        if (base.state === "ok" && head.focused.length > 0) {
+          findings.push(
+            ...compareCensus({ ...base, tests: [] }, { ...head, tests: [] }, options.files),
+          );
+        }
+      }
+      options.budget?.check();
+      return {
+        census,
+        findings,
+        error,
+        baseTestFiles: baseFiles,
+        headTestFiles: headFiles,
+        unsafeToMutate: baseUnverified || headUnverified || configs.size > 0,
+        runnerIdentity: { base: baseRunnerIdentity, head: headRunnerIdentity },
+        matches,
+      };
+    }),
+  );
+}
+
+function isEmbeddedMetadata(path: string): boolean {
+  return ["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].includes(posix.basename(path));
+}
+
+function embeddedRunnerConfigChanged(options: CensusOptions, file: ChangedFile): boolean {
+  const beforePath = file.oldPath ?? file.path;
+  const beforeName = posix.basename(beforePath);
+  const afterName = posix.basename(file.path);
+  const names = new Set([beforeName, afterName]);
+  if (!["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].some((name) => names.has(name))) {
+    return false;
+  }
+  try {
+    const before =
+      file.status === "A"
+        ? ""
+        : git(options.root, ["show", `${options.base}:${beforePath}`], options.budget);
+    const after =
+      file.status === "D"
+        ? ""
+        : options.workingTree
+          ? readFileSync(join(options.root, file.path), "utf8")
+          : git(options.root, ["show", `${options.head}:${file.path}`], options.budget);
+    if (beforeName === "package.json" || afterName === "package.json") {
+      const select = (text: string) => {
+        if (!text) return { jest: null, scripts: {} };
+        const pkg = z
+          .object({
+            jest: z.unknown().optional(),
+            scripts: z.record(z.string(), z.unknown()).optional(),
+          })
+          .parse(JSON.parse(text));
+        const entries = Object.entries(pkg.scripts ?? {});
+        const hasRunner = entries.some(
+          ([, value]) => typeof value === "string" && /\b(?:vitest|jest)\b/.test(value),
+        );
+        const scripts = Object.fromEntries(
+          entries.filter(
+            ([name, value]) =>
+              (name === "test" && hasRunner) ||
+              (typeof value === "string" && /\b(?:vitest|jest)\b/.test(value)),
+          ),
+        );
+        return { jest: pkg.jest ?? null, scripts };
+      };
+      try {
+        return JSON.stringify(select(before)) !== JSON.stringify(select(after));
+      } catch {
+        return /\b(?:vitest|jest)\b/i.test(`${before}\n${after}`);
+      }
+    }
+    if (beforeName === "pyproject.toml" && afterName === "pyproject.toml") {
+      if (pytestTomlEvidence(before) === pytestTomlEvidence(after)) return false;
+    } else if (!/pytest/i.test(before) && !/pytest/i.test(after)) {
+      return false;
+    }
+    const script = `
+import json, sys
+name, before, after = json.load(sys.stdin)
+def select(text):
+    if not text: return None
+    if name == 'pyproject.toml':
+        try:
+            import tomllib
+        except ImportError:
+            import tomli as tomllib
+        return tomllib.loads(text).get('tool', {}).get('pytest')
+    import configparser
+    parser = configparser.RawConfigParser()
+    parser.read_string(text)
+    section = 'pytest' if name == 'tox.ini' else 'tool:pytest'
+    return dict(parser.items(section, raw=True)) if parser.has_section(section) else None
+print(json.dumps(select(before) != select(after)))
+`;
+    const result = spawnWithBudget(
+      "python3",
+      ["-I", "-c", script],
+      {
+        input: JSON.stringify([afterName === beforeName ? afterName : beforeName, before, after]),
+        encoding: "utf8",
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+        killSignal: "SIGKILL",
+      },
+      options.budget,
+    );
+    return Boolean(result.error || result.status !== 0 || result.stdout.trim() !== "false");
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
+    return true;
+  }
+}
+
+function pytestTomlEvidence(text: string): string {
+  const selected: string[] = [];
+  let section = "";
+  let content: string[] = [];
+  const addSection = () => {
+    if (
+      section === "tool.pytest" ||
+      section.startsWith("tool.pytest.") ||
+      (section === "tool" &&
+        content.some((line) => /^\s*["']?pytest["']?(?:\s*\.|\s*=)/.test(line))) ||
+      (!section &&
+        content.some((line) =>
+          /^\s*["']?tool["']?\s*(?:\.\s*["']?pytest["']?(?:\s*\.|\s*=)|=\s*\{[^\n]*["']?pytest["']?\s*=)/.test(
+            line,
+          ),
+        ))
+    ) {
+      selected.push(`[${section}]\n${content.join("\n").trim()}`);
+    }
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[{1,2}\s*([^\]]+)\s*\]{1,2}\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      addSection();
+      section = (header[1] ?? "").replace(/[\s"']/g, "");
+      content = [];
+    } else content.push(line.trimEnd());
+  }
+  addSection();
+  return selected.join("\n").trim();
+}
+
+function needsDiscovery(
+  root: string,
+  revision: string,
+  workingTree: boolean,
+  files: string[],
+  budget?: RunBudget,
+): string[] {
+  if (!files.length) return files;
+  try {
+    const tracked = new Map<string, string[]>();
+    if (!workingTree) {
+      for (const path of git(root, ["ls-tree", "-r", "--name-only", "-z", revision], budget).split(
+        "\0",
+      )) {
+        if (!path) continue;
+        const dir = posix.dirname(path);
+        const names = tracked.get(dir) ?? [];
+        names.push(posix.basename(path));
+        tracked.set(dir, names);
+      }
+    }
+    const cache = new Map<string, boolean>();
+    return files.filter((file) => {
+      budget?.check();
+      if (isDefaultJsTest(file)) return true;
+      for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
+        if (!cache.has(dir)) {
+          const names = workingTree
+            ? existsSync(join(root, dir))
+              ? readdirSync(join(root, dir))
+              : []
+            : (tracked.get(dir) ?? []);
+          let uncertain = names.some(
+            (name) => isTestRunnerConfig(name) && !/^\.?pytest\.(?:ini|toml)$/.test(name),
+          );
+          if (names.includes("package.json")) {
+            try {
+              const packagePath = posix.join(dir, "package.json");
+              const text = workingTree
+                ? readFileSync(join(root, packagePath), "utf8")
+                : git(root, ["show", `${revision}:${packagePath}`], budget);
+              const pkg = z
+                .object({
+                  jest: z.unknown().optional(),
+                  scripts: z.record(z.string(), z.unknown()).optional(),
+                })
+                .parse(JSON.parse(text));
+              const script = pkg.scripts?.test;
+              uncertain ||=
+                pkg.jest !== undefined ||
+                (script !== undefined &&
+                  (typeof script !== "string" ||
+                    !/^\s*(?:vitest(?:\s+(?:run|--run))?|jest(?:\s+--runInBand)?)\s*$/.test(
+                      script,
+                    )));
+            } catch (error) {
+              if (error instanceof BudgetExceeded) throw error;
+              uncertain = true;
+            }
+          }
+          cache.set(dir, uncertain);
+        }
+        if (cache.get(dir)) return true;
+        if (dir === ".") return false;
+      }
+    });
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
+    return files;
+  }
+}
+
+function runSide(
+  at: Workspace,
+  files: Set<string>,
+  candidates: string[],
+  unsupported: Set<string>,
+  explicitUnsupported: Set<string>,
+  originRoot: string,
+  budget?: RunBudget,
+): {
+  evidence: CensusRun;
+  consideredFiles: Set<string>;
+  discoveryUnverified: boolean;
+  runnerIdentity: Record<string, boolean>;
+} {
+  const result: CensusRun = { tests: [], focused: [], state: "ok", reason: null };
+  const consideredFiles = new Set<string>();
+  const runnerIdentity: Record<string, boolean> = Object.create(null);
+  const groups = new Map<string, { runner: Runner; cwd: string; files: string[] }>();
+  const reasons: string[] = [];
+  let discoveryUnverified = false;
+  const mark = (state: CensusRun["state"], reason: string) => {
+    if (state === "failed" || result.state === "ok") result.state = state;
+    if (state === "unverified") {
+      result.unverified ??= [];
+      result.unverified.push(reason);
+    }
+    reasons.push(reason);
+  };
+  for (const file of explicitUnsupported) {
+    discoveryUnverified = true;
+    mark("unverified", `Configured test file ${file} has an unsupported extension.`);
+  }
+  const discoveries = new Map<
+    string,
+    { runner: "vitest" | "jest"; cwd: string; files: string[] }
+  >();
+  const discoveredProjects = new Map<string, { runner: "vitest" | "jest"; cwd: string }>();
+  const ambiguous = new Set<string>();
+  for (const file of candidates.sort()) {
+    budget?.check();
+    const project = findProject(at, file);
+    if (typeof project === "string") {
+      if (unsupported.has(file) && project.startsWith("Cannot identify a Vitest or Jest project")) {
+        continue;
+      }
+      discoveryUnverified = true;
+      mark("unverified", project);
+      continue;
+    }
+    const runner = project.runner;
+    if (runner !== "vitest" && runner !== "jest") continue;
+    const key = `${runner}\0${project.cwd}`;
+    const group = discoveries.get(key) ?? { runner, cwd: project.cwd, files: [] };
+    group.files.push(file);
+    discoveries.set(key, group);
+    if (inside(at.cwd, join(at.root, file))) {
+      const invocation = findProject(
+        at,
+        posix.join(relative(at.root, at.cwd).split(sep).join("/"), "__sniff_discovery__.js"),
+      );
+      if (typeof invocation === "string") {
+        if (!invocation.startsWith("Cannot identify a Vitest or Jest project")) {
+          discoveryUnverified = true;
+          mark("unverified", invocation);
+        }
+      } else if (invocation.runner !== "pytest") {
+        const invocationKey = `${invocation.runner}\0${invocation.cwd}`;
+        if (invocationKey !== key) {
+          const invocationGroup = discoveries.get(invocationKey) ?? {
+            runner: invocation.runner,
+            cwd: invocation.cwd,
+            files: [],
+          };
+          invocationGroup.files.push(file);
+          discoveries.set(invocationKey, invocationGroup);
+        }
+      }
+    }
+  }
+  for (const group of discoveries.values()) {
+    try {
+      for (const file of discoverJsFiles(at, group.cwd, group.runner, group.files, budget)) {
+        if (unsupported.has(file)) {
+          discoveryUnverified = true;
+          mark("unverified", `Discovered test file ${file} has an unsupported extension.`);
+          continue;
+        }
+        const previous = discoveredProjects.get(file);
+        if (previous && (previous.cwd !== group.cwd || previous.runner !== group.runner)) {
+          ambiguous.add(file);
+        } else {
+          discoveredProjects.set(file, { runner: group.runner, cwd: group.cwd });
+        }
+      }
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      discoveryUnverified = true;
+      mark("unverified", `${group.runner} discovery: ${(error as Error).message}`);
+    }
+  }
+  for (const file of ambiguous) {
+    discoveryUnverified = true;
+    mark("unverified", `Multiple runner projects discover ${file}.`);
+  }
+  for (const file of discoveredProjects.keys()) if (!ambiguous.has(file)) files.add(file);
+  for (const file of [...files].sort()) {
+    budget?.check();
+    const project = discoveredProjects.get(file) ?? findProject(at, file);
+    if (typeof project === "string") {
+      mark("unverified", project);
+      continue;
+    }
+    const key = `${project.runner}\0${project.cwd}`;
+    const group = groups.get(key) ?? { ...project, files: [] };
+    group.files.push(file);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    let run: CensusRun;
+    try {
+      const request = { root: at.root, cwd: group.cwd, files: group.files, originRoot, budget };
+      run =
+        group.runner === "pytest"
+          ? runPytestCensus(request)
+          : runJsCensus({ ...request, runner: group.runner });
+      const observed =
+        group.runner === "pytest"
+          ? (run as CensusRun & { consideredFiles?: string[] }).consideredFiles
+          : group.files;
+      for (const file of observed ?? []) consideredFiles.add(file);
+      if (group.runner === "vitest" && run.state === "ok") {
+        Object.assign(
+          runnerIdentity,
+          resolveVitestRunnerIdentities(
+            at.root,
+            group.cwd,
+            group.files.filter((file) => !ambiguous.has(file)),
+            budget,
+          ),
+        );
+      }
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      mark("unverified", `${group.runner}: ${(error as Error).message}`);
+      continue;
+    }
+    result.tests.push(...run.tests.map((test) => ({ ...test, runner: group.runner })));
+    result.focused.push(...run.focused.map((focus) => ({ ...focus, runner: group.runner })));
+    if (run.state !== "ok") mark(run.state, `${group.runner}: ${run.reason ?? "incomplete run"}`);
+    else if (run.reason) reasons.push(`${group.runner}: ${run.reason}`);
+  }
+  budget?.check();
+  result.reason = reasons.length ? reasons.join("; ") : null;
+  return { evidence: result, consideredFiles, discoveryUnverified, runnerIdentity };
+}
+
+const vitestDiscovery = `
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+let vitest;
+try {
+  const { createIsolatedVitest } = await import(pathToFileURL(input.helper).href);
+  vitest = await createIsolatedVitest(input.runner, input.scratch);
+  if (!Array.isArray(vitest.projects) || !vitest.projects.length) throw new Error('No Vitest projects');
+  for (const { config } of vitest.projects) {
+    if (config.testNamePattern || config.tagsFilter || config.shard || config.isolate === false ||
+        config.sequence?.hooks !== 'stack' ||
+        (config.sequence?.setupFiles && config.sequence.setupFiles !== 'list')) {
+      throw new Error('Unsupported Vitest selection or setup');
+    }
+  }
+  const specifications = await vitest.globTestSpecifications();
+  const wanted = new Set(input.files);
+  const selected = specifications.map(spec => spec.moduleId).filter(file => wanted.has(file));
+  await vitest.close();
+  vitest = undefined;
+  writeFileSync(input.output, JSON.stringify(selected));
+} catch {
+  if (vitest) await vitest.close().catch(() => {});
+  process.exitCode = 1;
+}
+`;
+
+function withDiscoveryScratch<T>(prefix: string, run: (directory: string) => T): T {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  let expired: BudgetExceeded | undefined;
+  try {
+    return run(directory);
+  } catch (error) {
+    if (error instanceof BudgetExceeded) expired = error;
+    throw error;
+  } finally {
+    removeScratch(directory, expired);
+  }
+}
+
+function removeScratch(directory: string, expired?: BudgetExceeded): void {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+  } catch (error) {
+    if (expired)
+      throw new BudgetExceeded(`${expired.message} Cleanup failed: ${(error as Error).message}`);
+    throw error;
+  }
+}
+
+function discoverJsFiles(
+  at: Workspace,
+  cwd: string,
+  runner: "vitest" | "jest",
+  files: string[],
+  budget?: RunBudget,
+): string[] {
+  try {
+    const physicalRoot = realpathSync(at.root);
+    for (const file of files) {
+      const absolute = join(at.root, file);
+      if (!inside(at.root, absolute) || realpathSync(absolute) !== join(physicalRoot, file)) {
+        throw new Error("Affected files must resolve to their snapshot paths");
+      }
+    }
+    const packagePath = join(cwd, "package.json");
+    if (existsSync(packagePath)) {
+      const pkg: unknown = JSON.parse(readFileSync(packagePath, "utf8"));
+      const parsed = z
+        .object({ scripts: z.record(z.string(), z.unknown()).optional() })
+        .safeParse(pkg);
+      if (!parsed.success) throw new Error("Cannot read the runner's package configuration");
+      const script = parsed.data.scripts?.test;
+      const supported =
+        runner === "vitest"
+          ? /^\s*vitest(?:\s+(?:run|--run))?\s*$/
+          : /^\s*jest(?:\s+--runInBand)?\s*$/;
+      if (script !== undefined && (typeof script !== "string" || !supported.test(script))) {
+        throw new Error("The test script's runner configuration cannot be determined safely");
+      }
+    }
+    const require = createRequire(packagePath);
+    let dependencyDir = cwd;
+    while (!existsSync(join(dependencyDir, "node_modules", runner, "package.json"))) {
+      if (dependencyDir === at.root || !inside(at.root, dependencyDir)) {
+        throw new Error(`The ${runner} dependency is not installed in the repository`);
+      }
+      dependencyDir = dirname(dependencyDir);
+    }
+    const packageFile = require.resolve(`${runner}/package.json`);
+    const pkg = z
+      .object({ version: z.string() })
+      .parse(JSON.parse(readFileSync(packageFile, "utf8")));
+    if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
+      throw new Error(`Unsupported ${runner} version for discovery`);
+    }
+    const absolute = new Map(files.map((file) => [join(physicalRoot, file), file]));
+    let selected: unknown;
+    if (runner === "vitest") {
+      selected = withDiscoveryScratch("sniff-discovery-", (directory) => {
+        const output = join(directory, "files.json");
+        const processResult = spawnWithBudget(
+          process.execPath,
+          ["--input-type=module", "-e", vitestDiscovery],
+          {
+            cwd,
+            input: JSON.stringify({
+              runner: require.resolve("vitest/node"),
+              files: [...absolute.keys()],
+              output,
+              helper: fileURLToPath(new URL("../../census/vitest-isolated.mjs", import.meta.url)),
+              scratch: directory,
+            }),
+            encoding: "utf8",
+            timeout: 120_000,
+            maxBuffer: 16 * 1024 * 1024,
+            killSignal: "SIGKILL",
+          },
+          budget,
+        );
+        if (processResult.error || processResult.status !== 0 || !existsSync(output)) {
+          throw new Error("Vitest configuration or file discovery could not be verified");
+        }
+        return JSON.parse(readFileSync(output, "utf8"));
+      });
+    } else {
+      const binary = require.resolve("jest/bin/jest");
+      selected = withDiscoveryScratch("sniff-jest-discovery-", (directory) => {
+        const run = (args: string[]) =>
+          spawnWithBudget(
+            process.execPath,
+            [binary, ...args, "--no-cache", `--cacheDirectory=${directory}`],
+            {
+              cwd,
+              encoding: "utf8",
+              timeout: 120_000,
+              maxBuffer: 16 * 1024 * 1024,
+              killSignal: "SIGKILL",
+            },
+            budget,
+          );
+        const shown = run(["--showConfig", "--runInBand"]);
+        if (shown.error || shown.status !== 0)
+          throw new Error("Jest configuration could not be loaded");
+        const config = z
+          .object({
+            configs: z
+              .array(
+                z.object({
+                  runner: z.string(),
+                  testRunner: z.string(),
+                  cacheDirectory: z.string(),
+                }),
+              )
+              .length(1),
+            globalConfig: z.object({
+              testNamePattern: z.unknown().optional(),
+              shard: z.unknown().optional(),
+              onlyChanged: z.unknown().optional(),
+              onlyFailures: z.unknown().optional(),
+              testResultsProcessor: z.unknown().optional(),
+              testSequencer: z.string(),
+              testPathPatterns: z.array(z.unknown()).optional(),
+              findRelatedTests: z.unknown().optional(),
+              changedFilesWithAncestor: z.unknown().optional(),
+              lastCommit: z.unknown().optional(),
+              watch: z.unknown().optional(),
+              watchAll: z.unknown().optional(),
+            }),
+          })
+          .parse(JSON.parse(shown.stdout));
+        const { testSequencer, testPathPatterns, ...selection } = config.globalConfig;
+        if (
+          !config.configs[0]?.runner.replaceAll("\\", "/").includes("/jest-runner/") ||
+          !config.configs[0]?.testRunner.replaceAll("\\", "/").includes("/jest-circus/") ||
+          config.configs[0]?.cacheDirectory !== directory ||
+          !testSequencer.replaceAll("\\", "/").includes("/@jest/test-sequencer/") ||
+          (testPathPatterns && testPathPatterns.length > 0) ||
+          Object.values(selection).some(Boolean)
+        ) {
+          throw new Error("Jest runner or selection configuration cannot be observed safely");
+        }
+        const listed = run(["--listTests", "--json", "--runInBand"]);
+        if (listed.error || listed.status !== 0) throw new Error("Jest file discovery failed");
+        return JSON.parse(listed.stdout);
+      });
+    }
+    const parsed = z.array(z.string()).safeParse(selected);
+    if (!parsed.success || parsed.data.some((file) => !isAbsolute(file))) {
+      throw new Error("The runner returned invalid file discovery evidence");
+    }
+    budget?.check();
+    return parsed.data.flatMap((file) => {
+      const match = absolute.get(file);
+      return match ? [match] : [];
+    });
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
+    if (
+      error instanceof Error &&
+      /^(?:Affected files|Cannot read|The test script|The (?:vitest|jest) dependency|Unsupported|Vitest configuration|Jest configuration|Jest runner|Jest file|The runner returned)/.test(
+        error.message,
+      )
+    ) {
+      throw error;
+    }
+    throw new Error("The runner or its discovery configuration could not be established");
+  }
+}
+
+function findProject(at: Workspace, file: string): { runner: Runner; cwd: string } | string {
+  const absolute = join(at.root, file);
+  let dir = dirname(absolute);
+  const isPython = file.endsWith(".py");
+  let hasViteConfig = false;
+  while (inside(at.root, dir)) {
+    if (isPython) {
+      const configs = Object.fromEntries(
+        PYTEST_CONFIGS.flatMap((name) => {
+          const path = join(dir, name);
+          return existsSync(path) ? [[name, readFileSync(path, "utf8")]] : [];
+        }),
+      );
+      if (hasPytestConfig(configs)) {
+        return { runner: "pytest", cwd: dir };
+      }
+    } else {
+      const packagePath = join(dir, "package.json");
+      let pkg: Record<string, unknown> = {};
+      if (existsSync(packagePath)) {
+        try {
+          const value: unknown = JSON.parse(readFileSync(packagePath, "utf8"));
+          if (!value || typeof value !== "object" || Array.isArray(value))
+            throw new Error("not an object");
+          pkg = value as Record<string, unknown>;
+        } catch {
+          return `Cannot read ${relative(at.root, packagePath)} to select a test runner.`;
+        }
+      }
+      const configs = (name: string) =>
+        ["js", "ts", "mjs", "cjs", "mts", "cts", "json"].some((ext) =>
+          existsSync(join(dir, `${name}.config.${ext}`)),
+        );
+      const hasVitestConfig = configs("vitest");
+      const hasJestConfig = configs("jest") || Boolean(pkg.jest);
+      hasViteConfig ||= configs("vite");
+      const scripts =
+        pkg.scripts && typeof pkg.scripts === "object"
+          ? (pkg.scripts as Record<string, unknown>)
+          : {};
+      const script = typeof scripts.test === "string" ? scripts.test : "";
+      const deps = {
+        ...(pkg.dependencies as object | undefined),
+        ...(pkg.devDependencies as object | undefined),
+      };
+      const hasVitest = hasVitestConfig || /\bvitest\b/.test(script) || "vitest" in deps;
+      const hasJest = hasJestConfig || /\bjest\b/.test(script) || "jest" in deps;
+      if (hasVitest && !hasJest) return { runner: "vitest", cwd: dir };
+      if (hasJest && !hasVitest) return { runner: "jest", cwd: dir };
+      if (hasVitest && hasJest) {
+        if (hasVitestConfig !== hasJestConfig)
+          return { runner: hasVitestConfig ? "vitest" : "jest", cwd: dir };
+        const scriptVitest = /\bvitest\b/.test(script);
+        const scriptJest = /\bjest\b/.test(script);
+        if (scriptVitest !== scriptJest)
+          return { runner: scriptVitest ? "vitest" : "jest", cwd: dir };
+        return `Cannot choose Vitest or Jest for ${file}; the project declares both.`;
+      }
+    }
+    if (dir === at.root) break;
+    dir = dirname(dir);
+  }
+  if (isPython) return { runner: "pytest", cwd: inside(at.cwd, absolute) ? at.cwd : at.root };
+  if (hasViteConfig)
+    return `Cannot establish a test runner for ${file}; a Vite configuration may define tests.`;
+  return `Cannot identify a Vitest or Jest project for ${file}.`;
+}
+
+function inside(root: string, path: string): boolean {
+  const local = relative(root, path);
+  return local === "" || (local !== ".." && !local.startsWith(`..${sep}`) && !isAbsolute(local));
+}

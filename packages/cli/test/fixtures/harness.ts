@@ -51,15 +51,43 @@ export function installFixtureDependencies(cwd: string, lockfile: string): void 
       .filter(([, version]) => typeof version === "string")
       .map(([name, version]) => `${name}@${version}`);
   } catch {}
-  const result = spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
-    cwd,
-    encoding: "utf8",
-    stdio: "ignore",
-  });
+  const result = spawnSync(
+    "npm",
+    ["ci", "--include=dev", "--no-audit", "--no-fund", "--loglevel=error"],
+    {
+      cwd,
+      encoding: "utf8",
+      stdio: "ignore",
+    },
+  );
   if (result.status === 0) return;
   throw new Error(
     `npm ci failed with exit status ${result.status ?? "unknown"}${pins.length ? `; pinned fixture dependencies: ${pins.join(", ")}` : ""}`,
   );
+}
+
+export function installFixtureRunner(cwd: string): void {
+  const lockfile = join(cwd, "package-lock.json");
+  if (existsSync(lockfile)) {
+    installFixtureDependencies(cwd, lockfile);
+    return;
+  }
+  if (!existsSync(join(cwd, "package.json"))) return;
+  const result = spawnSync(
+    "npm",
+    [
+      "install",
+      "--include=dev",
+      "--no-package-lock",
+      "--no-audit",
+      "--no-fund",
+      "--loglevel=error",
+    ],
+    { cwd, stdio: "ignore" },
+  );
+  if (result.status !== 0) {
+    throw new Error(`npm install failed with exit status ${result.status ?? "unknown"}`);
+  }
 }
 
 export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): FixtureRepo {
@@ -96,6 +124,21 @@ export function buildFixtureRepo(name: string, fixturesDir = FIXTURES_DIR): Fixt
   }
   const expected = JSON.parse(readFileSync(join(dir, "expected.json"), "utf8")) as Expected;
   return { repo, base, head, deleted, expected };
+}
+
+export function addFailingPytestBaseline(
+  fixture: Pick<FixtureRepo, "repo" | "base" | "head">,
+): void {
+  const { repo, base, head } = fixture;
+  repo.git("checkout", "-q", "--detach", base);
+  const file = "tests/test_subtotal.py";
+  repo.write(
+    file,
+    `${readFileSync(join(repo.dir, file), "utf8")}\nimport os\ndef test_private_diagnostic():\n    assert os.environ["SNIFF_TEST_SYNTHETIC_VALUE"] == "different"\n`,
+  );
+  fixture.base = repo.commit("add a failing pytest baseline");
+  repo.git("cherry-pick", head);
+  fixture.head = repo.git("rev-parse", "HEAD").trim();
 }
 
 export interface SniffRun {

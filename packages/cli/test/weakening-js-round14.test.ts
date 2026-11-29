@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const one = "expect(2).toBe(2);";
@@ -150,7 +150,7 @@ describe("round-fourteen weakening regressions", () => {
         repo.write("case.test.mjs", after);
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           const findings = verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`);
           if (["row loss", "skip rows"].includes(scenario)) {
             expect(verdict.status).toBe("fail");

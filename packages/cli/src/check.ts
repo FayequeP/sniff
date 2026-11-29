@@ -1,15 +1,25 @@
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { z } from "zod";
 import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget, spawnWithBudget } from "./budget.js";
-import { createClassifier } from "./classify.js";
+import { compareCensus } from "./census/compare.js";
+import { type CensusResult, runCensus } from "./census/index.js";
+import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { rememberSourceTitles } from "./source-titles.js";
-import { buildVerdict, type Verdict, type VerdictInput } from "./verdict.js";
+import { ASSERTION_CONTRACT, buildVerdict, type Verdict, type VerdictInput } from "./verdict.js";
+import type { AssertionLossProof } from "./weakening/assertion-loss.js";
 import { jsWeakening } from "./weakening/js.js";
-import { isPythonConfig, pythonWeakening } from "./weakening/py.js";
+import {
+  discover,
+  hasPytestConfig,
+  isCollected,
+  isPythonConfig,
+  PYTEST_CONFIGS,
+  pythonWeakening,
+} from "./weakening/py.js";
 import { withWorkspace } from "./workspace.js";
 
 export interface CheckOptions {
@@ -43,7 +53,9 @@ const deadline = BigInt(input.deadline);
 const budget = { deadline, check() { if (process.hrtime.bigint() >= deadline) throw new BudgetExceeded(); } };
 const classifications = new Map(input.classifications);
 try {
-  process.stdout.write(JSON.stringify({ findings: jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid) }));
+  const losses = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity);
+  process.stdout.write(JSON.stringify({ findings, losses }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -56,10 +68,16 @@ function javascriptWeakening(
   classify: ReturnType<typeof createClassifier>,
   workingTree: boolean,
   budget?: RunBudget,
-): ReturnType<typeof jsWeakening> {
+  runnerIdentity?: CensusResult["runnerIdentity"],
+): { findings: ReturnType<typeof jsWeakening>; losses: AssertionLossProof[] } {
   const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
   const git = new URL("../dist/diff.js", import.meta.url);
-  if (!budget) return jsWeakening(diff, classify, workingTree);
+  const losses: AssertionLossProof[] = [];
+  if (!budget)
+    return {
+      findings: jsWeakening(diff, classify, workingTree, budget, undefined, losses, runnerIdentity),
+      losses,
+    };
   let compiled = true;
   try {
     const dependencies = [
@@ -79,7 +97,11 @@ function javascriptWeakening(
   } catch {
     compiled = false;
   }
-  if (!compiled) return jsWeakening(diff, classify, workingTree, budget);
+  if (!compiled)
+    return {
+      findings: jsWeakening(diff, classify, workingTree, budget, undefined, losses, runnerIdentity),
+      losses,
+    };
   const paths = diff.files.flatMap((file) =>
     file.oldPath === undefined ? [file.path] : [file.oldPath, file.path],
   );
@@ -95,6 +117,7 @@ function javascriptWeakening(
         git: git.href,
         budgetModule: new URL("../dist/budget.js", import.meta.url).href,
         deadline: String(budget.deadline),
+        runnerIdentity,
         classifications: paths.map((path) => [path, classify(path)]),
       }),
       maxBuffer: 1 << 28,
@@ -106,13 +129,15 @@ function javascriptWeakening(
   }
   const result = JSON.parse(run.stdout) as {
     findings?: ReturnType<typeof jsWeakening>;
+    losses?: AssertionLossProof[];
     gitError?: string;
     budgetError?: string;
   };
   if (result.budgetError) throw new BudgetExceeded(result.budgetError);
   if (result.gitError) throw new GitError(result.gitError);
-  if (!result.findings) throw new Error("JavaScript analyzer returned invalid output");
-  return result.findings;
+  if (!result.findings || !Array.isArray(result.losses))
+    throw new Error("JavaScript analyzer returned invalid output");
+  return { findings: result.findings, losses: result.losses };
 }
 
 export function runCheck(options: CheckOptions): Verdict {
@@ -160,21 +185,98 @@ export function runCheck(options: CheckOptions): Verdict {
     });
   }
 
+  let census: ReturnType<typeof runCensus>;
   let stryker: ReturnType<typeof runStryker> | undefined;
   let mutmut: ReturnType<typeof runMutmut> | undefined;
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
   let jsFindings: ReturnType<typeof jsWeakening> = [];
+  let jsLosses: AssertionLossProof[] = [];
+  const pyLosses: AssertionLossProof[] = [];
   let budgetError: Verdict["error"] | undefined;
   let analyzerError: Verdict["error"] | undefined;
   try {
     budget?.check();
-    const classify = createClassifier(
-      options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined, budget),
-    );
+    const headGlobs =
+      options.testGlobs ?? readTestGlobs(diff.root, options.head ? diff.head : undefined, budget);
+    const baseGlobs = options.testGlobs ?? readTestGlobs(diff.root, diff.base, budget);
+    const headClassifier = createClassifier(headGlobs);
+    const baseClassifier = createClassifier(baseGlobs);
+    const headPython =
+      !headGlobs &&
+      diff.files.some(
+        (file) =>
+          headClassifier(file.path)?.language === "py" &&
+          headClassifier(file.path)?.role === "source",
+      );
+    const basePython =
+      !baseGlobs &&
+      diff.files.some(
+        (file) =>
+          baseClassifier(file.oldPath ?? file.path)?.language === "py" &&
+          baseClassifier(file.oldPath ?? file.path)?.role === "source",
+      );
+    const classify = headPython
+      ? withPytestFiles(diff.root, options.head ? diff.head : undefined, headClassifier, budget)
+      : headClassifier;
+    const classifyBase = basePython
+      ? withPytestFiles(diff.root, diff.base, baseClassifier, budget)
+      : baseClassifier;
+    try {
+      census = runCensus({
+        root: diff.root,
+        cwd: options.cwd,
+        base: diff.base,
+        head: diff.head,
+        workingTree: !options.head,
+        files: diff.files,
+        classifyBase,
+        classifyHead: classify,
+        discoverJsBase: !baseGlobs,
+        discoverJsHead: !headGlobs,
+        matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : undefined,
+        matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
+        budget,
+      });
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      const diagnostic = `Test census could not be verified: ${(error as Error).message}`;
+      const message = "Test census could not be verified; inspect local diagnostics.";
+      const missing = { tests: [], focused: [], state: "unverified" as const, reason: message };
+      const file = diff.files.find(
+        (entry) =>
+          classify(entry.path)?.role === "test" ||
+          classifyBase(entry.oldPath ?? entry.path)?.role === "test",
+      );
+      return complete({
+        ...common,
+        base: diff.base,
+        head: diff.head,
+        weakening: [
+          {
+            rule: "census_unverified",
+            severity: "warning",
+            file: file?.path ?? ".",
+            line: 1,
+            test: null,
+            detail: message,
+          },
+        ],
+        census: { assertionContract: ASSERTION_CONTRACT, base: missing, head: missing },
+        error: {
+          code: error instanceof GitError ? "git" : "census_unverified",
+          message: diagnostic,
+        },
+        durationMs: elapsed(),
+      });
+    }
+    budget?.check();
     const sources = diff.files.filter(
-      (file) => file.ranges.length > 0 && classify(file.path)?.role === "source",
+      (file) =>
+        file.ranges.length > 0 &&
+        classify(file.path)?.role === "source" &&
+        !census?.headTestFiles.has(file.path),
     );
-    const mutate = options.mutation !== false;
+    const mutate = options.mutation !== false && !census?.unsafeToMutate;
     const python = sources.filter((file) => classify(file.path)?.language === "py");
     const scripts = sources.filter((file) => !python.includes(file));
     const needsPythonWeakening = diff.files.some(
@@ -192,10 +294,13 @@ export function runCheck(options: CheckOptions): Verdict {
           if (needsPythonWeakening) {
             weakening = pythonWeakening({
               root: at.root,
+              originRoot: diff.root,
               base: diff.base,
               head: options.head ? diff.head : undefined,
               files: diff.files,
+              changedPaths: diff.changedPaths,
               budget,
+              losses: pyLosses,
             });
           }
           if (mutate) {
@@ -223,7 +328,22 @@ export function runCheck(options: CheckOptions): Verdict {
       );
     }
     try {
-      jsFindings = javascriptWeakening(diff, classify, options.head === undefined, budget);
+      const staticClassify = (path: string): Classification | undefined => {
+        const classification = classify(path) ?? classifyBase(path);
+        return classification &&
+          (census?.baseTestFiles.has(path) || census?.headTestFiles.has(path))
+          ? { ...classification, role: "test" }
+          : classification;
+      };
+      const javascript = javascriptWeakening(
+        diff,
+        staticClassify,
+        options.head === undefined,
+        budget,
+        census?.runnerIdentity,
+      );
+      jsFindings = javascript.findings;
+      jsLosses = javascript.losses;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError =
@@ -240,6 +360,8 @@ export function runCheck(options: CheckOptions): Verdict {
         ...common,
         base: diff.base,
         head: diff.head,
+        weakening: census?.findings,
+        census: census?.census,
         error: { code: "git", message: error.message },
         durationMs: elapsed(),
       });
@@ -254,6 +376,28 @@ export function runCheck(options: CheckOptions): Verdict {
   );
   const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
     results.reduce((sum, result) => sum + result.counts[key], 0);
+  const staticFindings = [...(weakening?.findings ?? []), ...jsFindings].map((finding) => ({
+    ...finding,
+    severity:
+      finding.rule !== "assertion_loosened" && finding.severity === "error"
+        ? ("warning" as const)
+        : finding.severity,
+  }));
+  const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
+  const censusFindings = census?.findings ?? [];
+  const compared =
+    census?.census.base.state === "ok" && census.census.head.state === "ok"
+      ? [
+          ...censusFindings.filter((finding) => finding.rule !== "assertions_removed"),
+          ...compareCensus(
+            census.census.base,
+            census.census.head,
+            diff.files,
+            [...jsLosses, ...pyLosses],
+            census.matches,
+          ).filter((finding) => finding.rule === "assertions_removed"),
+        ]
+      : censusFindings;
 
   const input = {
     ...common,
@@ -267,14 +411,15 @@ export function runCheck(options: CheckOptions): Verdict {
       excluded: total("excluded"),
     },
     mutants: results.flatMap((result) => result.mutants),
-    weakening: [...(weakening?.findings ?? []), ...jsFindings],
     skipped: results.flatMap((result) => result.skipped),
+    weakening: [...staticFindings, ...compared],
+    census: census?.census,
     error:
       budgetError ??
       analyzerError ??
-      weakening?.error ??
-      results.find((result) => result.error)?.error ??
-      null,
+      (census?.error?.code === "test_failed"
+        ? census.error
+        : (engineError ?? census?.error ?? null)),
     durationMs: elapsed(),
   };
   const verdict = complete(input);
@@ -311,4 +456,46 @@ function readTestGlobs(
   }
   const parsed = PackageConfig.safeParse(raw);
   return parsed.success ? parsed.data.sniff?.testGlobs : undefined;
+}
+
+function withPytestFiles(
+  root: string,
+  head: string | undefined,
+  classify: (path: string) => Classification | undefined,
+  budget?: RunBudget,
+): (path: string) => Classification | undefined {
+  const cache = new Map<string, ReturnType<typeof discover> | null>();
+  return (path) => {
+    const classification = classify(path);
+    if (classification?.language !== "py" || classification.role !== "source")
+      return classification;
+    for (let dir = posix.dirname(path); ; dir = posix.dirname(dir)) {
+      if (!cache.has(dir)) {
+        const configs: Record<string, string> = {};
+        for (const name of PYTEST_CONFIGS) {
+          const file = posix.join(dir, name);
+          try {
+            configs[name] = head
+              ? git(root, ["show", `${head}:${file}`], budget)
+              : readFileSync(join(root, file), "utf8");
+          } catch (error) {
+            if (error instanceof BudgetExceeded) throw error;
+          }
+        }
+        cache.set(dir, hasPytestConfig(configs) ? discover({ side: configs }, budget) : null);
+      }
+      const result = cache.get(dir);
+      if (result) {
+        if ("code" in result || !result.side) return classification;
+        if (
+          result.side.warning ||
+          isCollected(posix.relative(dir, path), { ...result.side, testpaths: [] })
+        ) {
+          return { language: "py", role: "test" };
+        }
+        return classification;
+      }
+      if (dir === ".") return classification;
+    }
+  };
 }

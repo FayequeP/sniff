@@ -136,6 +136,12 @@ describe("analyzeJsTests", () => {
     expect(rules(BASE, BASE.replace("});\n", '});\n  it.skip("later", () => {});\n'))).toEqual([]);
   });
 
+  it("treats a looser matcher in a newly enabled test as advisory", () => {
+    const base = 'test.skip("value", () => expect(4).toBe(4));';
+    const head = 'test("value", () => expect(4).toBeDefined());';
+    expect(check(base, head)).toEqual({ status: "pass", findings: ["assertion_loosened:warning"] });
+  });
+
   it.each([
     ['it.only("adds"', "it.only"],
     ['fit("adds"', "fit"],

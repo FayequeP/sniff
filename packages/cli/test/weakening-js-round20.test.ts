@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const anchor = "test('anchor',()=>expect(1).toBe(1));";
@@ -226,7 +226,7 @@ describe("round-twenty unchanged-context proof", () => {
         if (scenario === "changed commonjs") repo.write("checked.cjs", "exports.checked=true;");
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           expect(verdict.error).toBeNull();
           if (scenario === "single loss") {
             expect(verdict.status).toBe("fail");

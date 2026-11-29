@@ -93,6 +93,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Verify discovery without TOML or pytest
+        if: env.PYTHON_VERSION == '3.10'
+        run: pnpm vitest run packages/cli/test/weakening-py.test.ts -t "^pytest discovery |never blocks on guessed discovery|downgrades in-file findings"
+      - run: python3 -m pip install -r fixtures/census-pytest/base/requirements-dev.txt
       - run: pnpm vitest run packages/cli/test/weakening-py.test.ts
       - name: Install tomli on Python 3.10, as pytest does
         if: env.PYTHON_VERSION == '3.10'

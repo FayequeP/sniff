@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { renderFixPrompt } from "../src/prompt.js";
@@ -103,14 +104,22 @@ else { console.log('runtime-sentinel-71c2'); console.log('password=example-secre
 it("shows only test titles verified in tracked source", () => {
   const repo = createRepo();
   try {
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write(
+      "package.json",
+      JSON.stringify({ private: true, type: "module", devDependencies: { vitest: "*" } }),
+    );
+    repo.write("vitest.config.mjs", "export default { test: { globals: true } };\n");
     repo.write("src/a.ts", "export const a = 1;\n");
     const tracked = [
       'it("literal test", () => {});',
       'it("multiline duplicate", () => {});',
+      'describe("nested", () => {',
       "it(",
       '  "multiline duplicate",',
       "  () => {}",
       ");",
+      "});",
       "",
     ].join("\n");
     repo.write("src/a.test.ts", tracked);
@@ -118,7 +127,13 @@ it("shows only test titles verified in tracked source", () => {
     repo.write("src/a.ts", "export const a = 2;\n");
     repo.write("src/a.test.ts", `${tracked}it("uncommitted title", () => {});\n`);
     repo.write("src/untracked.test.ts", 'it("untracked title", () => {});\n');
-    installFakeStryker(repo.dir);
+    installFakeStryker(repo.dir, "@stryker-mutator/vitest-runner");
+    const require = createRequire(import.meta.url);
+    symlinkSync(
+      process.env.SNIFF_TEST_VITEST ?? dirname(require.resolve("vitest/package.json")),
+      join(repo.dir, "node_modules/vitest"),
+      "dir",
+    );
     const report = JSON.parse(
       cannedReport(
         "src/a.ts",
@@ -175,10 +190,21 @@ fs.writeFileSync(config.jsonReporter.fileName, report);
     const json = run("json");
     expect(json.status, json.stderr).toBe(1);
     const verdict = JSON.parse(json.stdout) as Verdict;
+    expect(verdict.error).toBeNull();
+    expect(verdict.census?.base.state).toBe("ok");
+    expect(verdict.census?.head.state).toBe("ok");
     expect(JSON.stringify(verdict)).toContain(runtimeTitle);
     expect(JSON.stringify(verdict)).toContain("untracked title");
     expect(JSON.stringify(verdict)).toContain("uncommitted title");
     expect(JSON.stringify(verdict)).toContain("multiline duplicate");
+    expect(verdict.mutants.flatMap((mutant) => mutant.tests)).toEqual(
+      expect.arrayContaining([
+        `src/a.test.ts › ${runtimeTitle}`,
+        "src/untracked.test.ts › untracked title",
+        "src/a.test.ts › uncommitted title",
+        "src/a.test.ts › multiline duplicate",
+      ]),
+    );
     expect(renderFixPrompt(verdict)).not.toContain("literal test");
     expect(renderFixPrompt(verdict)).toContain("(dynamic test name)");
 
@@ -209,7 +235,7 @@ fs.writeFileSync(config.jsonReporter.fileName, report);
   } finally {
     repo.cleanup();
   }
-}, 30_000);
+}, 120_000);
 
 it("does not guess locations for duplicate test titles", () => {
   const repo = createRepo();
@@ -524,15 +550,19 @@ it("keeps Python parse diagnostics in JSON and out of human CLI output", () => {
         { cwd: repo.dir, encoding: "utf8" },
       );
     const json = run("json");
-    expect(json.status, json.stderr).toBe(0);
+    expect(json.status, json.stderr).toBe(2);
     const verdict = JSON.parse(json.stdout) as Verdict;
+    expect(verdict.error?.code).toBe("census_unverified");
+    expect(verdict.census?.base.state).toBe("ok");
+    expect(verdict.census?.head.state).toBe("unverified");
     const finding = verdict.weakening.find((item) => item.rule === "test_parse_failed");
     expect(finding?.detail).toContain("SyntaxError");
     expect(finding?.detail).toContain("parsed with Python");
     for (const format of ["text", "markdown", "prompt"]) {
       const result = run(format);
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.status, result.stderr).toBe(2);
       const output = result.stdout.replaceAll("\\_", "_");
+      expect(output).toContain("census_unverified");
       expect(output).toContain("test_parse_failed");
       expect(output).toContain("tests/test_price.py:1");
       expect(output).toContain("Test source could not be parsed or verified");
@@ -542,7 +572,7 @@ it("keeps Python parse diagnostics in JSON and out of human CLI output", () => {
   } finally {
     repo.cleanup();
   }
-}, 30_000);
+}, 120_000);
 
 it.skipIf(process.platform === "win32")(
   "masks and bounds scanner details in actual JSON CLI output",
@@ -557,10 +587,14 @@ it.skipIf(process.platform === "win32")(
         `#!${process.execPath}
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] !== '-I' || !args[1]?.endsWith('sniff_pyscan.py')) {
+  process.exit(spawnSync(${JSON.stringify(realPython)}, args, { stdio: 'inherit' }).status ?? 1);
+}
 const input = fs.readFileSync(0, 'utf8');
 const request = JSON.parse(input);
 if (request.configs) {
-  const result = spawnSync(${JSON.stringify(realPython)}, process.argv.slice(2), { input, encoding: 'utf8' });
+  const result = spawnSync(${JSON.stringify(realPython)}, args, { input, encoding: 'utf8' });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.status ?? 1;
@@ -573,7 +607,7 @@ if (request.configs) {
       chmodSync(fakePython, 0o755);
       repo.write("tests/test_price.py", "def test_price():\n    assert True\n");
       const base = repo.commit("base");
-      repo.write("tests/test_price.py", "def test_price():\n    assert False\n");
+      repo.write("tests/test_price.py", "def test_price():\n    assert 1 == 1\n");
       const run = (format: string) =>
         spawnSync(
           process.execPath,
@@ -588,6 +622,8 @@ if (request.configs) {
       expect(json.status, json.stderr).toBe(0);
       const verdict = JSON.parse(json.stdout) as Verdict;
       expect(verdict.error).toBeNull();
+      expect(verdict.census?.base.state).toBe("ok");
+      expect(verdict.census?.head.state).toBe("ok");
       const detail = verdict.weakening.find((item) => item.rule === "test_parse_failed")?.detail;
       expect(detail).toContain("SyntaxError: password=[redacted]");
       expect(detail).not.toContain("example-secret-value");
@@ -605,5 +641,5 @@ if (request.configs) {
       rmSync(fakeBin, { recursive: true, force: true });
     }
   },
-  30_000,
+  120_000,
 );

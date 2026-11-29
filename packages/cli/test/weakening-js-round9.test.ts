@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const rules = (findings: ReturnType<typeof analyzeJsTests>) =>
@@ -139,7 +139,7 @@ describe("round-nine weakening regressions", () => {
         }
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           expect(rules(verdict.weakening)).toContainEqual(warning);
           if (scenario === "cross-file move") {
             expect(verdict.status).toBe("pass");
@@ -217,7 +217,7 @@ describe("round-nine weakening regressions", () => {
       repo.write("alias.test.mjs", helper("values"));
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const verdict = checkStaticJs({ cwd: repo.dir, base, head });
         expect(rules(verdict.weakening)).toContainEqual(warning);
         expect(verdict.weakening.some((finding) => finding.severity === "error")).toBe(false);
       }

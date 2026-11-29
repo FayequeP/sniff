@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const rules = (findings: ReturnType<typeof analyzeJsTests>) =>
@@ -59,7 +59,7 @@ describe("round-eight weakening regressions", () => {
         repo.write("generated.test.js", `${generated}\n// clarify coverage`);
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           expect(verdict.status).toBe("fail");
           expect(rules(verdict.weakening)).toContainEqual(removeFile ? fileDeletion : deletion);
           expect(rules(verdict.weakening)).toContainEqual(warning);
@@ -136,7 +136,7 @@ describe("round-eight weakening regressions", () => {
       repo.write("helper.test.mjs", body("values"));
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const findings = runCheck({ cwd: repo.dir, base, head, mutation: false }).weakening;
+        const findings = checkStaticJs({ cwd: repo.dir, base, head }).weakening;
         expect(rules(findings)).toContainEqual(warning);
         expect(findings.some((finding) => finding.severity === "error")).toBe(false);
       }

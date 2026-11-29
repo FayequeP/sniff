@@ -1,4 +1,4 @@
-Sniff: skipped
+Sniff: fail
 Kill rate: n/a (threshold 80.0%)
 Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
 
@@ -6,7 +6,10 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- None reported.
+- src/__tests__/math.test.ts:5 — test_deleted (error): The test was present in the base census but absent at head.
+  Test: src/__tests__/math.test.ts (dynamic test name)
+- src/__tests__/math.test.ts:9 — test_deleted (error): The test was present in the base census but absent at head.
+  Test: src/__tests__/math.test.ts (dynamic test name)
 
 Verify
 - None reported.

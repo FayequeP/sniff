@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests, type TestFileVersions } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const one = "expect(2).toBe(2);";
@@ -191,7 +191,7 @@ describe("round-fifteen advisory boundary", () => {
         } else repo.write("case.test.mjs", after);
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           if (scenario === "direct skip") expect(verdict.status).toBe("fail");
           else {
             expect(verdict.status).not.toBe("fail");

@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { expect, it } from "vitest";
-import { buildFixtureRepo } from "./harness.js";
+import { addFailingPytestBaseline, buildFixtureRepo } from "./harness.js";
 
 const hasMutmut =
   spawnSync("python3", ["-I", "-c", "import mutmut"], { encoding: "utf8" }).status === 0;
@@ -32,12 +32,7 @@ it.runIf(hasMutmut)(
       ),
       SNIFF_TEST_SYNTHETIC_VALUE: marker,
     };
-    const testPath = "tests/test_subtotal.py";
-    fixture.repo.write(
-      testPath,
-      `${readFileSync(`${fixture.repo.dir}/${testPath}`, "utf8")}\nimport os\ndef test_private_diagnostic():\n    assert os.environ["SNIFF_TEST_SYNTHETIC_VALUE"] == "different"\n`,
-    );
-    fixture.repo.commit("add a failing pytest baseline");
+    addFailingPytestBaseline(fixture);
     let client: Client | undefined;
     try {
       for (const format of ["json", "text", "markdown", "prompt"]) {

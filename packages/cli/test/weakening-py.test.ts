@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { chmodSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCheck } from "../src/check.js";
+import { computeDiff } from "../src/diff.js";
 import {
   analyzePython,
   DEFAULT_DISCOVERY,
@@ -8,6 +11,7 @@ import {
   discover,
   isCollected,
   type PySource,
+  pythonWeakening,
 } from "../src/weakening/py.js";
 
 function readDiscovery(files: (path: string) => string | null): Discovery {
@@ -37,6 +41,7 @@ const PATH = "tests/test_cart.py";
 const HAS_TOML =
   spawnSync("python3", ["-I", "-c", "try:\n import tomllib\nexcept ImportError:\n import tomli"])
     .status === 0;
+const HAS_PYTEST = spawnSync("python3", ["-c", "import pytest"]).status === 0;
 
 function test(base: string | null, head: string | null, extra: Partial<PySource> = {}): PySource {
   return {
@@ -350,6 +355,822 @@ class CartCase(unittest.TestCase):
     ]);
   });
 
+  it.each([
+    ["bare assert", "assert value() == 2", "assert value()"],
+    ["is not None", "assert value() == 2", "assert value() is not None"],
+    ["unittest truthiness", "self.assertEqual(value(), 0.25)", "self.assertTrue(value())"],
+  ])("reports a direct same-subject %s replacement as an error", (_, before, after) => {
+    const source = `import unittest\n\ndef value():\n    return 2\n\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        ${before}\n`;
+    const result = analyzePython([test(source, source.replace(before, after))]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    ["equivalent bool wrapper", "assert value() == 2", "assert bool(value() == 2)"],
+    ["different subject", "assert value() == 2", "assert other()"],
+    [
+      "broad exception",
+      "assert value() == 2",
+      "with pytest.raises(Exception):\n            other()",
+    ],
+    ["falsy expected value", "assert value() == 0", "assert value()"],
+    ["None expected value", "assert value() == None", "assert value() is not None"],
+    ["boolean subject", "assert bool(value()) == True", "assert bool(value())"],
+  ])("keeps %s aggregate evidence advisory", (_, before, after) => {
+    const source = `class CartCase(TestCase):\n    def test_value(self):\n        ${before}\n`;
+    const result = analyzePython([test(source, source.replace(before, after))]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    [
+      "duplicate strict subjects",
+      "assert value() == 2\n    assert value() == 2",
+      "assert value() == 2\n    assert value()",
+    ],
+    [
+      "existing same-subject loose assertion",
+      "assert value() == 2\n    assert value()",
+      "assert value()\n    assert value()",
+    ],
+    [
+      "unchanged strict subject and another removed comparison",
+      "assert value() == 2\n    assert other() == 2",
+      "assert value() == 2\n    assert value()",
+    ],
+    [
+      "nested same-subject comparison",
+      "assert value() == 2\n    assert bool(value() == 3)",
+      "assert value()\n    assert bool(value() == 3)",
+    ],
+    [
+      "changed subject binding",
+      "value = first()\n    assert value == 2",
+      "value = second()\n    assert value",
+    ],
+    [
+      "moved assertion across branches",
+      "if ready:\n        assert value == 2\n    else:\n        assert True",
+      "if ready:\n        assert True\n    else:\n        assert value",
+    ],
+    ["dead branch", "if False:\n        assert value() == 2", "if False:\n        assert value()"],
+    [
+      "loop body",
+      "for item in items:\n        assert item == 2",
+      "for item in items:\n        assert item",
+    ],
+    [
+      "nested function",
+      "def check():\n        assert value() == 2",
+      "def check():\n        assert value()",
+    ],
+    ["unreachable after return", "return\n    assert value() == 2", "return\n    assert value()"],
+    [
+      "conditional early return",
+      "if ready:\n        return\n    assert value() == 2",
+      "if ready:\n        return\n    assert value()",
+    ],
+    [
+      "preceding call with uncertain reachability",
+      "prepare()\n    assert value() == 2",
+      "prepare()\n    assert value()",
+    ],
+    [
+      "preceding assertion that may fail",
+      "assert ready\n    assert value() == 2",
+      "assert ready\n    assert value()",
+    ],
+  ])("keeps ambiguous %s advisory", (_, before, after) => {
+    const source = `def test_value():\n    ${before}\n`;
+    const head = `def test_value():\n    ${after}\n`;
+    const result = analyzePython([test(source, head)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("finds a direct replacement when aggregate matcher counts do not change", () => {
+    const context = "def first():\n    return 2\ndef second():\n    return 1\n";
+    const before = `${context}def test_value():\n    assert first() == 2\n    assert second()\n`;
+    const after = `${context}def test_value():\n    assert first()\n    assert second() == 2\n`;
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    ["first", "second"],
+    ["second", "first"],
+  ])("keeps both changed matchers advisory when %s comes before %s", (first, second) => {
+    const before = `def first():\n    return 2\ndef second():\n    return 2\ndef test_value():\n    assert ${first}() == 2\n    assert ${second}() == 2\n`;
+    const after = before.replaceAll("() == 2", "()");
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        rule: "assertion_loosened",
+        severity: "warning",
+        test: `${PATH}::test_value`,
+      }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("recognizes a direct assertion after a guaranteed constant setup", () => {
+    const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+    const after = "def test_value():\n    value = 2\n    assert value\n";
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("recognizes an unchanged same-module literal pytest fixture", () => {
+    const before =
+      "import pytest\n@pytest.fixture\ndef value():\n    return 2\ndef test_value(value):\n    assert value == 2\n";
+    const after = before.replace("assert value == 2", "assert value");
+    const result = analyzePython([test(before, after)]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("preserves a direct proof when another test only changes inert literals", () => {
+    const before =
+      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    assert 1 == 1\n";
+    const after = before
+      .replace("assert reading() == 2", "assert reading()")
+      .replace("1 == 1", "2 == 2");
+    const result = analyzePython([test(before, after)]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        rule: "assertion_loosened",
+        severity: "error",
+        test: `${PATH}::test_value`,
+      }),
+    );
+  });
+
+  it.each([
+    [
+      "changed same-module helper",
+      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n",
+      "def reading():\n    return True\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "changed module value",
+      "PRICE = 2\ndef test_value():\n    assert PRICE == 2\n",
+      "PRICE = True\ndef test_value():\n    assert PRICE\n",
+    ],
+    [
+      "changed other test-class helper",
+      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return 2\n    def test_value(self):\n        assert reading() == 2\n",
+      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return True\n    def test_value(self):\n        assert reading()\n",
+    ],
+    [
+      "changed self helper",
+      "class TestInvoice:\n    def reading(self):\n        return 2\n    def test_value(self):\n        assert self.reading() == 2\n",
+      "class TestInvoice:\n    def reading(self):\n        return True\n    def test_value(self):\n        assert self.reading()\n",
+    ],
+    [
+      "custom unittest assertion method",
+      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertEqual(2, 2)\n",
+      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertTrue(2)\n",
+    ],
+    [
+      "imported helper",
+      "from helpers import reading\ndef test_value():\n    assert reading() == 2\n",
+      "from helpers import reading\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "unresolved helper",
+      "def test_value():\n    assert reading() == 2\n",
+      "def test_value():\n    assert reading()\n",
+    ],
+    [
+      "fixture-supplied helper",
+      "def test_value(reading):\n    assert reading() == 2\n",
+      "def test_value(reading):\n    assert reading()\n",
+    ],
+    [
+      "ambiguous rebinding",
+      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert reading() == 2\n",
+      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "wildcard import",
+      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n",
+      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "transitively imported helper",
+      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert reading() == 2\n",
+      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "unknown file read",
+      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert reading() == 2\n",
+      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "unknown operating-system call",
+      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert reading() == 2\n",
+      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert reading()\n",
+    ],
+    [
+      "changed sibling test with side effects",
+      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    update(1)\n",
+      "def reading():\n    return 2\ndef test_value():\n    assert reading()\ndef test_other():\n    update(2)\n",
+    ],
+  ])("keeps %s advisory", (_, before, after) => {
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("keeps a changed context advisory even when aggregate matcher counts are unchanged", () => {
+    const before =
+      "def first():\n    return 2\ndef second():\n    return 1\ndef test_value():\n    assert first() == 2\n    assert second()\n";
+    const after = before
+      .replace("return 2", "return True")
+      .replace("assert first() == 2", "assert first()")
+      .replace("assert second()", "assert second() == 2");
+    const result = analyzePython([test(before, after)]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    [
+      "assert reading() == 2\n    assert reading() == 2\n    assert other()",
+      "assert reading()\n    assert reading() == 2\n    assert other() == 2",
+    ],
+    ["assert reading() == 2\n    assert reading()", "assert reading()\n    assert reading() == 2"],
+  ])(
+    "keeps an ambiguous duplicate matcher advisory when aggregate counts are unchanged",
+    (old, current) => {
+      const before = `def test_value():\n    ${old}\n`;
+      const after = `def test_value():\n    ${current}\n`;
+      const result = analyzePython([test(before, after)]);
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+      );
+      expect(result.findings).not.toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      );
+    },
+  );
+
+  it.each([
+    ["unrelated Python source", "error"],
+    ["changed collected Python helper", "warning"],
+    ["changed binary data", "warning"],
+    ["untracked data", "warning"],
+    ["deleted data", "warning"],
+    ["renamed data", "warning"],
+    ["unchanged conftest with changed source", "error"],
+    ["unchanged pytest config with changed source", "error"],
+    ["unchanged package initializer with changed source", "error"],
+    ["nontrivial package initializer with changed source", "warning"],
+    ["changed package initializer", "warning"],
+    ["changed conftest", "warning"],
+    ["changed pytest config", "warning"],
+    ["changed pytest plugin", "warning"],
+    ["changed Python dependency manifest", "warning"],
+    ["changed Python startup hook", "warning"],
+    ["unchanged Python startup hook", "error"],
+    ["unchanged Python startup hook with changed source", "error"],
+    ["unchanged user startup hook with changed source", "error"],
+    ["unknown read with changed source", "warning"],
+  ] as const)("uses the complete change inventory for %s", (scenario, severity) => {
+    const project = createRepo();
+    try {
+      const read =
+        scenario === "unknown read with changed source" ? "int(open('value.txt').read())" : "2";
+      const before = `def reading():\n    return ${read}\ndef test_value():\n    assert reading() == 2\n`;
+      project.write(PATH, before);
+      project.write("other.py", "VALUE = 2\n");
+      project.write("test_helpers.py", "VALUE = 2\n");
+      project.write("data.bin", Buffer.from([0, 2]));
+      project.write("data.txt", "2\n");
+      if (scenario === "unchanged conftest with changed source" || scenario === "changed conftest")
+        project.write("conftest.py", "");
+      if (
+        scenario === "unchanged pytest config with changed source" ||
+        scenario === "changed pytest config"
+      )
+        project.write("pytest.ini", "[pytest]\n");
+      if (scenario === "changed pytest plugin") {
+        project.write("conftest.py", 'pytest_plugins = ["pytest_plugin"]\n');
+        project.write("pytest_plugin.py", "VALUE = 2\n");
+      }
+      if (scenario === "changed Python dependency manifest")
+        project.write(
+          "conanfile.py",
+          'from conan import ConanFile\nclass Recipe(ConanFile):\n    requires = "zlib/1.2.13"\n',
+        );
+      if (scenario === "nontrivial package initializer with changed source")
+        project.write("tests/__init__.py", 'import os\nos.environ["SNIFF_TEST_INIT"] = "1"\n');
+      else if (scenario.includes("package initializer"))
+        project.write("tests/__init__.py", "VALUE = 2\n");
+      if (scenario.includes("Python startup hook"))
+        project.write("sitecustomize.py", "VALUE = 2\n");
+      if (scenario === "unchanged user startup hook with changed source")
+        project.write("usercustomize.py", "VALUE = 2\n");
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      if (scenario === "changed collected Python helper")
+        project.write("test_helpers.py", "VALUE = 3\n");
+      else if (scenario === "changed binary data") project.write("data.bin", Buffer.from([0, 3]));
+      else if (scenario === "untracked data") project.write("new-data.txt", "3\n");
+      else if (scenario === "deleted data") project.remove("data.txt");
+      else if (scenario === "renamed data") project.git("mv", "data.txt", "renamed.txt");
+      else if (scenario === "changed package initializer")
+        project.write("tests/__init__.py", "VALUE = 3\n");
+      else if (scenario === "changed conftest") project.write("conftest.py", "VALUE = 3\n");
+      else if (scenario === "changed pytest config")
+        project.write("pytest.ini", "[pytest]\naddopts = -q\n");
+      else if (scenario === "changed pytest plugin")
+        project.write("pytest_plugin.py", "VALUE = 3\n");
+      else if (scenario === "changed Python dependency manifest")
+        project.write(
+          "conanfile.py",
+          'from conan import ConanFile\nclass Recipe(ConanFile):\n    requires = "zlib/1.3.1"\n',
+        );
+      else if (scenario === "changed Python startup hook")
+        project.write("sitecustomize.py", "VALUE = 3\n");
+      else if (scenario !== "unchanged Python startup hook")
+        project.write("other.py", "VALUE = 3\n");
+      const diff = computeDiff({ cwd: project.dir, base });
+      if (scenario === "changed binary data") {
+        expect(diff.changedPaths).toContain("data.bin");
+        expect(diff.files.some((file) => file.path === "data.bin")).toBe(false);
+      }
+      const input = { root: project.dir, base, files: diff.files };
+      const explicit = pythonWeakening({ ...input, changedPaths: diff.changedPaths });
+      const discovered = pythonWeakening(input);
+      expect(discovered).toEqual(explicit);
+      expect(explicit.findings).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity,
+          test: `${PATH}::test_value`,
+        }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each([
+    ["local import", "working"],
+    ["local import", "fixed"],
+    ["dynamic import", "working"],
+    ["aliased dynamic import", "working"],
+  ] as const)("keeps %s with a changed helper advisory (%s)", (scenario, mode) => {
+    const project = createRepo();
+    try {
+      const imported =
+        scenario === "local import"
+          ? "    from values import price\n    return price()"
+          : scenario === "dynamic import"
+            ? '    return importlib.import_module("values").price()'
+            : '    return load_module("values").price()';
+      const prefix =
+        scenario === "dynamic import"
+          ? "import importlib\n"
+          : scenario === "aliased dynamic import"
+            ? "from importlib import import_module as load_module\n"
+            : "";
+      const before = `${prefix}def price():\n    return 2\ndef reading():\n${imported}\ndef test_value():\n    assert reading() == 2\n`;
+      project.write(PATH, before);
+      project.write("values.py", "def price():\n    return 2\n");
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      project.write("values.py", "def price():\n    return True\n");
+      const head = mode === "fixed" ? project.commit("head") : undefined;
+      const diff = computeDiff({ cwd: project.dir, base, head });
+      const result = pythonWeakening({
+        root: project.dir,
+        base,
+        head,
+        files: diff.files,
+        changedPaths: diff.changedPaths,
+      });
+      expect(result.error).toBeNull();
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+      );
+      expect(result.findings).not.toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each([
+    ["conftest declaration", "plugin", "working"],
+    ["conftest declaration", "plugin", "fixed"],
+    ["test-module declaration", "plugin", "working"],
+    ["PYTEST_PLUGINS", "plugin", "working"],
+    ["PYTEST_ADDOPTS", "plugin", "working"],
+    ["pytest.ini addopts", "plugin", "working"],
+    ["pyproject.toml addopts", "plugin", "working"],
+    ["conftest declaration", "unrelated", "working"],
+    ["test-module declaration", "unrelated", "working"],
+    ["PYTEST_PLUGINS", "unrelated", "working"],
+    ["PYTEST_ADDOPTS", "unrelated", "working"],
+    ["pytest.ini addopts", "unrelated", "working"],
+  ] as const)("classifies %s with %s source changed (%s)", (registration, changed, mode) => {
+    const project = createRepo();
+    try {
+      const declaration =
+        registration === "test-module declaration" ? 'pytest_plugins = ("helper_plugin",)\n' : "";
+      const before = `${declaration}def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n`;
+      project.write(PATH, before);
+      project.write("helper_plugin.py", "VALUE = 2\n");
+      project.write("other.py", "VALUE = 2\n");
+      if (registration === "conftest declaration") {
+        project.write("conftest.py", 'pytest_plugins = ["helper_plugin"]\n');
+      } else if (registration === "PYTEST_PLUGINS") {
+        vi.stubEnv("PYTEST_PLUGINS", "helper_plugin");
+      } else if (registration === "PYTEST_ADDOPTS") {
+        vi.stubEnv("PYTEST_ADDOPTS", "-p helper_plugin");
+      } else if (registration === "pytest.ini addopts") {
+        project.write("pytest.ini", "[pytest]\naddopts = -p helper_plugin\n");
+      } else if (registration === "pyproject.toml addopts") {
+        project.write(
+          "pyproject.toml",
+          '[tool.pytest.ini_options]\naddopts = "-p helper_plugin"\n',
+        );
+      }
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      project.write(changed === "plugin" ? "helper_plugin.py" : "other.py", "VALUE = 3\n");
+      const head = mode === "fixed" ? project.commit("head") : undefined;
+      const diff = computeDiff({ cwd: project.dir, base, head });
+      const result = pythonWeakening({
+        root: project.dir,
+        base,
+        head,
+        files: diff.files,
+        changedPaths: diff.changedPaths,
+      });
+      expect(result.error).toBeNull();
+      const severity =
+        changed === "plugin" && registration === "conftest declaration" ? "warning" : "error";
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity,
+        }),
+      );
+      expect(result.findings).not.toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity: severity === "warning" ? "error" : "warning",
+        }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each([
+    ["second name in string", '"support_a,support_b"', "support_b", "conftest.py", "warning"],
+    ["first name in string", '"support_a,support_b"', "support_a", "conftest.py", "warning"],
+    ["single string", '"support_b"', "support_b", "conftest.py", "warning"],
+    ["empty string", '""', "support_b", "conftest.py", "error"],
+    ["whitespace in string", '"support_a, support_b"', "support_b", "conftest.py", "error"],
+    ["list", '["support_a", "support_b"]', "support_b", "conftest.py", "warning"],
+    ["tuple", '("support_a", "support_b")', "support_b", "conftest.py", "warning"],
+    ["comma in list entry", '["support_a,support_b"]', "support_b", "conftest.py", "error"],
+    ["comma in tuple entry", '("support_a,support_b",)', "support_b", "conftest.py", "error"],
+    ["applicable conftest", '"support_a,support_b"', "support_b", "tests/conftest.py", "warning"],
+    ["unrelated conftest", '"support_a,support_b"', "support_b", "elsewhere/conftest.py", "error"],
+  ] as const)(
+    "classifies a direct plugin declaration: %s",
+    (_case, declaration, changed, conftest, severity) => {
+      const project = createRepo();
+      try {
+        const before =
+          "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n";
+        project.write(PATH, before);
+        project.write(conftest, `pytest_plugins = ${declaration}\n`);
+        project.write("support_a.py", "VALUE = 2\n");
+        project.write("support_b.py", "VALUE = 2\n");
+        const base = project.commit("base");
+        project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+        project.write(`${changed}.py`, "VALUE = 3\n");
+        const diff = computeDiff({ cwd: project.dir, base });
+        const result = pythonWeakening({
+          root: project.dir,
+          base,
+          files: diff.files,
+          changedPaths: diff.changedPaths,
+        });
+        expect(result.error).toBeNull();
+        expect(result.findings).toContainEqual(
+          expect.objectContaining({ rule: "assertion_loosened", severity }),
+        );
+        expect(result.findings).not.toContainEqual(
+          expect.objectContaining({
+            rule: "assertion_loosened",
+            severity: severity === "warning" ? "error" : "warning",
+          }),
+        );
+      } finally {
+        project.cleanup();
+      }
+    },
+  );
+
+  it("blocks alongside an unrelated changed Python file with a PEP 263 encoding", () => {
+    const project = createRepo();
+    try {
+      const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+      const encoded = (version: number) =>
+        Buffer.from(`# coding: latin-1\nVALUE = "café ${version}"\n`, "latin1");
+      project.write(PATH, before);
+      project.write("other.py", encoded(2));
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert value == 2", "assert value"));
+      project.write("other.py", encoded(3));
+      const parsed = spawnSync(
+        "python3",
+        ["-c", "import ast; ast.parse(open('other.py', 'rb').read())"],
+        {
+          cwd: project.dir,
+          encoding: "utf8",
+        },
+      );
+      expect(parsed.status, parsed.stderr).toBe(0);
+      const diff = computeDiff({ cwd: project.dir, base });
+      expect(diff.changedPaths).toContain("other.py");
+      const input = { root: project.dir, base, files: diff.files };
+      const result = pythonWeakening({ ...input, changedPaths: diff.changedPaths });
+      expect(pythonWeakening(input)).toEqual(result);
+      expect(result.error).toBeNull();
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity: "error",
+          test: `${PATH}::test_value`,
+        }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each([
+    ["working", "unchanged", "é", "error"],
+    ["fixed", "unchanged", "é", "error"],
+    ["working", "changed", "ñ", "warning"],
+    ["fixed", "changed", "ñ", "warning"],
+  ] as const)(
+    "uses the actual bytes of a Latin-1 test module (%s, %s helper)",
+    (mode, _, literal, severity) => {
+      const project = createRepo();
+      try {
+        const source = (value: string, matcher: string) =>
+          Buffer.from(
+            `# coding: latin-1\ndef reading():\n    return len("${value}") + 1\ndef test_value():\n    assert reading()${matcher}\n`,
+            "latin1",
+          );
+        const before = source("é", " == 2");
+        const other = source("ñ", " == 2");
+        expect(before.equals(other)).toBe(false);
+        expect(before.toString("utf8")).toBe(other.toString("utf8"));
+        project.write(PATH, before);
+        const base = project.commit("base");
+        project.write(PATH, source(literal, ""));
+        const parsed = spawnSync(
+          "python3",
+          ["-I", "-c", `import ast; ast.parse(open(${JSON.stringify(PATH)}, 'rb').read())`],
+          { cwd: project.dir, encoding: "utf8" },
+        );
+        expect(parsed.status, parsed.stderr).toBe(0);
+        const head = mode === "fixed" ? project.commit("head") : undefined;
+        const diff = computeDiff({ cwd: project.dir, base, head });
+        const result = pythonWeakening({
+          root: project.dir,
+          base,
+          head,
+          files: diff.files,
+          changedPaths: diff.changedPaths,
+        });
+        expect(result.error).toBeNull();
+        expect(result.findings).toContainEqual(
+          expect.objectContaining({
+            rule: "assertion_loosened",
+            severity,
+            test: `${PATH}::test_value`,
+          }),
+        );
+        expect(result.findings).not.toContainEqual(
+          expect.objectContaining({
+            rule: "assertion_loosened",
+            severity: severity === "error" ? "warning" : "error",
+          }),
+        );
+      } finally {
+        project.cleanup();
+      }
+    },
+  );
+
+  it("keeps an unresolved first-party import advisory", () => {
+    const project = createRepo();
+    try {
+      const before =
+        "from missing_firstparty import reading\ndef test_value():\n    assert reading() == 2\n";
+      project.write(PATH, before);
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      const diff = computeDiff({ cwd: project.dir, base });
+      const result = pythonWeakening({
+        root: project.dir,
+        base,
+        files: diff.files,
+        changedPaths: diff.changedPaths,
+      });
+      expect(result.error).toBeNull();
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity: "warning",
+          test: `${PATH}::test_value`,
+        }),
+      );
+      expect(result.findings).not.toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each([
+    "tracked binary Python",
+    "untracked binary Python",
+    "tracked Python symlink",
+    "untracked Python symlink",
+    "invalid Python",
+  ] as const)("keeps a matcher advisory for changed %s", (scenario) => {
+    const project = createRepo();
+    try {
+      const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+      project.write(PATH, before);
+      project.write("first.txt", "2\n");
+      project.write("second.txt", "3\n");
+      if (scenario === "tracked binary Python") project.write("opaque.py", Buffer.from([0, 2]));
+      if (scenario === "tracked Python symlink")
+        symlinkSync("first.txt", join(project.dir, "opaque.py"));
+      if (scenario === "invalid Python") project.write("opaque.py", "VALUE = 2\n");
+      const base = project.commit("base");
+      project.write(PATH, before.replace("assert value == 2", "assert value"));
+      if (scenario === "tracked binary Python" || scenario === "untracked binary Python") {
+        project.write("opaque.py", Buffer.from([0, 3]));
+      } else if (scenario === "tracked Python symlink" || scenario === "untracked Python symlink") {
+        if (scenario === "tracked Python symlink") rmSync(join(project.dir, "opaque.py"));
+        symlinkSync("second.txt", join(project.dir, "opaque.py"));
+      } else {
+        project.write("opaque.py", "def broken(:\n");
+      }
+      const diff = computeDiff({ cwd: project.dir, base });
+      expect(diff.changedPaths).toContain("opaque.py");
+      if (scenario.includes("binary") || scenario === "untracked Python symlink") {
+        expect(diff.files.some((file) => file.path === "opaque.py")).toBe(false);
+      }
+      const input = { root: project.dir, base, files: diff.files };
+      const result = pythonWeakening({ ...input, changedPaths: diff.changedPaths });
+      expect(pythonWeakening(input)).toEqual(result);
+      expect(result.error).toBeNull();
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({
+          rule: "assertion_loosened",
+          severity: "warning",
+          test: `${PATH}::test_value`,
+        }),
+      );
+      expect(result.findings).not.toContainEqual(
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a matcher advisory for an unreadable changed Python file",
+    () => {
+      const project = createRepo();
+      const file = join(project.dir, "opaque.py");
+      try {
+        const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+        project.write(PATH, before);
+        project.write("opaque.py", "VALUE = 2\n");
+        const base = project.commit("base");
+        project.write(PATH, before.replace("assert value == 2", "assert value"));
+        project.write("opaque.py", "VALUE = 3\n");
+        const diff = computeDiff({ cwd: project.dir, base });
+        expect(diff.changedPaths).toContain("opaque.py");
+        chmodSync(file, 0);
+        try {
+          expect(() => readFileSync(file)).toThrow();
+          const result = pythonWeakening({
+            root: project.dir,
+            base,
+            files: diff.files,
+            changedPaths: diff.changedPaths,
+          });
+          expect(result.error).toBeNull();
+          expect(result.findings).toContainEqual(
+            expect.objectContaining({
+              rule: "assertion_loosened",
+              severity: "warning",
+              test: `${PATH}::test_value`,
+            }),
+          );
+          expect(result.findings).not.toContainEqual(
+            expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+          );
+        } finally {
+          chmodSync(file, 0o644);
+        }
+      } finally {
+        project.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    "@pytest.mark.skip\ndef test_value():",
+    "@pytest.mark.skipif(condition)\ndef test_value():",
+    '@pytest.mark.parametrize("value", [pytest.param(2, marks=pytest.mark.skip)])\ndef test_value(value):',
+    '@pytest.mark.parametrize("value", make_values())\ndef test_value(value):',
+    '@pytest.mark.parametrize("value", [])\ndef test_value(value):',
+  ])("keeps a matcher advisory when test execution is uncertain (%s)", (declaration) => {
+    const before = `${declaration}\n    assert value == 2\n`;
+    const after = before.replace("assert value == 2", "assert value");
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it.each([
+    "pytestmark = pytest.mark.skip\ndef test_value():\n    assert value == 2\n",
+    "@pytest.mark.skip\nclass TestValue:\n    def test_value(self):\n        assert value == 2\n",
+  ])("keeps inherited skip marks advisory", (before) => {
+    const result = analyzePython([
+      test(before, before.replace("assert value == 2", "assert value")),
+    ]);
+    expect(result.error).toBeNull();
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+    );
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
   it("flags assertEqual loosened to assertTrue and assertRaises(Exception)", () => {
     const base = `class CartCase(TestCase):
     def test_total(self):
@@ -554,6 +1375,13 @@ describe("pytest discovery", () => {
       /no tomllib and tomli is not installed, so test discovery could not be verified/,
     );
     expect(
+      readDiscovery(
+        files({
+          "pyproject.toml": '["tool"."pytest"."ini_options"]\npython_files = ["check_*.py"]\n',
+        }),
+      ).warning,
+    ).toMatch(/test discovery could not be verified/);
+    expect(
       readDiscovery(files({ "pyproject.toml": '[project]\nname = "x"\n' })).warning,
     ).toBeUndefined();
   });
@@ -625,7 +1453,7 @@ class TestIgnored:
   });
 });
 
-describe("runCheck with Python tests", () => {
+describe("runCheck with Python tests", { timeout: 30_000 }, () => {
   it("uses the explicit head snapshot for Python tests and pytest discovery", () => {
     const repo = createRepo();
     try {
@@ -643,7 +1471,17 @@ describe("runCheck with Python tests", () => {
       const live = runCheck({ cwd: repo.dir, base, mutation: false });
       expect(fixed).toMatchObject({ base, head, status: "fail", error: null });
       expect(fixed.weakening).toEqual([
-        expect.objectContaining({ rule: "assertions_removed", test: `${file}::test_store` }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: `${file}::test_store`,
+        }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "error",
+          file,
+          test: "test_store",
+        }),
       ]);
       expect(live).toMatchObject({ status: "skipped", weakening: [], error: null });
 
@@ -669,10 +1507,20 @@ describe("runCheck with Python tests", () => {
 
       const fixed = runCheck({ cwd: repo.dir, base, head, mutation: false });
       const live = runCheck({ cwd: repo.dir, base, mutation: false });
-      expect(fixed).toMatchObject({ base, head, status: "skipped", weakening: [], error: null });
+      expect(fixed).toMatchObject({ base, head, status: "pass", weakening: [], error: null });
       expect(live).toMatchObject({ status: "fail", error: null });
       expect(live.weakening).toEqual([
-        expect.objectContaining({ rule: "assertions_removed", test: `${PATH}::test_store` }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: `${PATH}::test_store`,
+        }),
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "error",
+          file: PATH,
+          test: "test_store",
+        }),
       ]);
     } finally {
       repo.cleanup();
@@ -703,14 +1551,28 @@ describe("runCheck with Python tests", () => {
       expect(run("examples/test_example.py")).toEqual({ status: "skipped", findings: [] });
       expect(run("tests/test_a.py")).toEqual({
         status: "fail",
-        findings: ["test_file_deleted:error"],
+        findings: ["test_file_deleted:warning", "test_deleted:error"],
       });
     });
 
     it.runIf(!HAS_TOML)("never blocks on guessed discovery when TOML can't be read", () => {
       const warning = ["test_parse_failed:warning"];
+      if (!HAS_PYTEST) {
+        expect(run("examples/test_example.py")).toEqual({
+          status: "error",
+          findings: [...warning, "census_unverified:warning"],
+        });
+        expect(run("tests/test_a.py")).toEqual({
+          status: "error",
+          findings: [...warning, "census_unverified:warning"],
+        });
+        return;
+      }
       expect(run("examples/test_example.py")).toEqual({ status: "pass", findings: warning });
-      expect(run("tests/test_a.py")).toEqual({ status: "pass", findings: warning });
+      expect(run("tests/test_a.py")).toEqual({
+        status: "fail",
+        findings: ["test_parse_failed:warning", "test_deleted:error"],
+      });
     });
   });
 
@@ -726,8 +1588,13 @@ describe("runCheck with Python tests", () => {
       expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`)).toEqual([
         "test_parse_failed:warning",
         "assertions_removed:warning",
+        "census_unverified:warning",
+        ...(!HAS_PYTEST ? ["census_unverified:warning"] : []),
       ]);
-      expect(verdict.status).toBe("pass");
+      expect(verdict.status).toBe("error");
+      expect(verdict.error).toMatchObject({
+        code: HAS_PYTEST ? "test_failed" : "census_unverified",
+      });
     } finally {
       repo.cleanup();
     }
@@ -744,9 +1611,12 @@ describe("runCheck with Python tests", () => {
       repo.commit("drop one");
       expect(
         runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false }).weakening.map(
-          (finding) => finding.test,
+          ({ rule, severity, test }) => ({ rule, severity, test }),
         ),
-      ).toEqual(["tests/check_store.py::test_b"]);
+      ).toEqual([
+        { rule: "test_deleted", severity: "warning", test: "tests/check_store.py::test_b" },
+        { rule: "test_deleted", severity: "error", test: "test_b" },
+      ]);
 
       const renamed = repo.commit("noop");
       repo.remove("tests/check_store.py");
@@ -761,19 +1631,30 @@ describe("runCheck with Python tests", () => {
       repo.remove("tests/check_shop.py");
       repo.write("tests/spec_shop.py", "def test_a():\n    assert 1 == 1\n");
       repo.commit("switch discovery and rename");
+      const verdict = runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false });
       expect(
-        runCheck({ cwd: repo.dir, base: configured, head: "HEAD", mutation: false }).weakening.map(
-          (finding) => finding.rule,
-        ),
-      ).toEqual(["test_config_changed"]);
+        verdict.weakening.map(({ rule, severity, file }) => ({ rule, severity, file })),
+      ).toEqual([
+        { rule: "test_config_changed", severity: "info", file: "pytest.ini" },
+        { rule: "census_unverified", severity: "warning", file: "pytest.ini" },
+      ]);
+      expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
     } finally {
       repo.cleanup();
     }
   });
 
   it.each([
-    ["tests/helpers.py", ["test_file_deleted"]],
-    ["tests/conftest.py", ["test_config_changed", "test_file_deleted"]],
+    ["tests/helpers.py", ["test_deleted:error", "test_file_deleted:warning"]],
+    [
+      "tests/conftest.py",
+      [
+        "census_unverified:warning",
+        "test_config_changed:info",
+        "test_deleted:error",
+        "test_file_deleted:warning",
+      ],
+    ],
     ["tests/test_other.py", []],
   ])("treats a rename of tests/test_misc.py to %s by pytest collection", (to, expected) => {
     const repo = createRepo();
@@ -785,7 +1666,9 @@ describe("runCheck with Python tests", () => {
       repo.write(to, content);
       repo.commit("move");
       const verdict = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
-      expect(verdict.weakening.map((finding) => finding.rule).sort()).toEqual(expected);
+      expect(verdict.weakening.map(({ rule, severity }) => `${rule}:${severity}`).sort()).toEqual(
+        expected,
+      );
     } finally {
       repo.cleanup();
     }
@@ -803,9 +1686,16 @@ describe("runCheck with Python tests", () => {
       expect(verdict.weakening).toEqual([
         expect.objectContaining({
           rule: "test_file_deleted",
+          severity: "warning",
           file: "test_case.py",
           detail:
             "test file test_case.py was moved out of test discovery to examples/check_case.py",
+        }),
+        expect.objectContaining({
+          rule: "test_deleted",
+          severity: "error",
+          file: "examples/check_case.py",
+          test: "test_case",
         }),
       ]);
     } finally {
@@ -823,12 +1713,18 @@ describe("runCheck with Python tests", () => {
       repo.write("tests/test_new.py", "def test_new():\n    total([1])\n");
       repo.remove("conftest.py");
       const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
-      expect(verdict.weakening.map(({ rule, file }) => ({ rule, file }))).toEqual([
-        { rule: "test_config_changed", file: "conftest.py" },
-        { rule: "assertions_removed", file: PATH },
-        { rule: "no_assertions", file: "tests/test_new.py" },
+      expect(
+        verdict.weakening.map(({ rule, severity, file }) => ({ rule, severity, file })),
+      ).toEqual([
+        { rule: "test_config_changed", severity: "info", file: "conftest.py" },
+        { rule: "assertions_removed", severity: "warning", file: PATH },
+        { rule: "no_assertions", severity: "warning", file: "tests/test_new.py" },
+        { rule: "census_unverified", severity: "warning", file: PATH },
+        { rule: "assertion_count_unverified", severity: "warning", file: PATH },
+        { rule: "assertion_count_unverified", severity: "warning", file: "tests/test_new.py" },
       ]);
-      expect(verdict.status).toBe("fail");
+      expect(verdict.status).toBe("error");
+      expect(verdict.error).toMatchObject({ code: "test_failed" });
     } finally {
       repo.cleanup();
     }

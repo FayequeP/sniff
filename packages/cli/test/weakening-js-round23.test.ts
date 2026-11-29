@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const body = (matcher: string) => `test('invoice',()=>expect(run).${matcher});`;
@@ -145,11 +145,10 @@ describe("round-twenty-three toThrow expectations", () => {
         repo.write("invoice.test.mjs", setup + body("toThrow()"));
         for (const fixed of [false, true]) {
           if (fixed) repo.commit("head");
-          const verdict = runCheck({
+          const verdict = checkStaticJs({
             cwd: repo.dir,
             base,
             head: fixed ? "HEAD" : undefined,
-            mutation: false,
           });
           expect(verdict.weakening).toEqual([]);
         }
@@ -170,11 +169,10 @@ describe("round-twenty-three toThrow expectations", () => {
         repo.write("invoice.test.mjs", setup + body("toThrow()"));
         for (const fixed of [false, true]) {
           if (fixed) repo.commit("head");
-          const verdict = runCheck({
+          const verdict = checkStaticJs({
             cwd: repo.dir,
             base,
             head: fixed ? "HEAD" : undefined,
-            mutation: false,
           });
           expect(verdict.weakening).toContainEqual(
             expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
@@ -228,11 +226,10 @@ describe("round-twenty-three workspace symlink routes", () => {
       repo.write(file, test("toBeTruthy()"));
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
-        const verdict = runCheck({
+        const verdict = checkStaticJs({
           cwd: repo.dir,
           base,
           head: fixed ? "HEAD" : undefined,
-          mutation: false,
         });
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
@@ -261,11 +258,10 @@ describe("round-twenty-three workspace symlink routes", () => {
       repo.write("invoice.test.mjs", test("toBeTruthy()"));
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
-        const verdict = runCheck({
+        const verdict = checkStaticJs({
           cwd: repo.dir,
           base,
           head: fixed ? "HEAD" : undefined,
-          mutation: false,
         });
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
@@ -321,11 +317,10 @@ describe("round-twenty-three workspace symlink routes", () => {
       repo.write(file, test("toBeTruthy()"));
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
-        const verdict = runCheck({
+        const verdict = checkStaticJs({
           cwd: repo.dir,
           base,
           head: fixed ? "HEAD" : undefined,
-          mutation: false,
         });
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),

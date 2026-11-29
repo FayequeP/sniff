@@ -43,7 +43,7 @@ function example(): Verdict {
       skipped: [{ file: "src/config.py", lines: [1], reason: "outside_function" }],
     }),
     census: { base: { tests: 7 }, head: { tests: 6 }, note: "verify registration" },
-  } as Verdict;
+  } as unknown as Verdict;
 }
 
 describe("verdict presentation", () => {
@@ -158,9 +158,9 @@ describe("verdict presentation", () => {
   });
 
   it("keeps additive fields in JSON and out of every human-readable format", () => {
-    const verdict = example() as Verdict & { census: unknown };
+    const verdict = example();
     const marker = "unknown-runtime-value-71c2";
-    verdict.census = {
+    (verdict as unknown as { census: unknown }).census = {
       base: { state: "unverified", reason: "suite could not run", tests: [] },
       head: { state: "ok", reason: null, tests: [] },
     };
@@ -193,14 +193,17 @@ describe("verdict presentation", () => {
     const previous = process.env.SNIFF_TEST_SECRET;
     process.env.SNIFF_TEST_SECRET = "private-fixture-value-4821";
     try {
-      const verdict = example() as Verdict & { census: unknown };
+      const verdict = example();
       verdict.mutants[0] = {
         ...mutant,
         original: 'const password = "hunter2-example"',
         replacement: "0",
       };
       verdict.weakening[0] = { ...warning, detail: "Bearer abcdefghijklmnopqrstuvwxyz" };
-      verdict.census = { apiKey: "short-secret", detail: "ordinary detail" };
+      (verdict as unknown as { census: unknown }).census = {
+        apiKey: "short-secret",
+        detail: "ordinary detail",
+      };
       for (const output of [
         renderFixPrompt(verdict),
         renderText(verdict),
