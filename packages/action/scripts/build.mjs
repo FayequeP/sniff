@@ -1,6 +1,7 @@
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { thirdPartyNotices } from "./notices.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dist = `${root}dist`;
@@ -13,18 +14,19 @@ const common = {
   platform: "node",
   target: "node24",
   format: "esm",
+  metafile: true,
   banner: {
     js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
   },
 };
-await build({
+const wrapper = await build({
   ...common,
   entryPoints: [`${root}packages/action/src/main.ts`],
   outfile: `${dist}/index.js`,
   external: ["./action.js"],
 });
 cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
-await build({
+const shared = await build({
   ...common,
   entryPoints: {
     action: `${root}packages/action/src/action.ts`,
@@ -40,6 +42,10 @@ await build({
   splitting: true,
   chunkNames: "cli/dist/chunk-[hash]",
 });
+writeFileSync(
+  `${dist}/THIRD_PARTY_NOTICES`,
+  thirdPartyNotices([wrapper.metafile, shared.metafile]),
+);
 writeFileSync(`${dist}/census/vitest-driver.mjs`, 'import "./vitest-driver.js";\n');
 for (const file of ["sniff_pyscan.py", "sniff_mutmut.py", "sniff_census.py"]) {
   cpSync(`${cli}/py/${file}`, `${dist}/py/${file}`);

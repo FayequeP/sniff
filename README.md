@@ -194,3 +194,5 @@ pnpm test
 ## License
 
 Sniff is licensed under the [Functional Source License, Version 1.1, MIT Future License](LICENSE) (`FSL-1.1-MIT`), which restricts competing use. Each version also receives an MIT license effective on the second anniversary of the date that version was made available; there is no single repository-wide conversion date. See the license for the full terms.
+
+The bundled Action includes third-party code; its license notices are in [dist/THIRD_PARTY_NOTICES](dist/THIRD_PARTY_NOTICES).
