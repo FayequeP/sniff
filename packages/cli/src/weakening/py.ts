@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import picomatch from "picomatch";
-import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
-import { type ChangedFile, type FileStatus, git } from "../diff.js";
+import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
+import { type ChangedFile, computeDiff, type FileStatus, GitError, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
+import type { AssertionLossProof } from "./assertion-loss.js";
 
 const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
 
@@ -33,7 +34,17 @@ export interface PySource {
   headDiscovery?: Discovery;
   base: string | null;
   head: string | null;
+  bytes?: Partial<Record<"base" | "head", string>>;
   firstLine: number;
+}
+
+interface ProofSnapshot {
+  root: string;
+  originRoot?: string;
+  base: string;
+  head?: string;
+  paths: readonly string[];
+  files: readonly ChangedFile[];
 }
 
 export interface PythonWeakening {
@@ -43,10 +54,13 @@ export interface PythonWeakening {
 
 export interface PythonWeakeningInput {
   root: string;
+  originRoot?: string;
   base: string;
   head?: string;
   files: readonly ChangedFile[];
+  changedPaths?: readonly string[];
   budget?: RunBudget;
+  losses?: AssertionLossProof[];
 }
 
 export interface Discovery {
@@ -65,7 +79,7 @@ export const DEFAULT_DISCOVERY: Discovery = {
   testpaths: [],
 };
 
-const PYTEST_CONFIGS = [
+export const PYTEST_CONFIGS = [
   "pytest.toml",
   ".pytest.toml",
   "pytest.ini",
@@ -75,6 +89,17 @@ const PYTEST_CONFIGS = [
   "setup.cfg",
 ];
 
+export function hasPytestConfig(configs: Record<string, string>): boolean {
+  return (
+    ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini"].some((name) => name in configs) ||
+    /^\s*\[\s*["']?tool["']?\s*\.\s*["']?pytest["']?(?:\s*\.\s*["']?ini_options["']?)?\s*\]/m.test(
+      configs["pyproject.toml"] ?? "",
+    ) ||
+    /^\s*\[\s*pytest\s*\]/m.test(configs["tox.ini"] ?? "") ||
+    /^\s*\[\s*tool:pytest\s*\]/m.test(configs["setup.cfg"] ?? "")
+  );
+}
+
 interface PyTest {
   name: string;
   line: number;
@@ -82,8 +107,25 @@ interface PyTest {
   assertions: number;
   strict: number;
   loose: number;
+  matchers: {
+    context: string;
+    facts: MatcherFact[];
+  };
   skips: string[];
   params: ParamGroup[];
+  loss?: {
+    context: string;
+    assertions: { anchor: number; expression: string }[];
+    parameterized: boolean;
+  };
+}
+
+interface MatcherFact {
+  subject: string;
+  kind: string;
+  position: number | null;
+  dependencies: boolean;
+  context: string | null;
 }
 
 interface ParamGroup {
@@ -110,12 +152,28 @@ export function isPythonConfig(path: string): boolean {
 
 export function pythonWeakening({
   root,
+  originRoot,
   base,
   head,
   files,
+  changedPaths,
   budget,
+  losses,
 }: PythonWeakeningInput): PythonWeakening {
+  budget?.check();
   const show = (rev: string, path: string) => git(root, ["show", `${rev}:${path}`], budget);
+  const showBytes = (rev: string, path: string) => {
+    const result = spawnWithBudget(
+      "git",
+      ["-C", root, "show", `${rev}:${path}`],
+      { encoding: "latin1", maxBuffer: 1 << 28 },
+      budget,
+    );
+    if (result.error || result.status !== 0) {
+      throw new GitError(`git show failed: ${result.stderr?.trim() || result.error}`);
+    }
+    return Buffer.from(result.stdout, "latin1");
+  };
   const sources: PySource[] = [];
   const read = (path: string) => (head ? show(head, path) : readFileSync(join(root, path), "utf8"));
   const optional = (load: (path: string) => string) => (path: string) => {
@@ -169,11 +227,13 @@ export function pythonWeakening({
     }
   };
   const python = files.some((file) => file.path.endsWith(".py") || file.oldPath?.endsWith(".py"));
+  const baseConfigs = python ? configsAt(base) : {};
+  const headConfigs = python ? (head ? configsAt(head) : configs(optional(read))) : {};
   const discovered = python
     ? discover(
         {
-          base: configsAt(base),
-          head: head ? configsAt(head) : configs(optional(read)),
+          base: baseConfigs,
+          head: headConfigs,
         },
         budget,
       )
@@ -182,6 +242,7 @@ export function pythonWeakening({
   const { base: baseDiscovery = DEFAULT_DISCOVERY, head: headDiscovery = DEFAULT_DISCOVERY } =
     discovered;
   const unverified = Boolean(baseDiscovery.warning || headDiscovery.warning);
+  const paths = changedPaths ?? computeDiff({ cwd: root, base, head, budget }).changedPaths;
   for (const file of files) {
     const oldPath = file.oldPath ?? file.path;
     const firstLine = file.ranges[0]?.start ?? 1;
@@ -200,6 +261,12 @@ export function pythonWeakening({
     if (!wasTest && !nowTest) continue;
     if (unverified && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
+    const before = wasTest ? showBytes(base, oldPath) : null;
+    const after = nowTest
+      ? head
+        ? showBytes(head, file.path)
+        : readFileSync(join(root, file.path))
+      : null;
     sources.push({
       kind: "test",
       path: movedOut ? oldPath : file.path,
@@ -208,8 +275,12 @@ export function pythonWeakening({
       movedTo: movedOut ? file.path : undefined,
       baseDiscovery,
       headDiscovery,
-      base: wasTest ? show(base, oldPath) : null,
-      head: nowTest ? read(file.path) : null,
+      base: before?.toString("utf8") ?? null,
+      head: after?.toString("utf8") ?? null,
+      bytes: {
+        base: before?.toString("base64"),
+        head: after?.toString("base64"),
+      },
       firstLine,
     });
   }
@@ -225,7 +296,13 @@ export function pythonWeakening({
       detail: warning,
     });
   }
-  const result = analyzePython(sources, [...warnings.values()], budget);
+  const result = analyzePython(
+    sources,
+    [...warnings.values()],
+    { root, originRoot, base, head, paths, files },
+    budget,
+    unverified ? undefined : losses,
+  );
   if (!unverified) return result;
   return {
     ...result,
@@ -261,17 +338,23 @@ export function discover(
 export function analyzePython(
   sources: readonly PySource[],
   extra: readonly WeakeningFinding[] = [],
+  proofOrBudget?: ProofSnapshot | RunBudget,
   budget?: RunBudget,
+  losses?: AssertionLossProof[],
 ): PythonWeakening {
+  const proof = proofOrBudget instanceof RunBudget ? undefined : proofOrBudget;
+  const runBudget = proofOrBudget instanceof RunBudget ? proofOrBudget : budget;
+  runBudget?.check();
   const findings = [
     ...extra,
     ...sources.flatMap((source) => (source.kind === "config" ? configFindings(source) : [])),
   ];
+  const proven: AssertionLossProof[] | undefined = losses ? [] : undefined;
   const tests = sources.filter((source) => source.kind === "test");
   if (tests.length > 0) {
-    const scanned = scan(tests, budget);
+    const scanned = scan(tests, proof, runBudget, Boolean(proven));
     if ("code" in scanned) return { findings: [], error: scanned };
-    findings.push(...testFindings(tests, scanned));
+    findings.push(...testFindings(tests, scanned, proven));
   }
   findings.sort(
     (a, b) =>
@@ -279,12 +362,16 @@ export function analyzePython(
       a.line - b.line ||
       (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
   );
+  runBudget?.check();
+  if (losses && proven) losses.push(...proven);
   return { findings, error: null };
 }
 
 function scan(
   sources: readonly PySource[],
+  proof?: ProofSnapshot,
   budget?: RunBudget,
+  losses = false,
 ): Map<string, PyTest[] | string> | VerdictError {
   const files = sources.flatMap((source, index) =>
     (["base", "head"] as const).flatMap((side) => {
@@ -296,14 +383,20 @@ function scan(
         : [
             {
               key: `${index}:${side}`,
+              path: side === "base" ? (source.oldPath ?? source.path) : source.path,
               source: content,
+              bytes: source.bytes?.[side],
               classes: discovery.classes,
               functions: discovery.functions,
             },
           ];
     }),
   );
-  const scanned = runScanner<{ files: ScanResult[] }>({ files }, budget);
+  const context = proof && {
+    ...proof,
+    tests: sources.flatMap((source) => [source.path, ...(source.oldPath ? [source.oldPath] : [])]),
+  };
+  const scanned = runScanner<{ files: ScanResult[] }>({ files, proof: context, losses }, budget);
   if ("code" in scanned) return scanned;
   const results = scanned.files;
   return new Map(
@@ -314,6 +407,7 @@ function scan(
 function testFindings(
   sources: readonly PySource[],
   scanned: Map<string, PyTest[] | string>,
+  losses?: AssertionLossProof[],
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const pairs: [Located, Located][] = [];
@@ -389,6 +483,41 @@ function testFindings(
 
   for (const [before, after] of pairs) {
     const { file, test } = after;
+    const oldLoss = before.test.loss;
+    const newLoss = test.loss;
+    if (
+      losses &&
+      before.test.name === test.name &&
+      oldLoss &&
+      newLoss &&
+      oldLoss.context === newLoss.context &&
+      oldLoss.parameterized === newLoss.parameterized &&
+      [before.test, test].every(
+        (side) =>
+          side.skips.length === 0 &&
+          side.params.every(
+            ({ rows }) => rows && rows.length > 0 && rows.every((row) => row.skips.length === 0),
+          ),
+      ) &&
+      oldLoss.assertions.length > newLoss.assertions.length
+    ) {
+      let retained = 0;
+      for (const assertion of oldLoss.assertions) {
+        const next = newLoss.assertions[retained];
+        if (next && assertion.anchor === next.anchor && assertion.expression === next.expression) {
+          retained++;
+        }
+      }
+      if (retained === newLoss.assertions.length) {
+        losses.push({
+          baseFile: before.file,
+          file,
+          language: "py",
+          identity: test.name,
+          ...(newLoss.parameterized ? { parameterized: true } : {}),
+        });
+      }
+    }
     const id = `${file}::${test.name}`;
     const skipped = (skips: string[], what: string, target: string) => {
       if (skips.length === 0) return;
@@ -426,14 +555,20 @@ function testFindings(
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
       });
     }
-    if (test.strict < before.test.strict && test.loose > before.test.loose) {
+    const directLoosening = isDirectLoosening(before, after);
+    if (directLoosening || (test.strict < before.test.strict && test.loose > before.test.loose)) {
       findings.push({
         rule: "assertion_loosened",
-        severity: "warning",
+        severity: directLoosening === "proven" ? "error" : "warning",
         file,
         line: test.line,
         test: id,
-        detail: `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
+        detail:
+          directLoosening === "proven"
+            ? "an equality assertion was replaced by a weaker direct check of the same expression; this assumes unchanged pytest setup and may miss changed plugins loaded through test modules, environment or options, dynamic or non-literal declarations, transitive registrations, or entry-point aliases"
+            : directLoosening === "possible"
+              ? "an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified"
+              : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
       });
     }
     if (test.hash !== before.test.hash && test.assertions === 0) {
@@ -441,6 +576,73 @@ function testFindings(
     }
   }
   return findings;
+}
+
+function isDirectLoosening(before: Located, after: Located): "proven" | "possible" | null {
+  const tests = [before.test, after.test];
+  const certain =
+    before.test.matchers.context === after.test.matchers.context &&
+    !tests.some(
+      (test) =>
+        test.skips.length > 0 ||
+        test.params.some(
+          ({ rows }) => !rows || rows.length === 0 || rows.some((row) => row.skips.length > 0),
+        ),
+    );
+  const bySubject = (facts: MatcherFact[]) => {
+    const groups = new Map<string, MatcherFact[]>();
+    for (const fact of facts) {
+      const group = groups.get(fact.subject);
+      if (group) group.push(fact);
+      else groups.set(fact.subject, [fact]);
+    }
+    return groups;
+  };
+  const old = bySubject(before.test.matchers.facts);
+  const current = bySubject(after.test.matchers.facts);
+  let possible = false;
+  const weaker = (first: MatcherFact, second: MatcherFact) =>
+    (first.kind === "equal_truthy" && ["truthy", "not_none"].includes(second.kind)) ||
+    (first.kind === "equal_value" && second.kind === "not_none") ||
+    (first.kind === "method_equal_truthy" && second.kind === "method_truthy");
+  for (const [subject, previous] of old) {
+    const next = current.get(subject);
+    if (!next) continue;
+    if (previous.length !== 1 || next.length !== 1) {
+      if (
+        previous.some((first) =>
+          next.some(
+            (second) =>
+              weaker(first, second) &&
+              ((first.position !== null && first.position === second.position) ||
+                (previous.filter((fact) => fact.kind === first.kind).length >
+                  next.filter((fact) => fact.kind === first.kind).length &&
+                  previous.filter((fact) => fact.kind === second.kind).length <
+                    next.filter((fact) => fact.kind === second.kind).length)),
+          ),
+        )
+      )
+        possible = true;
+      continue;
+    }
+    const first = previous[0];
+    const second = next[0];
+    if (!first || !second) continue;
+    if (weaker(first, second)) {
+      if (
+        certain &&
+        first.dependencies &&
+        second.dependencies &&
+        first.context !== null &&
+        first.context === second.context &&
+        first.position !== null &&
+        first.position === second.position
+      )
+        return "proven";
+      possible = true;
+    }
+  }
+  return possible ? "possible" : null;
 }
 
 function newItems(before: readonly string[], after: readonly string[]): string[] {

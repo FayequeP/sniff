@@ -61,6 +61,25 @@ describe.each(strykerFixtures)("%s with Stryker", (name) => {
     expect(verdict.error).toBeNull();
     expect(verdict.tool.engines.stryker).toBe("10.1.1");
     expect(verdict.status).toBe(expected.status);
+    if (name === "ts-out-of-range") {
+      expect(verdict.census?.base.tests).toContainEqual(
+        expect.objectContaining({
+          name: "classify > splits at 80",
+          status: "passed",
+          assertions: 2,
+        }),
+      );
+      expect(verdict.census?.head.tests).toContainEqual(
+        expect.objectContaining({
+          name: "classify > splits at 80",
+          status: "passed",
+          assertions: 4,
+        }),
+      );
+      expect(verdict.weakening).not.toContainEqual(
+        expect.objectContaining({ rule: "test_deleted", test: "classify > splits at 80" }),
+      );
+    }
     expect(survivorKeys(verdict.mutants)).toEqual(survivorKeys(expected.survivors ?? []));
     const changed = new Set(
       repo.git("diff", "--name-only", base, "HEAD").split("\n").filter(Boolean),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const anchor = "test('anchor',()=>expect(1).toBe(1));";
@@ -104,7 +104,7 @@ describe("round-sixteen advisory boundary", () => {
       repo.write("case.test.mjs", after);
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const verdict = checkStaticJs({ cwd: repo.dir, base, head });
         expect(verdict.error).toBeNull();
         expect(verdict.status).not.toBe("fail");
         expect(verdict.weakening.some((finding) => finding.severity === "warning")).toBe(true);

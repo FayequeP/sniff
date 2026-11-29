@@ -1,0 +1,1 @@
+globalThis.fixtureSetup = "ready";

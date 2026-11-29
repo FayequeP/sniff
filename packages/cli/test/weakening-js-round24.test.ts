@@ -1,7 +1,7 @@
 import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 const source =
@@ -12,11 +12,10 @@ const test = (matcher: string, imported = true) =>
 function checkBoth(repo: Repo, base: string, severity: "warning" | "error") {
   for (const fixed of [false, true]) {
     if (fixed) repo.commit("head");
-    const verdict = runCheck({
+    const verdict = checkStaticJs({
       cwd: repo.dir,
       base,
       head: fixed ? "HEAD" : undefined,
-      mutation: false,
     });
     expect(verdict.error).toBeNull();
     expect(verdict.weakening).toContainEqual(
@@ -396,11 +395,10 @@ describe("round-twenty-four module configuration proof", () => {
           inner("add", "-A");
           inner("commit", "-qm", "head");
         }
-        const verdict = runCheck({
+        const verdict = checkStaticJs({
           cwd: join(outer.dir, "project"),
           base,
           head: fixed ? "HEAD" : undefined,
-          mutation: false,
         });
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
@@ -425,11 +423,10 @@ describe("round-twenty-four module configuration proof", () => {
       repo.write("tests/invoice.test.mjs", "test('kept',()=>expect(2).toEqual(2));");
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
-        const verdict = runCheck({
+        const verdict = checkStaticJs({
           cwd: repo.dir,
           base,
           head: fixed ? "HEAD" : undefined,
-          mutation: false,
         });
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "test_deleted", severity: "error" }),

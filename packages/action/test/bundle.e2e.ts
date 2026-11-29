@@ -1,22 +1,21 @@
 import { spawn, spawnSync } from "node:child_process";
-import {
-  appendFileSync,
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Verdict } from "../../cli/src/verdict.js";
 import {
+  censusExpectations,
+  unobservableFixtures,
+} from "../../cli/test/fixtures/census-expectations.js";
+import {
+  addFailingPytestBaseline,
   buildFixtureRepo,
   FIXTURES_DIR,
-  installFixtureDependencies,
+  type FixtureRepo,
+  installFixtureRunner,
   listFixtures,
   ruleSet,
 } from "../../cli/test/fixtures/harness.js";
@@ -50,65 +49,63 @@ async function execute(
   options: {
     prHead?: "missing" | "null" | "invalid" | "no-payload";
     eventName?: "pull_request" | "push";
+    omitAsset?: string;
     errorMarker?: string;
   } = {},
 ) {
-  const fixture =
-    name === "synthetic-120"
-      ? (() => {
-          const repo = createRepo();
-          repo.write("package.json", '{"type":"module"}');
-          repo.write("src/example.ts", "export const before = 0;\n");
-          const base = repo.commit("base");
-          const source = Array.from(
-            { length: 120 },
-            (_, i) => `export const value${i} = ${i};`,
-          ).join("\n");
-          const fakeSecret = `ghp_${"Z".repeat(36)}`;
-          repo.write("src/example.ts", source);
-          repo.write(
-            "canned.json",
-            cannedReport(
-              "src/example.ts",
-              source,
-              Array.from({ length: 120 }, (_, i) => ({
-                mutatorName: "NumberLiteral",
-                replacement: fakeSecret,
-                status: "Survived",
-                location: { start: { line: i + 1, column: 1 }, end: { line: i + 1, column: 2 } },
-              })),
-            ),
-          );
-          const head = repo.commit("head");
-          installFakeStryker(repo.dir);
-          appendFileSync(
-            join(repo.dir, "node_modules/@stryker-mutator/core/bin/stryker.mjs"),
-            `\nfs.writeFileSync(${JSON.stringify(join(repo.dir, "token-probe.json"))}, JSON.stringify(["INPUT_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "CUSTOM_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"].filter((key) => process.env[key] !== undefined)));\nprocess.stderr.write(${JSON.stringify(fakeSecret)});\n`,
-          );
-          return { repo, base, head };
-        })()
-      : buildFixtureRepo(name);
-  directories.push(fixture.repo.dir);
-  if (options.errorMarker) {
-    const test = join(fixture.repo.dir, "tests/test_subtotal.py");
+  let fixture: Pick<FixtureRepo, "repo" | "base" | "head">;
+  if (name === "synthetic-jest") {
+    const repo = createRepo();
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write(
+      "package.json",
+      JSON.stringify({ private: true, devDependencies: { jest: "30.5.2" } }),
+    );
+    repo.write(
+      "math.test.js",
+      'test("adds", () => { expect(2 + 3).toBe(5); expect(-1 + 1).toBe(0); });\n',
+    );
+    const base = repo.commit("base");
+    repo.write("math.test.js", 'test("adds", () => { expect(2 + 3).toBe(5); });\n');
+    const head = repo.commit("head");
+    fixture = { repo, base, head };
+  } else if (name === "synthetic-120") {
+    const repo = createRepo();
+    repo.write("package.json", '{"type":"module"}');
+    repo.write("src/example.ts", "export const before = 0;\n");
+    const base = repo.commit("base");
+    const source = Array.from({ length: 120 }, (_, i) => `export const value${i} = ${i};`).join(
+      "\n",
+    );
+    const fakeSecret = `ghp_${"Z".repeat(36)}`;
+    repo.write("src/example.ts", source);
+    repo.write(
+      "canned.json",
+      cannedReport(
+        "src/example.ts",
+        source,
+        Array.from({ length: 120 }, (_, i) => ({
+          mutatorName: "NumberLiteral",
+          replacement: fakeSecret,
+          status: "Survived",
+          location: { start: { line: i + 1, column: 1 }, end: { line: i + 1, column: 2 } },
+        })),
+      ),
+    );
+    const head = repo.commit("head");
+    installFakeStryker(repo.dir);
     appendFileSync(
-      test,
-      '\nimport os\ndef test_private_diagnostic():\n    assert os.environ["SNIFF_TEST_SYNTHETIC_VALUE"] == "different"\n',
+      join(repo.dir, "node_modules/@stryker-mutator/core/bin/stryker.mjs"),
+      `\nfs.writeFileSync(${JSON.stringify(join(repo.dir, "token-probe.json"))}, JSON.stringify(["INPUT_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "CUSTOM_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"].filter((key) => process.env[key] !== undefined)));\nprocess.stderr.write(${JSON.stringify(fakeSecret)});\n`,
     );
-    fixture.head = fixture.repo.commit("add a failing pytest baseline");
+    fixture = { repo, base, head };
+  } else {
+    fixture = buildFixtureRepo(name);
   }
+  directories.push(fixture.repo.dir);
+  if (options.errorMarker) addFailingPytestBaseline(fixture);
   let suiteMs = 0;
-  const manifest = join(FIXTURES_DIR, name, "base", "package.json");
-  if (
-    install &&
-    existsSync(manifest) &&
-    readFileSync(manifest, "utf8").includes('"@stryker-mutator/core"')
-  ) {
-    installFixtureDependencies(
-      fixture.repo.dir,
-      join(FIXTURES_DIR, name, "base", "package-lock.json"),
-    );
-  }
+  if (install && name !== "synthetic-120") installFixtureRunner(fixture.repo.dir);
   if (name === "ts-vitest-weak") {
     const started = performance.now();
     const suite = spawnSync("npm", ["test"], { cwd: fixture.repo.dir, stdio: "ignore" });
@@ -118,6 +115,7 @@ async function execute(
   const dir = mkdtempSync(join(tmpdir(), "sniff-action-test-"));
   directories.push(dir);
   cpSync(sourceDist, join(dir, "dist"), { recursive: true });
+  if (options.omitAsset) rmSync(join(dir, "dist", options.omitAsset));
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
   const calls: { method: string; path: string; body: Record<string, unknown> }[] = [];
   const server = createServer((request, response) => {
@@ -230,6 +228,11 @@ async function execute(
 }
 
 describe("isolated Action bundle integration", () => {
+  it("does not duplicate Babel traversal in the Action wrapper", () => {
+    const action = readFileSync(join(sourceDist, "action.js"), "utf8");
+    expect(action).not.toContain("@babel/traverse");
+  });
+
   it.runIf(hasMutmut)(
     "keeps failing pytest diagnostics out of all Action outputs",
     { timeout: 120_000 },
@@ -257,7 +260,7 @@ describe("isolated Action bundle integration", () => {
     "fails before creating a check when the PR head is %s",
     { timeout: 30_000 },
     async (prHead) => {
-      const result = await execute(false, "weakening-clean-refactor", "gate", false, true, {
+      const result = await execute(false, "weakening-clean-refactor", "gate", false, false, {
         prHead,
       });
       expect(result.exit).toBe(1);
@@ -271,13 +274,21 @@ describe("isolated Action bundle integration", () => {
     },
   );
 
-  it("uses the workflow SHA for non-PR events", { timeout: 30_000 }, async () => {
+  it("uses the workflow SHA for non-PR events", { timeout: 120_000 }, async () => {
     const result = await execute(false, "weakening-clean-refactor", "gate", false, true, {
       eventName: "push",
     });
-    expect(result.exit).toBe(0);
+    expect(result.exit).toBe(1);
     expect(result.calls[0]?.body).toMatchObject({ head_sha: result.fixture.head });
-    expect(result.calls.at(-1)?.body).toMatchObject({ status: "completed", conclusion: "neutral" });
+    expect(result.calls.at(-1)?.body).toMatchObject({ status: "completed", conclusion: "failure" });
+    const verdict = JSON.parse(
+      readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+    ) as Verdict;
+    expect(verdict.census?.base.state).toBe("ok");
+    expect(verdict.census?.head.state).toBe("ok");
+    expect(verdict.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_deleted", severity: "error", test: "math > adds" }),
+    );
   });
 
   it("runs a real fixture and reports the PR head, outputs and annotations", {
@@ -306,10 +317,70 @@ describe("isolated Action bundle integration", () => {
     expect(output(result.outputs, "kill-rate")).toBe("");
     expect(output(result.outputs, "check-run-id")).toBe("456");
     const verdictPath = output(result.outputs, "verdict-path");
-    expect(JSON.parse(readFileSync(verdictPath, "utf8"))).toMatchObject({
+    const verdict = JSON.parse(readFileSync(verdictPath, "utf8")) as Verdict;
+    expect(verdict).toMatchObject({
       status: "fail",
       head: result.fixture.head,
     });
+    expect(verdict.census?.base.state).toBe("ok");
+    expect(verdict.census?.head.state).toBe("ok");
+    expect(verdict.census?.base.tests).toContainEqual(
+      expect.objectContaining({ name: "test_add", runner: "pytest", assertions: 2 }),
+    );
+    expect(verdict.census?.head.tests).toContainEqual(
+      expect.objectContaining({ name: "test_add", runner: "pytest", assertions: 1 }),
+    );
+  });
+
+  it.each([
+    ["Vitest", "weakening-js-assertions-removed", "math > adds", "vitest"],
+    ["Jest", "synthetic-jest", "adds", "jest"],
+  ])(
+    "runs a supervised %s census from the copied bundle",
+    {
+      timeout: 180_000,
+    },
+    async (_label, fixture, test, runner) => {
+      const result = await execute(false, fixture);
+      expect(result.exit, result.log).toBe(1);
+      expect(output(result.outputs, "status")).toBe("fail");
+      const verdict = JSON.parse(
+        readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+      ) as Verdict;
+      expect(verdict.head).toBe(result.fixture.head);
+      expect(result.calls[0]?.body).toMatchObject({ head_sha: result.fixture.head });
+      expect(result.calls.at(-1)?.body).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+      });
+      expect(verdict.census?.base.state).toBe("ok");
+      expect(verdict.census?.head.state).toBe("ok");
+      expect(verdict.census?.base.tests).toContainEqual(
+        expect.objectContaining({ name: test, runner, assertions: 2 }),
+      );
+      expect(verdict.census?.head.tests).toContainEqual(
+        expect.objectContaining({ name: test, runner, assertions: 1 }),
+      );
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({ rule: "assertions_removed", severity: "error", test }),
+      );
+    },
+  );
+
+  it("fails closed if the bundled census worker is missing", {
+    timeout: 180_000,
+  }, async () => {
+    const result = await execute(false, "weakening-js-assertions-removed", "gate", false, true, {
+      omitAsset: "dist/census/js-attribution.js",
+    });
+    expect(result.exit).toBe(1);
+    expect(output(result.outputs, "status")).toBe("error");
+    const verdict = JSON.parse(
+      readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+    ) as Verdict;
+    expect(verdict.error?.code).toBe("census_unverified");
+    expect(verdict.census?.base.state).toBe("unverified");
+    expect(result.calls.at(-1)?.body).toMatchObject({ conclusion: "failure", status: "completed" });
   });
 
   it("falls back to the job summary on a read-only fork token", { timeout: 30_000 }, async () => {
@@ -397,19 +468,56 @@ describe("isolated Action bundle integration", () => {
         rules: string[];
         survivors?: { file: string; line: number; mutator: string }[];
       };
-      const verdict = JSON.parse(readFileSync(output(result.outputs, "verdict-path"), "utf8")) as {
-        status: string;
-        head: string;
-        error: unknown;
-        weakening: { rule: string }[];
-        mutants: { file: string; line: number; mutator: string }[];
-      };
+      const verdict = JSON.parse(
+        readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+      ) as Verdict;
+      const census = censusExpectations[name];
+      const hasMutation = name.startsWith("ts-") || name.startsWith("py-pytest-");
+      const status = hasMutation ? expected.status : (census?.status ?? expected.status);
       expect(verdict).toMatchObject({
-        status: expected.status,
+        status,
         head: result.fixture.head,
-        error: null,
       });
-      expect(ruleSet(verdict.weakening)).toEqual([...expected.rules].sort());
+      expect(verdict.error?.code ?? null).toBe(census?.errorCode ?? null);
+      expect(ruleSet(verdict.weakening)).toEqual(
+        [
+          ...new Set([
+            ...expected.rules,
+            ...(census?.rules ?? []),
+            ...(unobservableFixtures.has(name) ? ["assertion_count_unverified"] : []),
+          ]),
+        ].sort(),
+      );
+      if (census) {
+        expect(verdict.census?.base.state).toBe("ok");
+        expect(verdict.census?.head.state).toBe(census.headState ?? "ok");
+        for (const [rule, tests] of [
+          ["test_deleted", census.deleted],
+          ["test_skipped", census.skipped],
+          ["test_focused", census.focused],
+        ] as const) {
+          if (tests) {
+            expect(
+              verdict.weakening
+                .filter((finding) => finding.rule === rule && finding.severity === "error")
+                .map((finding) => finding.test)
+                .sort(),
+            ).toEqual([...tests].sort());
+          }
+        }
+        if (census.assertionDrop) {
+          const { test, base, head } = census.assertionDrop;
+          expect(verdict.census?.base.tests).toContainEqual(
+            expect.objectContaining({ name: test, assertions: base }),
+          );
+          expect(verdict.census?.head.tests).toContainEqual(
+            expect.objectContaining({ name: test, assertions: head }),
+          );
+          expect(verdict.weakening).toContainEqual(
+            expect.objectContaining({ rule: "assertions_removed", severity: "error", test }),
+          );
+        }
+      }
       const key = ({ file, line, mutator }: { file: string; line: number; mutator: string }) =>
         `${file}:${line}:${mutator}`;
       if (expected.survivors) {
@@ -419,14 +527,23 @@ describe("isolated Action bundle integration", () => {
           name.startsWith("ts-") ? [...new Set(actualKeys)].sort() : actualKeys.sort(),
         ).toEqual(name.startsWith("ts-") ? [...new Set(expectedKeys)].sort() : expectedKeys.sort());
       }
-      expect(result.exit).toBe(expected.status === "fail" ? 1 : 0);
+      if (hasMutation && expected.status === "pass" && expected.survivors?.length === 0) {
+        const javascript = name.startsWith("ts-");
+        expect(verdict.tool.engines[javascript ? "stryker" : "mutmut"]).toBe(
+          javascript ? "10.1.1" : "3.8.1",
+        );
+        expect(verdict.score.killed).toBeGreaterThan(0);
+        expect(verdict.score).toMatchObject({ survived: 0, noCoverage: 0, killRate: 1 });
+        expect(output(result.outputs, "kill-rate")).toBe("1");
+      }
+      expect(result.exit).toBe(status === "fail" || status === "error" ? 1 : 0);
       expect(result.calls[0]?.body).toMatchObject({ name: "Sniff", head_sha: result.fixture.head });
       expect(result.calls.at(-1)?.body).toMatchObject({
         status: "completed",
         conclusion:
-          expected.status === "fail"
+          status === "fail" || status === "error"
             ? "failure"
-            : expected.status === "skipped"
+            : status === "skipped"
               ? "neutral"
               : "success",
       });

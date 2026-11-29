@@ -1,8 +1,8 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const test = (assertion: string) => `test('invoice',()=>{${assertion};});`;
@@ -135,7 +135,7 @@ describe("round-twenty-one import and matcher proof", () => {
       repo.write("invoice.test.cjs", `${prefix}${test("expect(reading).toBeTruthy()")}`);
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const verdict = checkStaticJs({ cwd: repo.dir, base, head });
         expect(verdict.error).toBeNull();
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
@@ -269,7 +269,7 @@ describe("round-twenty-one import and matcher proof", () => {
       repo.write("invoice.test.mjs", script("toBeTruthy()"));
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const verdict = checkStaticJs({ cwd: repo.dir, base, head });
         expect(verdict.error).toBeNull();
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
@@ -323,7 +323,7 @@ describe("round-twenty-one import and matcher proof", () => {
         repo.write("invoice.test.mjs", script("toBeDefined()"));
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           expect(verdict.error).toBeNull();
           expect(verdict.weakening).toContainEqual(
             expect.objectContaining({

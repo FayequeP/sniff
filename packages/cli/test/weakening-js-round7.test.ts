@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { buildVerdict } from "../src/verdict.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const rules = (findings: ReturnType<typeof analyzeJsTests>) =>
@@ -162,7 +162,7 @@ describe("round-seven weakening regressions", () => {
         repo.write("case.test.mjs", prefix + one);
         repo.commit("head");
         for (const head of [undefined, "HEAD"]) {
-          const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+          const verdict = checkStaticJs({ cwd: repo.dir, base, head });
           expect(verdict.status).toBe("pass");
           expect(rules(verdict.weakening)).toEqual([deletion, warning, warning]);
         }
@@ -173,10 +173,10 @@ describe("round-seven weakening regressions", () => {
             imports: { "#fixtures": "./missing.mjs", "#runner/*": "./missing/*.mjs" },
           }),
         );
-        const fixedHead = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+        const fixedHead = checkStaticJs({ cwd: repo.dir, base, head: "HEAD" });
         expect(fixedHead.status).toBe("pass");
         expect(rules(fixedHead.weakening)).toEqual([deletion, warning, warning]);
-        const live = runCheck({ cwd: repo.dir, base, mutation: false }).weakening;
+        const live = checkStaticJs({ cwd: repo.dir, base }).weakening;
         expect(rules(live)).toContainEqual(warning);
         expect(live.some((finding) => finding.severity === "error")).toBe(false);
       } finally {
@@ -250,13 +250,13 @@ describe("round-seven weakening regressions", () => {
       repo.write("case.test.mjs", before + cases);
       const base = repo.commit("base");
       repo.write("case.test.mjs", after + cases);
-      const changedImport = runCheck({ cwd: repo.dir, base, mutation: false });
+      const changedImport = checkStaticJs({ cwd: repo.dir, base });
       expect(changedImport.status).toBe("pass");
       expect(rules(changedImport.weakening)).toEqual([warning, warning]);
       repo.write("case.test.mjs", `${after}group('g',()=>{test('a',()=>expect(1).toBe(1))});`);
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const verdict = checkStaticJs({ cwd: repo.dir, base, head });
         expect(verdict.status).toBe("pass");
         expect(rules(verdict.weakening)).toEqual([deletion, warning, warning]);
       }
@@ -277,7 +277,7 @@ describe("round-seven weakening regressions", () => {
       repo.write("other.test.mjs", anchor + loop);
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const findings = runCheck({ cwd: repo.dir, base, head, mutation: false }).weakening;
+        const findings = checkStaticJs({ cwd: repo.dir, base, head }).weakening;
         expect(rules(findings)).toContainEqual(warning);
         expect(findings.some((finding) => finding.severity === "error")).toBe(false);
       }
@@ -301,7 +301,7 @@ describe("round-seven weakening regressions", () => {
       const base = repo.commit("base");
       repo.write("nested/case.test.mjs", prefix + one);
       repo.commit("head");
-      const fixedHead = runCheck({ cwd: repo.dir, base, head: "HEAD", mutation: false });
+      const fixedHead = checkStaticJs({ cwd: repo.dir, base, head: "HEAD" });
       expect(fixedHead.status).toBe("pass");
       expect(rules(fixedHead.weakening)).toEqual([deletion, warning, warning]);
       repo.write(
@@ -310,7 +310,7 @@ describe("round-seven weakening regressions", () => {
           imports: { "#fixtures": { development: "./fixtures.mjs", default: "./other.mjs" } },
         }),
       );
-      const findings = runCheck({ cwd: repo.dir, base, mutation: false }).weakening;
+      const findings = checkStaticJs({ cwd: repo.dir, base }).weakening;
       expect(rules(findings)).toContainEqual(warning);
       expect(findings.some((finding) => finding.severity === "error")).toBe(false);
     } finally {
@@ -331,7 +331,7 @@ describe("round-seven weakening regressions", () => {
       repo.write("case.test.mjs", `${prefix}${one}test('b',()=>expect(2).toBe(2));`);
       const base = repo.commit("base");
       repo.write("case.test.mjs", prefix + one);
-      const findings = runCheck({ cwd: repo.dir, base, mutation: false }).weakening;
+      const findings = checkStaticJs({ cwd: repo.dir, base }).weakening;
       expect(rules(findings)).toContainEqual(warning);
       expect(findings.some((finding) => finding.severity === "error")).toBe(false);
     } finally {
@@ -354,7 +354,7 @@ describe("round-seven weakening regressions", () => {
       repo.write("case.test.mjs", helper("values"));
       repo.commit("head");
       for (const head of [undefined, "HEAD"]) {
-        const findings = runCheck({ cwd: repo.dir, base, head, mutation: false }).weakening;
+        const findings = checkStaticJs({ cwd: repo.dir, base, head }).weakening;
         expect(rules(findings)).toContainEqual(warning);
         expect(findings.some((finding) => finding.severity === "error")).toBe(false);
       }

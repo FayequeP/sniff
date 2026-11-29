@@ -1,29 +1,10 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
-import {
-  git
-} from "./chunk-HRPSDOOA.js";
-import {
-  BudgetExceeded,
-  RunBudget,
-  spawnWithBudget
-} from "./chunk-3KQMFW7A.js";
 
-// ../cli/src/weakening/js.ts
-import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { isBuiltin } from "node:module";
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  parse as parsePath,
-  posix,
-  relative,
-  sep
-} from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { format } from "node:util";
+// ../cli/census/vitest-driver.mjs
+import { existsSync as existsSync2, readFileSync as readFileSync2, realpathSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname as dirname2, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // ../../node_modules/.pnpm/@babel+parser@8.1.3/node_modules/@babel/parser/lib/index.js
 var Position = class {
@@ -4316,9 +4297,9 @@ function isNewLine(code2) {
       return false;
   }
 }
-function hasNewLine(input, start, end) {
+function hasNewLine(input2, start, end) {
   for (let i = start; i < end; i++) {
-    if (isNewLine(input.charCodeAt(i))) {
+    if (isNewLine(input2.charCodeAt(i))) {
       return true;
     }
   }
@@ -4639,7 +4620,7 @@ var jsx = (superClass) => class JSXParserMixin extends superClass {
   }
   jsxParseElementAt(startLoc) {
     const node = this.startNodeAt(startLoc);
-    const children2 = [];
+    const children = [];
     const openingElement = this.jsxParseOpeningElementAt(startLoc);
     let closingElement = null;
     if (!openingElement.selfClosing) {
@@ -4652,19 +4633,19 @@ var jsx = (superClass) => class JSXParserMixin extends superClass {
               closingElement = this.jsxParseClosingElementAt(startLoc);
               break contents;
             }
-            children2.push(this.jsxParseElementAt(startLoc));
+            children.push(this.jsxParseElementAt(startLoc));
             break;
           case 140:
-            children2.push(this.parseLiteral(this.state.value, "JSXText"));
+            children.push(this.parseLiteral(this.state.value, "JSXText"));
             break;
           case 2: {
             const node2 = this.startNode();
             this.setContext(types.brace);
             this.next();
             if (this.match(17)) {
-              children2.push(this.jsxParseSpreadChild(node2));
+              children.push(this.jsxParseSpreadChild(node2));
             } else {
-              children2.push(this.jsxParseExpressionContainer(node2, types.j_expr));
+              children.push(this.jsxParseExpressionContainer(node2, types.j_expr));
             }
             break;
           }
@@ -4693,7 +4674,7 @@ var jsx = (superClass) => class JSXParserMixin extends superClass {
       node.openingElement = openingElement;
       node.closingElement = closingElement;
     }
-    node.children = children2;
+    node.children = children;
     if (this.match(43)) {
       throw this.raise(JsxErrors.UnwrappedAdjacentJSXElements, this.state.startLoc);
     }
@@ -5295,7 +5276,7 @@ var isAllowedNumericSeparatorSibling = {
   dec: (ch) => ch >= 48 && ch <= 57,
   hex: (ch) => ch >= 48 && ch <= 57 || ch >= 65 && ch <= 70 || ch >= 97 && ch <= 102
 };
-function readStringContents(type, input, pos, lineStart, curLine, errors) {
+function readStringContents(type, input2, pos, lineStart, curLine, errors) {
   const initialPos = pos;
   const initialLineStart = lineStart;
   const initialCurLine = curLine;
@@ -5304,21 +5285,21 @@ function readStringContents(type, input, pos, lineStart, curLine, errors) {
   let chunkStart = pos;
   const {
     length
-  } = input;
+  } = input2;
   for (; ; ) {
     if (pos >= length) {
       errors.unterminated(initialPos, initialLineStart, initialCurLine);
-      out += input.slice(chunkStart, pos);
+      out += input2.slice(chunkStart, pos);
       break;
     }
-    const ch = input.charCodeAt(pos);
-    if (isStringEnd(type, ch, input, pos)) {
-      out += input.slice(chunkStart, pos);
+    const ch = input2.charCodeAt(pos);
+    if (isStringEnd(type, ch, input2, pos)) {
+      out += input2.slice(chunkStart, pos);
       break;
     }
     if (ch === 92) {
-      out += input.slice(chunkStart, pos);
-      const res = readEscapedChar(input, pos, lineStart, curLine, type === "template", errors);
+      out += input2.slice(chunkStart, pos);
+      const res = readEscapedChar(input2, pos, lineStart, curLine, type === "template", errors);
       if (res.ch === null && !firstInvalidLoc) {
         firstInvalidLoc = {
           pos,
@@ -5340,9 +5321,9 @@ function readStringContents(type, input, pos, lineStart, curLine, errors) {
       lineStart = pos;
     } else if (ch === 10 || ch === 13) {
       if (type === "template") {
-        out += input.slice(chunkStart, pos) + "\n";
+        out += input2.slice(chunkStart, pos) + "\n";
         ++pos;
-        if (ch === 13 && input.charCodeAt(pos) === 10) {
+        if (ch === 13 && input2.charCodeAt(pos) === 10) {
           ++pos;
         }
         ++curLine;
@@ -5362,13 +5343,13 @@ function readStringContents(type, input, pos, lineStart, curLine, errors) {
     curLine
   };
 }
-function isStringEnd(type, ch, input, pos) {
+function isStringEnd(type, ch, input2, pos) {
   if (type === "template") {
-    return ch === 96 || ch === 36 && input.charCodeAt(pos + 1) === 123;
+    return ch === 96 || ch === 36 && input2.charCodeAt(pos + 1) === 123;
   }
   return ch === (type === "double" ? 34 : 39);
 }
-function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
+function readEscapedChar(input2, pos, lineStart, curLine, inTemplate, errors) {
   const throwOnInvalid = !inTemplate;
   pos++;
   const res = (ch2) => ({
@@ -5377,7 +5358,7 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
     lineStart,
     curLine
   });
-  const ch = input.charCodeAt(pos++);
+  const ch = input2.charCodeAt(pos++);
   switch (ch) {
     case 110:
       return res("\n");
@@ -5388,7 +5369,7 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
       ({
         code: code2,
         pos
-      } = readHexChar(input, pos, lineStart, curLine, 2, false, throwOnInvalid, errors));
+      } = readHexChar(input2, pos, lineStart, curLine, 2, false, throwOnInvalid, errors));
       return res(code2 === null ? null : String.fromCharCode(code2));
     }
     case 117: {
@@ -5396,7 +5377,7 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
       ({
         code: code2,
         pos
-      } = readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors));
+      } = readCodePoint(input2, pos, lineStart, curLine, throwOnInvalid, errors));
       return res(code2 === null ? null : String.fromCodePoint(code2));
     }
     case 116:
@@ -5408,7 +5389,7 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
     case 102:
       return res("\f");
     case 13:
-      if (input.charCodeAt(pos) === 10) {
+      if (input2.charCodeAt(pos) === 10) {
         ++pos;
       }
     case 10:
@@ -5427,7 +5408,7 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
     default:
       if (ch >= 48 && ch <= 55) {
         const startPos = pos - 1;
-        const match = /^[0-7]+/.exec(input.slice(startPos, pos + 2));
+        const match = /^[0-7]+/.exec(input2.slice(startPos, pos + 2));
         let octalStr = match[0];
         let octal = parseInt(octalStr, 8);
         if (octal > 255) {
@@ -5435,7 +5416,7 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
           octal = parseInt(octalStr, 8);
         }
         pos += octalStr.length - 1;
-        const next = input.charCodeAt(pos);
+        const next = input2.charCodeAt(pos);
         if (octalStr !== "0" || next === 56 || next === 57) {
           if (inTemplate) {
             return res(null);
@@ -5448,13 +5429,13 @@ function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
       return res(String.fromCharCode(ch));
   }
 }
-function readHexChar(input, pos, lineStart, curLine, len, forceLen, throwOnInvalid, errors) {
+function readHexChar(input2, pos, lineStart, curLine, len, forceLen, throwOnInvalid, errors) {
   const initialPos = pos;
   let n;
   ({
     n,
     pos
-  } = readInt(input, pos, lineStart, curLine, 16, len, forceLen, false, errors, !throwOnInvalid));
+  } = readInt(input2, pos, lineStart, curLine, 16, len, forceLen, false, errors, !throwOnInvalid));
   if (n === null) {
     if (throwOnInvalid) {
       errors.invalidEscapeSequence(initialPos, lineStart, curLine);
@@ -5467,18 +5448,18 @@ function readHexChar(input, pos, lineStart, curLine, len, forceLen, throwOnInval
     pos
   };
 }
-function readInt(input, pos, lineStart, curLine, radix, len, forceLen, allowNumSeparator, errors, bailOnError) {
+function readInt(input2, pos, lineStart, curLine, radix, len, forceLen, allowNumSeparator, errors, bailOnError) {
   const start = pos;
   const forbiddenSiblings = radix === 16 ? forbiddenNumericSeparatorSiblings.hex : forbiddenNumericSeparatorSiblings.decBinOct;
   const isAllowedSibling = radix === 16 ? isAllowedNumericSeparatorSibling.hex : radix === 10 ? isAllowedNumericSeparatorSibling.dec : radix === 8 ? isAllowedNumericSeparatorSibling.oct : isAllowedNumericSeparatorSibling.bin;
   let invalid = false;
   let total = 0;
   for (let i = 0, e = len == null ? Infinity : len; i < e; ++i) {
-    const code2 = input.charCodeAt(pos);
+    const code2 = input2.charCodeAt(pos);
     let val;
     if (code2 === 95 && allowNumSeparator !== "bail") {
-      const prev = input.charCodeAt(pos - 1);
-      const next = input.charCodeAt(pos + 1);
+      const prev = input2.charCodeAt(pos - 1);
+      const next = input2.charCodeAt(pos + 1);
       if (!allowNumSeparator) {
         if (bailOnError) return {
           n: null,
@@ -5533,12 +5514,12 @@ function readInt(input, pos, lineStart, curLine, radix, len, forceLen, allowNumS
     pos
   };
 }
-function readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors) {
-  const ch = input.charCodeAt(pos);
+function readCodePoint(input2, pos, lineStart, curLine, throwOnInvalid, errors) {
+  const ch = input2.charCodeAt(pos);
   let code2;
   if (ch === 123) {
     ++pos;
-    const rightCurlyBracePos = input.indexOf("}", pos);
+    const rightCurlyBracePos = input2.indexOf("}", pos);
     if (rightCurlyBracePos === -1) {
       if (throwOnInvalid) {
         errors.invalidEscapeSequence(pos, lineStart, curLine);
@@ -5551,7 +5532,7 @@ function readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors) {
     ({
       code: code2,
       pos
-    } = readHexChar(input, pos, lineStart, curLine, rightCurlyBracePos - pos, true, throwOnInvalid, errors));
+    } = readHexChar(input2, pos, lineStart, curLine, rightCurlyBracePos - pos, true, throwOnInvalid, errors));
     ++pos;
     if (code2 !== null && code2 > 1114111) {
       if (throwOnInvalid) {
@@ -5566,7 +5547,7 @@ function readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors) {
     ({
       code: code2,
       pos
-    } = readHexChar(input, pos, lineStart, curLine, 4, false, throwOnInvalid, errors));
+    } = readHexChar(input2, pos, lineStart, curLine, 4, false, throwOnInvalid, errors));
   }
   return {
     code: code2,
@@ -5615,12 +5596,12 @@ function lookupKeyword(word, firstCode) {
 var Tokenizer = class extends CommentsParser {
   isLookahead;
   tokens = [];
-  constructor(options, input) {
+  constructor(options, input2) {
     super();
     this.state = new State();
     this.state.init(options);
-    this.input = input;
-    this.length = input.length;
+    this.input = input2;
+    this.length = input2.length;
     this.comments = [];
     this.isLookahead = false;
     if (!locDataCache || locDataCache.length < (this.length + 1) * 2) {
@@ -5797,12 +5778,12 @@ var Tokenizer = class extends CommentsParser {
     const attachComment = (this.optionFlags & 8192) > 0;
     let comments;
     const {
-      input,
+      input: input2,
       length
     } = this;
     let pos = spaceStart;
     loop: while (pos < length) {
-      const ch = input.charCodeAt(pos);
+      const ch = input2.charCodeAt(pos);
       switch (ch) {
         case 32:
         case 160:
@@ -5810,7 +5791,7 @@ var Tokenizer = class extends CommentsParser {
           ++pos;
           break;
         case 13:
-          if (input.charCodeAt(pos + 1) === 10) {
+          if (input2.charCodeAt(pos + 1) === 10) {
             ++pos;
           }
         case 10:
@@ -5821,7 +5802,7 @@ var Tokenizer = class extends CommentsParser {
           this.state.lineStart = pos;
           break;
         case 47:
-          switch (input.charCodeAt(pos + 1)) {
+          switch (input2.charCodeAt(pos + 1)) {
             case 42: {
               this.state.pos = pos;
               const comment = this.skipBlockComment("*/");
@@ -5854,7 +5835,7 @@ var Tokenizer = class extends CommentsParser {
           if (isWhitespace(ch)) {
             ++pos;
           } else if (ch === 45 && !this.inModule && this.optionFlags & 16384) {
-            if (input.charCodeAt(pos + 1) === 45 && input.charCodeAt(pos + 2) === 62 && (spaceStart === 0 || this.state.lineStart > spaceStart)) {
+            if (input2.charCodeAt(pos + 1) === 45 && input2.charCodeAt(pos + 2) === 62 && (spaceStart === 0 || this.state.lineStart > spaceStart)) {
               this.state.pos = pos;
               const comment = this.skipLineComment(3);
               pos = this.state.pos;
@@ -5868,7 +5849,7 @@ var Tokenizer = class extends CommentsParser {
               break loop;
             }
           } else if (ch === 60 && !this.inModule && this.optionFlags & 16384) {
-            if (input.charCodeAt(pos + 1) === 33 && input.charCodeAt(pos + 2) === 45 && input.charCodeAt(pos + 3) === 45) {
+            if (input2.charCodeAt(pos + 1) === 33 && input2.charCodeAt(pos + 2) === 45 && input2.charCodeAt(pos + 3) === 45) {
               this.state.pos = pos;
               const comment = this.skipLineComment(4);
               pos = this.state.pos;
@@ -6494,7 +6475,7 @@ var Tokenizer = class extends CommentsParser {
     const start = this.state.pos;
     let chunkStart = start;
     const {
-      input,
+      input: input2,
       length
     } = this;
     let pos = start;
@@ -6502,7 +6483,7 @@ var Tokenizer = class extends CommentsParser {
       pos += firstCode <= 65535 ? 1 : 2;
     }
     while (pos < length) {
-      let ch = input.charCodeAt(pos);
+      let ch = input2.charCodeAt(pos);
       if (ch < 128) {
         if (asciiIdentifierChar[ch] === 1) {
           ++pos;
@@ -6510,11 +6491,11 @@ var Tokenizer = class extends CommentsParser {
         }
         if (ch !== 92) break;
         this.state.containsEsc = true;
-        word += input.slice(chunkStart, pos);
+        word += input2.slice(chunkStart, pos);
         this.state.pos = pos;
         const escStart = this.state.curPosition();
         const identifierCheck = pos === start ? isIdentifierStart : isIdentifierChar;
-        if (input.charCodeAt(++this.state.pos) !== 117) {
+        if (input2.charCodeAt(++this.state.pos) !== 117) {
           this.raise(Errors.MissingUnicodeEscape, this.state.curPosition());
           chunkStart = this.state.pos - 1;
           pos = this.state.pos;
@@ -6531,7 +6512,7 @@ var Tokenizer = class extends CommentsParser {
         chunkStart = pos = this.state.pos;
       } else {
         if ((ch & 64512) === 55296 && pos + 1 < length) {
-          const trail = input.charCodeAt(pos + 1);
+          const trail = input2.charCodeAt(pos + 1);
           if ((trail & 64512) === 56320) {
             ch = 65536 + ((ch & 1023) << 10) + (trail & 1023);
           }
@@ -6544,7 +6525,7 @@ var Tokenizer = class extends CommentsParser {
       }
     }
     this.state.pos = pos;
-    return word + input.slice(chunkStart, pos);
+    return word + input2.slice(chunkStart, pos);
   }
   readWord(firstCode) {
     const word = this.readWord1(firstCode);
@@ -14735,9 +14716,9 @@ var mixinPlugins = {
 };
 var mixinPluginNames = Object.keys(mixinPlugins);
 var Parser = class extends StatementParser {
-  constructor(options, input, pluginsMap) {
+  constructor(options, input2, pluginsMap) {
     const normalizedOptions = getOptions(options);
-    super(normalizedOptions, input);
+    super(normalizedOptions, input2);
     this.options = normalizedOptions;
     this.initializeScopes();
     this.plugins = pluginsMap;
@@ -14806,14 +14787,14 @@ var Parser = class extends StatementParser {
     return result;
   }
 };
-function parse(input, options) {
+function parse(input2, options) {
   if (options?.sourceType === "unambiguous") {
     options = {
       ...options
     };
     try {
       options.sourceType = "module";
-      const parser = getParser(options, input);
+      const parser = getParser(options, input2);
       const ast = parser.parse();
       if (parser.sawUnambiguousESM) {
         return ast;
@@ -14821,7 +14802,7 @@ function parse(input, options) {
       if (parser.ambiguousScriptDifferentAst) {
         try {
           options.sourceType = "script";
-          return getParser(options, input).parse();
+          return getParser(options, input2).parse();
         } catch {
         }
       } else {
@@ -14831,13 +14812,13 @@ function parse(input, options) {
     } catch (moduleError) {
       try {
         options.sourceType = "script";
-        return getParser(options, input).parse();
+        return getParser(options, input2).parse();
       } catch {
       }
       throw moduleError;
     }
   } else {
-    return getParser(options, input).parse();
+    return getParser(options, input2).parse();
   }
 }
 function generateExportedTokenTypes(internalTokenTypes) {
@@ -14848,7 +14829,7 @@ function generateExportedTokenTypes(internalTokenTypes) {
   return tokenTypes2;
 }
 var tokTypes = generateExportedTokenTypes(tt);
-function getParser(options, input) {
+function getParser(options, input2) {
   let cls = Parser;
   const pluginsMap = /* @__PURE__ */ new Map();
   if (options?.plugins) {
@@ -14866,7 +14847,7 @@ function getParser(options, input) {
     validatePlugins(pluginsMap);
     cls = getParserClass(pluginsMap);
   }
-  return new cls(options, input, pluginsMap);
+  return new cls(options, input2, pluginsMap);
 }
 var parserClassCache = /* @__PURE__ */ new Map();
 function getParserClass(pluginsMap) {
@@ -14888,3724 +14869,347 @@ function getParserClass(pluginsMap) {
   return cls;
 }
 
-// ../cli/src/weakening/js.ts
-var TEST_FUNCTIONS = /* @__PURE__ */ new Set(["it", "test", "xit", "xtest", "fit"]);
-var SUITE_FUNCTIONS = /* @__PURE__ */ new Set(["describe", "suite", "xdescribe", "fdescribe"]);
-var MODIFIERS = /* @__PURE__ */ new Set([
-  "skip",
-  "only",
-  "todo",
-  "skipIf",
-  "runIf",
-  "each",
-  "for",
-  "concurrent",
-  "sequential",
-  "fails",
-  "failing",
-  "shuffle"
-]);
-var STRICT_MATCHERS = /* @__PURE__ */ new Set(["toBe", "toEqual", "toStrictEqual", "toHaveBeenCalledWith"]);
-var LOOSE_MATCHERS = /* @__PURE__ */ new Set(["toBeDefined", "toBeTruthy", "toBeFalsy", "toHaveBeenCalled"]);
-var THROW_MATCHERS = /* @__PURE__ */ new Set(["toThrow", "toThrowError"]);
-var BUILTIN_ERROR_CLASSES = /* @__PURE__ */ new Set([
-  "Error",
-  "AggregateError",
-  "EvalError",
-  "RangeError",
-  "ReferenceError",
-  "SyntaxError",
-  "TypeError",
-  "URIError"
-]);
-var SYNCHRONOUS_MATCHERS = /* @__PURE__ */ new Set([
-  ...STRICT_MATCHERS,
-  ...LOOSE_MATCHERS,
-  ...THROW_MATCHERS,
-  "toMatchObject",
-  "toHaveBeenCalledTimes",
-  "toHaveReturned",
-  "toHaveReturnedTimes",
-  "toHaveReturnedWith",
-  "toBeNull",
-  "toBeUndefined",
-  "toBeNaN"
-]);
-var CONTEXT_ASSERTIONS = /* @__PURE__ */ new Set([
-  "assert",
-  "is",
-  "not",
-  "deepEqual",
-  "notDeepEqual",
-  "like",
-  "true",
-  "false",
-  "truthy",
-  "falsy",
-  "throws",
-  "throwsAsync",
-  "notThrows",
-  "notThrowsAsync",
-  "regex",
-  "notRegex",
-  "snapshot"
-]);
-var CONFIG_FILE = /^\.?(?:jest\.config|vitest\.config|vitest\.workspace|stryker\.config|stryker\.conf)\.(?:[cm]?[jt]s|json)$/;
-var MODULE_FILE = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
-var TS_CONFIG = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/;
-var LOADER_CONFIG = /^(?:(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\.|vitest\.workspace\.)/;
-var isProofConfig = (name) => name === "package.json" || TS_CONFIG.test(name) || LOADER_CONFIG.test(name) || name === ".babelrc";
-var CONFIG_VERBS = { A: "added", M: "modified", D: "deleted", R: "renamed" };
-var SKIPPED_KEYS = /* @__PURE__ */ new Set([
-  "loc",
-  "extra",
-  "range",
-  "leadingComments",
-  "trailingComments",
-  "innerComments"
-]);
-var RUNNERS = /* @__PURE__ */ new Set(["vitest", "@jest/globals", "node:test", "bun:test", "mocha"]);
-var NODE_ASSERT = /* @__PURE__ */ new Set(["assert", "assert/strict", "node:assert", "node:assert/strict"]);
-var NODE_ASSERT_FUNCTIONS = /* @__PURE__ */ new Set([
-  "ok",
-  "equal",
-  "notEqual",
-  "strictEqual",
-  "notStrictEqual",
-  "deepEqual",
-  "notDeepEqual",
-  "deepStrictEqual",
-  "notDeepStrictEqual",
-  "throws",
-  "doesNotThrow",
-  "rejects",
-  "doesNotReject",
-  "fail"
-]);
-var CALLBACK_METHODS = /* @__PURE__ */ new Set([
-  "forEach",
-  "map",
-  "flatMap",
-  "filter",
-  "some",
-  "every",
-  "find",
-  "findIndex",
-  "reduce",
-  "reduceRight"
-]);
-var MUTATING_ARRAY_METHODS = /* @__PURE__ */ new Set([
-  "push",
-  "pop",
-  "shift",
-  "unshift",
-  "splice",
-  "sort",
-  "reverse",
-  "fill",
-  "copyWithin"
-]);
-var CHAI_TERMINALS = /* @__PURE__ */ new Set([
-  "true",
-  "false",
-  "null",
-  "undefined",
-  "ok",
-  "empty",
-  "exist",
-  "NaN"
-]);
-function jsWeakening(diff, classify, workingTree, budget, supervisedGroup) {
-  budget?.check();
-  const gitBudget = supervisedGroup ? void 0 : budget;
-  const isJsTest = (path) => {
-    const kind = path === void 0 ? void 0 : classify(path);
-    return kind?.role === "test" && kind.language !== "py";
+// ../cli/census/vitest-isolated.mjs
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+async function createIsolatedVitest(runner, scratch2, viteOptions = {}) {
+  const problem2 = () => {
+    throw new Error("Vitest caches could not be isolated");
   };
-  const files = [];
-  for (const file of diff.files) {
-    const basePath = file.status === "A" ? void 0 : file.oldPath ?? file.path;
-    const headPath = file.status === "D" ? void 0 : file.path;
-    const base = isJsTest(basePath) ? git(diff.root, ["show", `${diff.base}:${basePath}`], gitBudget) : null;
-    let head = null;
-    if (isJsTest(headPath)) {
-      head = workingTree ? readFileSync(join(diff.root, headPath), "utf8") : git(diff.root, ["show", `${diff.head}:${headPath}`], gitBudget);
+  const isolated = (path) => {
+    if (typeof path !== "string" || !isAbsolute(path)) return false;
+    const location = relative(scratch2, path);
+    return location !== ".." && !location.startsWith(`..${sep}`) && !isAbsolute(location);
+  };
+  const assertIsolatedCache = (config, viteConfig) => {
+    if (config?.fsModuleCache !== false || !isolated(config.fsModuleCachePath) || !isolated(viteConfig?.cacheDir) || config.cache !== false && !isolated(config.cache?.dir) || config.browser?.enabled) {
+      problem2();
     }
-    const path = head !== null ? headPath : basePath;
-    if (path !== void 0 && (base !== null || head !== null)) {
-      files.push({ path, base, head, basePath });
-    }
+  };
+  if (!isAbsolute(scratch2)) problem2();
+  const { createVitest, resolveConfig, PluginHarness } = await import(pathToFileURL(runner).href);
+  if (typeof createVitest !== "function" || typeof resolveConfig !== "function" || typeof PluginHarness !== "function") {
+    problem2();
   }
-  const physicalRoot = realpathSync(diff.root);
-  const symlinkCache = /* @__PURE__ */ new Map();
-  const traversesSymlink = (candidate, side) => {
-    try {
-      let links = symlinkCache.get(side);
-      if (!links) {
-        const entries = side === "head" && workingTree ? git(diff.root, ["ls-files", "--stage", "-z"], gitBudget) : git(
-          diff.root,
-          ["ls-tree", "-r", "-z", side === "base" ? diff.base : diff.head],
-          gitBudget
-        );
-        links = new Set(
-          entries.split("\0").filter((entry) => entry.startsWith("120000 ")).map((entry) => entry.slice(entry.indexOf("	") + 1))
-        );
-        symlinkCache.set(side, links);
-      }
-      let path = "";
-      for (const part of candidate.split("/")) {
-        path = path ? `${path}/${part}` : part;
-        if (links.has(path)) return true;
-        const entry = lstatSync(join(physicalRoot, path), { throwIfNoEntry: false });
-        if (entry?.isSymbolicLink()) return true;
-      }
-      return false;
-    } catch (error) {
-      if (error instanceof BudgetExceeded) throw error;
-      return true;
-    }
+  const options = {
+    watch: false,
+    reporters: [],
+    allowOnly: true,
+    includeTaskLocation: true,
+    bail: 0,
+    cache: false,
+    fsModuleCache: false,
+    fsModuleCachePath: join(scratch2, "module-cache")
   };
-  const moduleCache = /* @__PURE__ */ new Map();
-  const readSource = (candidate, side) => {
-    const key = `${side}:${candidate}`;
-    if (!moduleCache.has(key)) {
-      let source = null;
-      try {
-        if (traversesSymlink(candidate, side)) {
-          source = null;
-        } else if (side === "head" && workingTree) {
-          const actual = realpathSync(join(physicalRoot, candidate));
-          const within = relative(physicalRoot, actual);
-          if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
-            source = readFileSync(actual, "utf8");
-          }
-        } else {
-          source = git(
-            diff.root,
-            ["show", `${side === "base" ? diff.base : diff.head}:${candidate}`],
-            gitBudget
-          );
-        }
-      } catch (error) {
-        if (error instanceof BudgetExceeded) throw error;
-        source = null;
-      }
-      moduleCache.set(key, source);
-    }
-    return moduleCache.get(key) ?? null;
-  };
-  const readTarget = (target, side) => {
-    if (target === ".." || target.startsWith("../") || posix.isAbsolute(target)) return null;
-    const extension = posix.extname(target);
-    const candidates = extension ? [
-      target,
-      ...extension === ".js" ? [`${target.slice(0, -3)}.ts`, `${target.slice(0, -3)}.tsx`] : []
-    ] : [
-      target,
-      ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}${suffix}`),
-      ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}/index${suffix}`)
-    ];
-    const found = [];
-    for (const candidate of candidates) {
-      if (traversesSymlink(candidate, side)) return null;
-      const source = readSource(candidate, side);
-      if (source !== null) found.push({ path: candidate, source });
-      if (candidate === target && found.length) return found[0] ?? null;
-    }
-    return found.length === 1 ? found[0] ?? null : null;
-  };
-  const readModule = (from, specifier, side) => {
-    if (!isLocalSpecifier(specifier) || specifier.includes("\0")) return null;
-    let target;
-    if (specifier.startsWith("#")) {
-      if (specifier === "#" || specifier.endsWith("/") || specifier.includes("*")) return null;
-      let directory = posix.dirname(from);
-      let mapping;
-      let matched = null;
-      for (; ; ) {
-        const packageSource = readSource(posix.join(directory, "package.json"), side);
-        if (packageSource !== null) {
-          try {
-            const parsed = JSON.parse(packageSource);
-            const imports = parsed && typeof parsed === "object" && "imports" in parsed ? parsed.imports : null;
-            if (!imports || typeof imports !== "object" || Array.isArray(imports)) return null;
-            const entries = imports;
-            if (Object.hasOwn(entries, specifier)) {
-              mapping = entries[specifier];
-            } else {
-              const patterns = Object.keys(entries).filter((key) => {
-                const star = key.indexOf("*");
-                return star !== -1 && star === key.lastIndexOf("*") && specifier.startsWith(key.slice(0, star)) && specifier.endsWith(key.slice(star + 1)) && specifier.length >= key.length;
-              }).sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
-              const pattern = patterns[0];
-              if (pattern) {
-                const star = pattern.indexOf("*");
-                matched = specifier.slice(star, specifier.length - (pattern.length - star - 1));
-                mapping = entries[pattern];
-              }
-            }
-          } catch {
-            return null;
-          }
+  let loader = viteOptions.configLoader;
+  if (loader === void 0) {
+    const files = ["vitest.config", "vite.config"].flatMap(
+      (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`)
+    );
+    const configured = typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : files.map((file) => resolve(file)).find(existsSync);
+    let commonjs = Boolean(configured && /\.(?:cjs|cts)$/.test(configured));
+    if (configured?.endsWith(".js")) {
+      commonjs = true;
+      let current = dirname(configured);
+      while (true) {
+        const manifest = join(current, "package.json");
+        if (existsSync(manifest)) {
+          commonjs = JSON.parse(readFileSync(manifest, "utf8")).type !== "module";
           break;
         }
-        if (directory === ".") return null;
-        directory = posix.dirname(directory);
-      }
-      if (typeof mapping !== "string" || !mapping.startsWith("./")) return null;
-      if (matched === null && mapping.includes("*")) return null;
-      const relativeTarget = (matched === null ? mapping : mapping.replaceAll("*", matched)).slice(
-        2
-      );
-      if (relativeTarget.includes("%") || relativeTarget.includes("\\") || relativeTarget.includes("?") || relativeTarget.includes("#") || relativeTarget.split("/").some(
-        (segment) => !segment || segment === "." || segment === ".." || segment === "node_modules"
-      ))
-        return null;
-      target = posix.join(directory, relativeTarget);
-    } else {
-      target = posix.normalize(posix.join(posix.dirname(from), specifier));
-    }
-    return readTarget(target, side);
-  };
-  const snapshotCache = /* @__PURE__ */ new Map();
-  const snapshotPaths = (side) => {
-    const cached = snapshotCache.get(side);
-    if (cached) return cached;
-    const paths = side === "head" && workingTree ? git(
-      diff.root,
-      ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      gitBudget
-    ) : git(
-      diff.root,
-      ["ls-tree", "-r", "--name-only", "-z", side === "base" ? diff.base : diff.head],
-      gitBudget
-    );
-    const result = new Set(paths.split("\0").filter(Boolean));
-    snapshotCache.set(side, result);
-    return result;
-  };
-  const configPathsCache = /* @__PURE__ */ new Map();
-  const configPaths = (side) => {
-    const cached = configPathsCache.get(side);
-    if (cached) return cached;
-    const result = new Set(
-      [...snapshotPaths(side)].filter((path) => isProofConfig(posix.basename(path)))
-    );
-    configPathsCache.set(side, result);
-    return result;
-  };
-  const metadataCache = /* @__PURE__ */ new Map();
-  const metadata = (side) => {
-    const cached = metadataCache.get(side);
-    if (cached) return cached;
-    const result = {
-      manifests: [],
-      aliases: [],
-      uncertain: false,
-      customResolver: false,
-      relativeUncertain: false,
-      paths: /* @__PURE__ */ new Set()
-    };
-    for (const path of snapshotPaths(side)) {
-      if (/(?:^|\/)node_modules(?:\/|$)/.test(path)) {
-        result.uncertain = true;
-        continue;
-      }
-      const name = posix.basename(path);
-      if (LOADER_CONFIG.test(name) || name === ".babelrc") {
-        result.paths.add(path);
-        result.uncertain = true;
-        result.customResolver = true;
-        continue;
-      }
-      const isPackage = name === "package.json";
-      const isTsconfig = TS_CONFIG.test(name);
-      if (!isPackage && !isTsconfig) continue;
-      result.paths.add(path);
-      const source = readSource(path, side);
-      if (source === null) {
-        result.uncertain = true;
-        if (isTsconfig) result.relativeUncertain = true;
-        continue;
-      }
-      let data;
-      try {
-        data = JSON.parse(source);
-      } catch {
-        result.uncertain = true;
-        if (isTsconfig) result.relativeUncertain = true;
-        continue;
-      }
-      if (!data || typeof data !== "object" || Array.isArray(data)) {
-        result.uncertain = true;
-        if (isTsconfig) result.relativeUncertain = true;
-        continue;
-      }
-      const object = data;
-      if (isPackage) {
-        result.manifests.push({ directory: posix.dirname(path), data: object });
-        if (["jest", "browser", "react-native", "alias", "_moduleAliases"].some(
-          (key) => key in object
-        ))
-          result.customResolver = true;
-        if (result.customResolver || "imports" in object && typeof object.imports !== "object")
-          result.uncertain = true;
-      } else {
-        if ("extends" in object) {
-          result.uncertain = true;
-          result.relativeUncertain = true;
-        }
-        const compiler = object.compilerOptions;
-        if (compiler && typeof compiler === "object" && !Array.isArray(compiler)) {
-          const options = compiler;
-          if ("baseUrl" in options) result.uncertain = true;
-          if ("rootDirs" in options) result.relativeUncertain = true;
-          if ("paths" in options) {
-            if (!options.paths || typeof options.paths !== "object" || Array.isArray(options.paths))
-              result.uncertain = true;
-            else result.aliases.push(...Object.keys(options.paths));
-          }
-        } else if (compiler !== void 0) {
-          result.uncertain = true;
-          result.relativeUncertain = true;
-        }
+        const parent = dirname(current);
+        if (parent === current) break;
+        current = parent;
       }
     }
-    metadataCache.set(side, result);
-    return result;
+    loader = commonjs ? "native" : "runner";
+  }
+  if (loader !== "runner" && loader !== "native") problem2();
+  const overrides = {
+    ...viteOptions,
+    configLoader: loader,
+    server: { ...viteOptions.server, watch: null },
+    cacheDir: join(scratch2, "vite-cache")
   };
-  const inertChanges = diff.changedPaths.every(
-    (path) => MODULE_FILE.test(path) && !path.split("/").includes("__mocks__")
+  const bootstrapRoot = join(scratch2, "bootstrap");
+  mkdirSync(bootstrapRoot, { recursive: true });
+  const bootstrap = await createVitest(
+    "test",
+    { ...options, root: bootstrapRoot },
+    { ...overrides, configFile: false }
   );
-  const configCache = /* @__PURE__ */ new Map();
-  const readProofConfig = (path, side) => {
-    if (!inertChanges) return null;
-    const key = `${side}:${path}`;
-    if (configCache.has(key)) return configCache.get(key) ?? null;
-    const unverified = () => {
-      configCache.set(key, null);
-      return null;
-    };
-    try {
-      const paths = configPaths(side);
-      const otherPaths = configPaths(side === "base" ? "head" : "base");
-      const records = [];
-      let directory = posix.dirname(path);
-      if (traversesSymlink(path, side)) return unverified();
-      for (; ; ) {
-        for (const name of readdirSync(join(physicalRoot, directory))) {
-          if (!isProofConfig(name)) continue;
-          const candidate = posix.join(directory, name);
-          if (!paths.has(candidate) && (side === "head" && workingTree || !otherPaths.has(candidate)))
-            return unverified();
-        }
-        for (const candidate of [...paths].filter((item) => posix.dirname(item) === directory).sort()) {
-          const source = readSource(candidate, side);
-          if (source === null) return unverified();
-          const name = posix.basename(candidate);
-          if (name === "package.json" || TS_CONFIG.test(name)) {
-            const data = JSON.parse(source);
-            if (!data || typeof data !== "object" || Array.isArray(data)) return unverified();
-            const compiler = "compilerOptions" in data ? data.compilerOptions : void 0;
-            if (name === "package.json" && "jest" in data || TS_CONFIG.test(name) && ("extends" in data || "references" in data || compiler !== void 0 && (compiler === null || typeof compiler !== "object" || Array.isArray(compiler)) || compiler !== null && typeof compiler === "object" && "plugins" in compiler))
-              return unverified();
-          } else {
-            const parsed = parseProof(source, candidate);
-            if ("error" in parsed || !staticLoaderConfig(parsed.program)) return unverified();
-          }
-          records.push([candidate, source]);
-        }
-        if (directory === ".") break;
-        directory = posix.dirname(directory);
-      }
-      for (let directory2 = dirname(physicalRoot); ; directory2 = dirname(directory2)) {
-        if (readdirSync(directory2).some(isProofConfig)) return unverified();
-        if (directory2 === dirname(directory2)) break;
-      }
-      const context = JSON.stringify(records);
-      configCache.set(key, context);
-      return context;
-    } catch (error) {
-      if (error instanceof BudgetExceeded) throw error;
-      return unverified();
-    }
-  };
-  const resolvedCache = /* @__PURE__ */ new Map();
-  const readProofModule = (from, specifier, side, mode) => {
-    if (specifier.includes("\0") || isAbsolute(specifier)) return null;
-    const { manifests, aliases, uncertain, customResolver, relativeUncertain, paths } = metadata(side);
-    if (side === "head" && workingTree) {
-      let directory = posix.dirname(from);
-      for (; ; ) {
-        let names;
-        try {
-          names = readdirSync(join(diff.root, directory));
-        } catch {
-          return null;
-        }
-        if (names.some((name) => isProofConfig(name) && !paths.has(posix.join(directory, name))))
-          return null;
-        if (directory === ".") break;
-        directory = posix.dirname(directory);
-      }
-    }
-    const matchesAlias = aliases.some((alias) => {
-      const star = alias.indexOf("*");
-      return star < 0 ? alias === specifier : star !== alias.lastIndexOf("*") || specifier.startsWith(alias.slice(0, star)) && specifier.endsWith(alias.slice(star + 1));
-    });
-    if (isLocalSpecifier(specifier)) {
-      if (customResolver || (specifier.startsWith("#") ? uncertain || matchesAlias : relativeUncertain))
-        return null;
-      return readModule(from, specifier, side);
-    }
-    if (uncertain || matchesAlias) return null;
-    if (isBuiltin(specifier)) return "external";
-    const pieces = specifier.split("/");
-    const packageName = specifier.startsWith("@") ? pieces.slice(0, 2).join("/") : pieces[0];
-    if (!packageName) return null;
-    const resolved = () => {
-      const key = JSON.stringify([from, specifier, mode]);
-      try {
-        if (!resolvedCache.has(key)) {
-          const path = join(physicalRoot, from);
-          const args = [
-            "--preserve-symlinks",
-            "--experimental-import-meta-resolve",
-            "--input-type=module",
-            "--eval",
-            mode === "require" ? "import {createRequire} from 'node:module';process.stdout.write(createRequire(process.argv[2]).resolve(process.argv[1]))" : "process.stdout.write(import.meta.resolve(process.argv[1],process.argv[2]))",
-            "--",
-            specifier,
-            mode === "require" ? path : pathToFileURL(path).href
-          ];
-          let output;
-          if (budget) {
-            const resolverBudget = new RunBudget(5 / 60);
-            const limit = resolverBudget.deadline < budget.deadline ? resolverBudget : budget;
-            try {
-              const run = spawnWithBudget(
-                process.execPath,
-                args,
-                { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-                limit,
-                supervisedGroup
-              );
-              if (run.error || run.status !== 0) throw run.error ?? new Error("Resolver failed");
-              output = run.stdout;
-            } catch (error) {
-              if (error instanceof BudgetExceeded && limit !== budget && error.message === new BudgetExceeded().message) {
-                budget.check();
-                resolvedCache.set(key, null);
-                return null;
-              }
-              throw error;
-            }
-          } else {
-            output = execFileSync(process.execPath, args, {
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-              timeout: 5e3
-            });
-          }
-          resolvedCache.set(key, mode === "require" ? output : fileURLToPath(output));
-        }
-        const target = resolvedCache.get(key);
-        if (!target || !isAbsolute(target)) return null;
-        const within = relative(physicalRoot, target);
-        if (within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) {
-          if (traversesSymlink(within.split(sep).join("/"), side)) return null;
-        } else {
-          let current = parsePath(target).root;
-          for (const part of target.slice(current.length).split(sep)) {
-            current = join(current, part);
-            const entry = lstatSync(current, { throwIfNoEntry: false });
-            if (!entry || entry.isSymbolicLink()) return null;
-          }
-        }
-        for (let directory = dirname(target); ; directory = dirname(directory)) {
-          const manifest = join(directory, "package.json");
-          const path = relative(physicalRoot, manifest);
-          if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) {
-            if (traversesSymlink(path.split(sep).join("/"), side)) return null;
-          } else if (lstatSync(manifest, { throwIfNoEntry: false })?.isSymbolicLink()) {
-            return null;
-          }
-          if (directory === dirname(directory)) break;
-        }
-        return realpathSync(target);
-      } catch (error) {
-        if (error instanceof BudgetExceeded || supervisedGroup && error instanceof Error && "code" in error && error.code === "ESUPERVISOR")
-          throw error;
-        resolvedCache.set(key, null);
-        return null;
-      }
-    };
-    const local = manifests.filter(({ data }) => data.name === packageName);
-    if (local.length > 1) return null;
-    if (local.length === 1) {
-      const manifest = local[0];
-      if (!manifest) return null;
-      const subpath = specifier.slice(packageName.length);
-      const exports = manifest.data.exports;
-      const mapping = typeof exports === "string" && subpath === "" ? exports : exports && typeof exports === "object" && !Array.isArray(exports) ? exports[subpath ? `.${subpath}` : "."] : void 0;
-      if (typeof mapping !== "string" || !mapping.startsWith("./")) return null;
-      const target = mapping.slice(2);
-      if (target.includes("%") || target.includes("\\") || target.includes("?") || target.includes("#") || target.split("/").some(
-        (segment) => !segment || segment === "." || segment === ".." || segment === "node_modules"
-      ))
-        return null;
-      const module = readTarget(posix.join(manifest.directory, target), side);
-      if (!module) return null;
-      const directory = posix.dirname(from);
-      const scope = manifests.filter(
-        (item) => item.directory === "." || directory === item.directory || directory.startsWith(`${item.directory}/`)
-      ).sort((a, b) => b.directory.length - a.directory.length)[0];
-      if (scope === manifest) return module;
-      const actual2 = resolved();
-      if (!actual2) return null;
-      const within = relative(physicalRoot, actual2);
-      return within.split(sep).join("/") === module.path ? module : null;
-    }
-    const actual = resolved();
-    if (actual) {
-      const relativePath = relative(physicalRoot, actual);
-      if (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath) && !relativePath.split(sep).includes("node_modules")) {
-        const path = relativePath.split(sep).join("/");
-        const source = readSource(path, side);
-        return source === null ? null : { path, source };
-      }
-      return "external";
-    }
-    return null;
-  };
-  const findings = [
-    ...analyzeJsTests(files, readModule, readProofModule, readProofConfig),
-    ...configFindings(diff.files)
-  ].sort(
-    (a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.line - b.line || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0)
-  );
-  budget?.check();
-  return findings;
-}
-function isLocalSpecifier(specifier) {
-  return specifier.startsWith(".") || specifier.startsWith("#");
-}
-function analyzeJsTests(files, readModule, readProofModule, readProofConfig) {
-  const findings = [];
-  const report = (file, rule, severity, line, test, detail) => findings.push({
-    rule,
-    severity,
-    file,
-    line,
-    test: test === null ? null : `${file} \u203A ${test}`,
-    detail
-  });
-  const unverified = /* @__PURE__ */ new Map();
-  const warn = (file, line, test, part) => {
-    const key = JSON.stringify([file, test]);
-    const entry = unverified.get(key) ?? { file, line, test, parts: /* @__PURE__ */ new Set() };
-    entry.parts.add(part);
-    unverified.set(key, entry);
-  };
-  const pairs = [];
-  for (const file of files) {
-    const basePath = file.basePath ?? file.path;
-    const base = file.base === null ? null : scan(
-      file.base,
-      basePath,
-      (specifier) => readModule?.(basePath, specifier, "base") ?? null,
-      (specifier, mode) => readProofModule ? readProofModule(basePath, specifier, "base", mode) : isLocalSpecifier(specifier) ? readModule?.(basePath, specifier, "base") ?? null : null,
-      (path) => readProofConfig ? readProofConfig(path, "base") : ""
-    );
-    const head = file.head === null ? null : scan(
-      file.head,
-      file.path,
-      (specifier) => readModule?.(file.path, specifier, "head") ?? null,
-      (specifier, mode) => readProofModule ? readProofModule(file.path, specifier, "head", mode) : isLocalSpecifier(specifier) ? readModule?.(file.path, specifier, "head") ?? null : null,
-      (path) => readProofConfig ? readProofConfig(path, "head") : ""
-    );
-    if (head === null && (base === null || "error" in base || base.suite.tests.length === 0 && !base.suite.unknownRegistrations && base.suite.generatedLine === null)) {
-      const why = base !== null && "error" in base ? "could not be parsed" : "has no recognizable tests";
-      report(
-        file.path,
-        "test_file_deleted",
-        "error",
-        1,
-        null,
-        `test file deleted; its base version ${why}`
-      );
-      continue;
-    }
-    const failed = [
-      base !== null && "error" in base ? `base: ${base.error}` : null,
-      head !== null && "error" in head ? `head: ${head.error}` : null
-    ].filter((reason) => reason !== null);
-    if (failed.length > 0) {
-      const tests = base !== null && "suite" in base ? base.suite.tests.length : null;
-      report(
-        file.path,
-        "test_parse_failed",
-        "warning",
-        1,
-        null,
-        `could not parse ${failed.join("; ")}; ${tests === null ? "its tests" : plural(tests, "base test")} could not be verified`
-      );
-      continue;
-    }
-    const baseSuite = base === null ? null : base.suite;
-    const headSuite = head === null ? null : head.suite;
-    preserveParameterizedTemplates(baseSuite, headSuite);
-    preserveParameterizedTemplates(headSuite, baseSuite);
-    pairs.push({
-      path: file.path,
-      base: baseSuite,
-      head: headSuite,
-      blocks: pairBlocks(baseSuite, headSuite),
-      changed: file.base !== file.head
-    });
+  const Vitest = bootstrap.constructor;
+  const canStart = typeof Vitest === "function" && typeof bootstrap._start === "function";
+  await bootstrap.close();
+  if (!canStart) problem2();
+  const harness = new PluginHarness();
+  const resolved = await resolveConfig(options, overrides, harness);
+  if (resolved.test?.cache !== false || !Array.isArray(resolved.test.resolvedProjects) || !resolved.test.resolvedProjects.length) {
+    problem2();
   }
-  const uncertainTest = (test, suite, knownRowCount = false) => test.conditional === true || test.counts?.indirect === true || test.chain.some(
-    (block) => block.indirect || block.callbackUnknown || block.pairingUnknown || block.rowIdentityUnknown || block.skipMayRun || block.suite && suite?.blocks.some((other) => other !== block && other.suite && other.id === block.id) || Boolean(
-      block.unverified?.some(
-        (part) => part !== "parameterized table" || !knownRowCount || !test.parameterized || !block.rowTitleUnknown
-      )
-    )
-  ) || Boolean(
-    suite?.tests.some(
-      (other) => other !== test && (other.id === test.id || test.parameterized && other.parameterized?.template === test.parameterized.template && other.parameterized.group !== test.parameterized.group)
-    )
-  );
-  const before = /* @__PURE__ */ new Map();
-  const uncertainBefore = /* @__PURE__ */ new Set();
-  const uncertainTables = /* @__PURE__ */ new Set();
-  const lost = /* @__PURE__ */ new Map();
-  const movedRows = /* @__PURE__ */ new Set();
-  const pool = /* @__PURE__ */ new Map();
-  const addedTests = [];
-  const generatedCandidates = [];
-  for (const { path, base, head, blocks, changed } of pairs) {
-    const wrapperLine = head?.wrapperLine ?? base?.wrapperLine;
-    if (wrapperLine !== null && wrapperLine !== void 0) {
-      warn(path, wrapperLine, null, "test registration wrapper");
-    }
-    const generatedLine = head?.generatedLine ?? base?.generatedLine;
-    if (generatedLine !== null && generatedLine !== void 0) {
-      warn(path, generatedLine, null, "generated test registrations");
-    }
-    const conditionalLine = head?.conditionalLine ?? base?.conditionalLine;
-    if (conditionalLine !== null && conditionalLine !== void 0) {
-      warn(path, conditionalLine, null, "conditional test registration");
-    }
-    const unresolvedRunnerLine = head?.unresolvedRunnerLine ?? base?.unresolvedRunnerLine;
-    if (unresolvedRunnerLine !== null && unresolvedRunnerLine !== void 0) {
-      warn(path, unresolvedRunnerLine, null, "local test runner binding");
-    }
-    if (changed) {
-      for (const [suite, tests] of [
-        [base, base?.tests ?? []],
-        [head, head?.tests ?? []]
-      ]) {
-        for (const test of tests) {
-          const identity = test.virtual ? test.parameterized?.template ?? null : test.id;
-          if (uncertainTest(test, suite))
-            warn(path, test.line, identity, "test identity or execution");
-          if (test.counts?.indirect)
-            warn(path, test.line, identity, "assertion helper or control flow");
-        }
-      }
-    }
-    const oldGenerated = [...base?.generated ?? []];
-    const changedGenerated = [];
-    for (const next of head?.generated ?? []) {
-      const index = oldGenerated.findIndex(
-        (old) => old.signature === next.signature && JSON.stringify(old.rows) === JSON.stringify(next.rows) && old.scope === next.scope && old.skip === next.skip && old.skipMayRun === next.skipMayRun
-      );
-      if (index < 0) changedGenerated.push(next);
-      else oldGenerated.splice(index, 1);
-    }
-    const oldTitles = oldGenerated.flatMap(
-      (item) => item.skip && !item.skipMayRun ? [] : item.rows?.map((row) => row.title) ?? []
-    );
-    for (const next of changedGenerated) {
-      if (next.skip && !next.skipMayRun) continue;
-      if (next.rows === null) {
-        generatedCandidates.push({ path, title: next.title, uncertain: true });
-        continue;
-      }
-      for (const { title } of next.rows) {
-        const index = oldTitles.indexOf(title);
-        if (index >= 0) oldTitles.splice(index, 1);
-        else generatedCandidates.push({ path, title, uncertain: false });
-      }
-    }
-    const baseTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
-    const headByBase = new Map([...blocks].map(([next, old]) => [old, next]));
-    for (const test of head?.tests ?? []) {
-      const block = test.chain.at(-1);
-      const match = block ? baseTests.get(blocks.get(block)) : void 0;
-      if (match) {
-        before.set(test, match);
-        if (match.virtual !== test.virtual || match.virtual && test.virtual && match.chain.at(-1)?.rowKind !== test.chain.at(-1)?.rowKind) {
-          movedRows.add(path);
-          warn(path, test.line, null, "test replacement identity");
-        }
-      }
-      const unknownSuite = test.chain.find((ancestor) => blocks.get(ancestor)?.callbackUnknown);
-      if (unknownSuite) {
-        uncertainBefore.add(test);
-        warn(path, unknownSuite.line, unknownSuite.id, "suite callback");
-      }
-    }
-    const removed = (base?.tests ?? []).filter((test) => {
-      if ([...before.values()].includes(test)) return false;
-      if (test.virtual && isDefinitelySkipped(test)) return false;
-      if (test.conditional) return false;
-      if (head?.unknownRegistrations) return false;
-      const unknownSuite = test.chain.map((block) => headByBase.get(block)).find((block) => block?.callbackUnknown);
-      if (unknownSuite) {
-        warn(path, unknownSuite.line, unknownSuite.id, "suite callback");
-        return false;
-      }
-      if (head !== null) {
-        const unknownTable = test.chain.find((block) => block.each?.rows === null);
-        if (unknownTable) warn(path, test.line, test.id, "parameterized table");
-        if (test.counts === null) warn(path, test.line, test.id, "test callback");
-        if (unknownTable || test.counts === null) return false;
-      }
-      return true;
-    });
-    const added = (head?.tests ?? []).filter((test) => !before.has(test));
-    for (const [old, renamed] of matchRewrites(removed, added)) {
-      before.set(renamed, old);
-      if (old.virtual !== renamed.virtual || old.virtual && renamed.virtual && old.chain.at(-1)?.rowKind !== renamed.chain.at(-1)?.rowKind) {
-        movedRows.add(path);
-        warn(path, renamed.line, null, "test replacement identity");
-      }
-    }
-    lost.set(
-      path,
-      removed.filter((test) => ![...before.values()].includes(test))
-    );
-    for (const test of added) {
-      if (!before.has(test) && !isDefinitelySkipped(test)) addedTests.push({ path, test });
-      if (before.has(test) || test.body === null) continue;
-      if (isDefinitelySkipped(test)) continue;
-      pool.set(test.body, [...pool.get(test.body) ?? [], test]);
-    }
-  }
-  for (const { path, head } of pairs) {
-    for (const test of head?.tests ?? []) {
-      const previous = before.get(test);
-      if (!previous || !isDefinitelySkipped(test) || isDefinitelySkipped(previous)) continue;
-      const replacement = addedTests.find(
-        (entry) => entry.path !== path && !before.has(entry.test) && (previous.virtual || entry.test.virtual) && (!previous.chain.at(-1)?.rowTitleUnknown && !entry.test.chain.at(-1)?.rowTitleUnknown && entry.test.title === previous.title || sameRowCallback(previous, entry.test))
-      );
-      if (!replacement) continue;
-      before.delete(test);
-      before.set(replacement.test, previous);
-      movedRows.add(path);
-      warn(path, 1, null, "test replacement identity");
-    }
-  }
-  for (const [path, tests] of lost) {
-    for (const test of [...tests]) {
-      const candidates = test.body === null ? void 0 : pool.get(test.body);
-      let moved = candidates?.shift();
-      while (moved && before.has(moved)) moved = candidates?.shift();
-      if (!moved) continue;
-      before.set(moved, test);
-      tests.splice(tests.indexOf(test), 1);
-      if (test.virtual || moved.virtual) {
-        movedRows.add(path);
-        warn(path, 1, null, "test replacement identity");
-      }
-    }
-  }
-  for (const [path, tests] of lost) {
-    for (const test of [...tests]) {
-      const match = addedTests.find(
-        (entry) => entry.path !== path && !before.has(entry.test) && sameRowCallback(test, entry.test)
-      );
-      if (!match) continue;
-      before.set(match.test, test);
-      tests.splice(tests.indexOf(test), 1);
-      movedRows.add(path);
-      warn(path, 1, null, "test replacement identity");
-    }
-  }
-  for (const [path, tests] of lost) {
-    for (const test of [...tests]) {
-      const match = addedTests.find(
-        (entry) => entry.path !== path && !before.has(entry.test) && (test.virtual || entry.test.virtual) && !test.chain.at(-1)?.rowTitleUnknown && !entry.test.chain.at(-1)?.rowTitleUnknown && entry.test.title === test.title
-      );
-      if (!match) continue;
-      before.set(match.test, test);
-      tests.splice(tests.indexOf(test), 1);
-      movedRows.add(path);
-      warn(path, 1, null, "test replacement identity");
-    }
-  }
-  for (const [path, tests] of lost) {
-    for (const test of [...tests]) {
-      const index = generatedCandidates.findIndex(
-        (candidate2) => candidate2.title === test.title || candidate2.title === null && candidate2.path === path
-      );
-      if (index < 0) continue;
-      const candidate = generatedCandidates[index];
-      if (!candidate?.uncertain) generatedCandidates.splice(index, 1);
-      tests.splice(tests.indexOf(test), 1);
-      warn(path, 1, null, "test replacement identity");
-    }
-  }
-  for (const [test, previous] of before) {
-    if (test.conditional || previous.conditional) uncertainBefore.add(test);
-    if ([...test.chain, ...previous.chain].some(
-      (block) => block.each?.rows === null || block.rowIdentityUnknown
-    )) {
-      uncertainBefore.add(test);
-      uncertainTables.add(test);
-    }
-  }
-  for (const { path, base, head, blocks } of pairs) {
-    const gone = lost.get(path) ?? [];
-    const matched = new Set(before.values());
-    const guaranteed = head?.unknownRegistrations ? 0 : (base?.conditionalGroups ?? []).reduce(
-      (total, group) => total + Math.min(
-        ...group.branches.map((branch) => branch.filter((test) => !matched.has(test)).length)
-      ),
-      0
-    );
-    const otherAdditions = addedTests.filter(
-      (entry) => entry.path !== path && !before.has(entry.test)
-    );
-    const unknownReplacement = addedTests.some(
-      (entry) => !before.has(entry.test) && entry.test.chain.some((block) => block.each?.rows === null)
-    ) || generatedCandidates.some((candidate) => candidate.uncertain);
-    for (const test of gone) {
-      if (test.counts === null) warn(path, test.line, test.id, "test callback");
-      for (const part of test.counts?.unverified ?? []) {
-        if (part !== "imported assertion helper" && part !== "imported value helper") {
-          warn(path, test.line, test.id, part);
-        }
-      }
-      if (test.chain.some(
-        (block) => block.each && (block.each.rows === null || block.each.signature === null)
-      ))
-        warn(path, test.line, test.id, "parameterized table");
-      if (test.chain.some((block) => block.skipMayRun))
-        warn(path, test.line, test.id, "conditional skip");
-    }
-    if (head === null) {
-      const conditionalLost2 = unknownReplacement ? 0 : Math.max(0, guaranteed - otherAdditions.length);
-      if (gone.length > 0 || conditionalLost2 > 0 || base && base.tests.length === 0 && otherAdditions.length === 0 && !unknownReplacement) {
-        report(
-          path,
-          "test_file_deleted",
-          otherAdditions.length > 0 || unknownReplacement || movedRows.has(path) ? "warning" : "error",
-          1,
-          null,
-          gone.length + conditionalLost2 > 0 ? `test file deleted with ${plural(gone.length + conditionalLost2, "test")} not found in another changed test file` : "test file deleted; its tests could not be identified statically"
-        );
-      }
-      continue;
-    }
-    const unmatched = head.tests.filter(
-      (test) => !before.has(test) && !test.chain.some((block) => block.skip && !block.skipMayRun || block.each?.rows === 0)
-    ).length;
-    const unknownTableAddition = head.tests.some(
-      (test) => !before.has(test) && !isDefinitelySkipped(test) && test.chain.some((block) => block.each?.rows === null)
-    );
-    const lostCount = unknownTableAddition ? 0 : gone.length - unmatched;
-    const conditionalLost = unknownReplacement ? 0 : Math.max(0, guaranteed - Math.max(0, unmatched + otherAdditions.length - gone.length));
-    if ((unmatched > 0 || unknownTableAddition) && gone.length > 0) {
-      warn(path, 1, null, "test replacement identity");
-    }
-    const reportedDeletedGroups = /* @__PURE__ */ new Set();
-    gone.forEach((test, index) => {
-      if (index >= lostCount) return;
-      const group = test.parameterized?.group;
-      if (group !== void 0 && reportedDeletedGroups.has(group)) return;
-      if (group !== void 0) reportedDeletedGroups.add(group);
-      const certain = !uncertainTest(test, base, true) && unmatched === 0 && !movedRows.has(path) && otherAdditions.length === 0 && !unknownReplacement;
-      report(
-        path,
-        "test_deleted",
-        certain ? "error" : "warning",
-        unmatched > 0 ? 1 : test.line,
-        unmatched > 0 ? null : test.id,
-        unmatched > 0 ? `${gone.length} tests removed and only ${unmatched} added in this file, so at least ${lostCount} were lost` : "test removed and not found renamed or moved in a changed test file"
-      );
-    });
-    if (conditionalLost > 0) {
-      report(
-        path,
-        "test_deleted",
-        "warning",
-        base?.conditionalGroups[0]?.line ?? 1,
-        null,
-        `at least ${plural(conditionalLost, "test")} removed across conditional alternatives`
-      );
-    }
-    const reportedSkipGroups = /* @__PURE__ */ new Set();
-    const reportedSkippedTests = /* @__PURE__ */ new Set();
-    const reportedFocusGroups = /* @__PURE__ */ new Set();
-    for (const block of head.blocks) {
-      const old = blocks.get(block);
-      const uncertainPairing = hasUncertainPairing(block) || block.conditional || old?.conditional;
-      if (block.callbackUnknown || old?.callbackUnknown)
-        warn(path, block.line, block.id, "suite callback");
-      if (block.rowIdentityUnknown) warn(path, block.line, block.id, "parameterized row identity");
-      const unverifiedParts = [...block.unverified ?? [], ...old?.unverified ?? []];
-      const rowTest = block.rowTitleUnknown && unverifiedParts.length ? head.tests.find((test) => test.chain.at(-1) === block) : void 0;
-      for (const part of unverifiedParts) {
-        warn(
-          path,
-          block.line,
-          block.rowTitleUnknown ? rowTest?.parameterized?.template ?? block.id : block.id,
-          part
-        );
-      }
-      const oldRows = old?.each ? old.each.rows : old ? 1 : null;
-      const newRows = block.each ? block.each.rows : 1;
-      if (block.groupLoss) {
-        report(
-          path,
-          "test_deleted",
-          "warning",
-          block.line,
-          block.id,
-          `parameterized rows fell from ${block.groupLoss.before} to ${block.groupLoss.after} across repeated registrations`
-        );
-      }
-      if (block.pairingUnknown) warn(path, block.line, block.id, "parameterized table pairing");
-      if (!uncertainPairing && oldRows !== null && newRows !== null && newRows < oldRows) {
-        const test = head.tests.find((item) => item.chain.at(-1) === block);
-        const previous = test ? before.get(test) : void 0;
-        const descendants = head.tests.filter((item) => item.chain.includes(block));
-        const oldDescendants = old ? base?.tests.filter((item) => item.chain.includes(old)) ?? [] : [];
-        const certainSuite = block.suite && old?.suite && block.each && old.each && descendants.length > 0 && oldDescendants.length > 0 && descendants.every((item) => !uncertainTest(item, head)) && oldDescendants.every((item) => !uncertainTest(item, base));
-        report(
-          path,
-          "test_deleted",
-          (certainSuite || test && previous && !uncertainTest(test, head) && !uncertainTest(previous, base)) && unmatched === 0 && !movedRows.has(path) && otherAdditions.length === 0 && !unknownReplacement ? "error" : "warning",
-          block.line,
-          block.id,
-          `${old?.each?.label ?? block.each?.label ?? "test"} rows fell from ${oldRows} to ${newRows}`
-        );
-      }
-      if (old?.each && (old.each.rows === null || old.each.signature === null) || block.each && (block.each.rows === null || block.each.signature === null)) {
-        warn(path, block.line, block.id, "parameterized table");
-      }
-      if (old?.skipMayRun || block.skipMayRun) {
-        const test = head.tests.find((item) => item.chain.at(-1) === block);
-        warn(
-          path,
-          block.line,
-          test?.virtual ? test.parameterized?.template ?? null : block.id,
-          "conditional skip"
-        );
-      }
-      if (block.skip && !block.skipMayRun && uncertainPairing && !old?.skip)
-        warn(path, block.line, block.id, "test skip identity or execution");
-      if (block.skip && !block.skipMayRun && !uncertainPairing) {
-        const stopped = head.tests.filter((test) => {
-          const previous = before.get(test);
-          return test.chain.includes(block) && previous !== void 0 && !uncertainBefore.has(test) && !previous.chain.some((old2) => old2.skip && (!old2.skipMayRun || block.skipMayRun));
-        });
-        const ordinary = stopped.filter((test) => !test.virtual).length;
-        if (ordinary > 0) {
-          const certain = stopped.filter((test) => !test.virtual).every((test) => {
-            const previous = before.get(test);
-            return previous && !uncertainTest(test, head) && !uncertainTest(previous, base);
-          });
-          report(
-            path,
-            "test_skipped",
-            certain ? "error" : "warning",
-            block.line,
-            block.id,
-            `${block.skip} added; ${plural(ordinary, "existing test")} no longer run`
-          );
-        }
-        for (const test of stopped.filter((item) => item.virtual)) {
-          if (reportedSkippedTests.has(test)) continue;
-          reportedSkippedTests.add(test);
-          const group = test.parameterized?.group;
-          if (group !== void 0 && reportedSkipGroups.has(group)) continue;
-          if (group !== void 0) reportedSkipGroups.add(group);
-          const previous = before.get(test);
-          report(
-            path,
-            "test_skipped",
-            test.parameterized && previous?.parameterized && !uncertainTest(test, head, true) && !uncertainTest(previous, base, true) && !movedRows.has(path) ? "error" : "warning",
-            block.line,
-            test.id,
-            `${block.skip} added; existing generated test no longer runs`
-          );
-        }
-      }
-      if (block.only && !old?.only) {
-        const test = head.tests.find((item) => item.chain.at(-1) === block);
-        const group = test?.parameterized?.group;
-        if (group !== void 0 && reportedFocusGroups.has(group)) continue;
-        if (group !== void 0) reportedFocusGroups.add(group);
-        report(
-          path,
-          "test_focused",
-          !uncertainPairing && !block.indirect && !head.blocks.some(
-            (other) => other !== block && other.suite && block.suite && other.id === block.id
-          ) && (!test || (!test.virtual || test.parameterized) && !uncertainTest(test, head, Boolean(test.parameterized))) ? "error" : "warning",
-          block.line,
-          block.id,
-          `${block.only} added; the other tests in the file are silently skipped`
-        );
-      }
-    }
-    const reportedTestGroups = /* @__PURE__ */ new Set();
-    for (const test of head.tests) {
-      const previous = before.get(test);
-      if (isDefinitelySkipped(test)) continue;
-      if (test.conditional) continue;
-      if (uncertainBefore.has(test) && !uncertainTables.has(test)) continue;
-      if (test.chain.some((block) => block.pairingUnknown)) continue;
-      if (test.counts?.unverified.has("generated callback control flow") || previous?.counts?.unverified.has("generated callback control flow")) {
-        warn(
-          path,
-          test.line,
-          test.parameterized?.template ?? null,
-          "generated callback control flow"
-        );
-        continue;
-      }
-      if (test.counts === null || previous?.counts === null) {
-        warn(path, test.line, test.id, "test callback");
-      }
-      const sameBody = test.body !== null && test.body === previous?.body;
-      const oldImports = previous?.counts?.imports;
-      const newImports = test.counts?.imports;
-      const changedImports = oldImports && newImports && [.../* @__PURE__ */ new Set([...newImports.keys(), ...oldImports.keys()])].some(
-        (name) => (sameBody || newImports.has(name) && oldImports.has(name)) && newImports.get(name) !== oldImports.get(name)
-      );
-      if (changedImports) warn(path, test.line, test.id, "imported assertion helper binding");
-      for (const part of [
-        ...test.counts?.unverified ?? [],
-        ...previous?.counts?.unverified ?? []
-      ]) {
-        if ((part === "imported assertion helper" || part === "imported value helper") && sameBody && !changedImports)
-          continue;
-        if (part === "imported value helper" && !changedImports) {
-          const now2 = test.counts;
-          const before2 = previous?.counts;
-          const removed = before2?.unverified.has(part) && !now2?.unverified.has(part);
-          if (!removed && now2 && now2.assertions > 0 && (!before2 || now2.assertions >= before2.assertions)) {
-            continue;
-          }
-        }
-        warn(path, test.line, test.id, part);
-      }
-      if (test.counts === null || previous?.counts === null) continue;
-      if (uncertainTables.has(test)) continue;
-      const now = test.counts;
-      const then = previous?.counts;
-      if (then && now.unverified.size === 0 && now.assertions < then.assertions) {
-        const group = test.parameterized?.group;
-        const key = `assertions_removed:${group}`;
-        if (group === void 0 || !reportedTestGroups.has(key)) {
-          if (group !== void 0) reportedTestGroups.add(key);
-          report(
-            path,
-            "assertions_removed",
-            "warning",
-            test.line,
-            test.id,
-            `assertions fell from ${then.assertions} to ${now.assertions}`
-          );
-        }
-      } else if (now.unverified.size === 0 && now.assertions === 0 && test.body !== null && test.body !== previous?.body) {
-        const group = test.parameterized?.group;
-        const key = `no_assertions:${group}`;
-        if (group === void 0 || !reportedTestGroups.has(key)) {
-          if (group !== void 0) reportedTestGroups.add(key);
-          report(
-            path,
-            "no_assertions",
-            "warning",
-            test.line,
-            test.id,
-            `${previous ? "changed" : "added"} test has no assertions`
-          );
-        }
-      }
-      const verifiedMatchers = now.unverified.size === 0 && then?.unverified.size === 0;
-      const loosening = then ? matcherLoosening(then, now, !test.virtual && !previous?.virtual) : null;
-      const aggregateLoosening = then && now.strict < then.strict && now.loose > then.loose;
-      if (loosening === "unverified" || loosening === "retained_unverified" || !verifiedMatchers && (loosening === "proven" || loosening === "possible")) {
-        const generated = test.virtual && !test.parameterized && unverified.has(JSON.stringify([path, null]));
-        warn(path, test.line, generated ? null : test.id, "changed assertion strength");
-      }
-      if (loosening === "changed_setup") {
-        report(
-          path,
-          "weakening_unverified",
-          "warning",
-          test.line,
-          test.id,
-          "a retained strict matcher has changed test setup; its inputs could not be verified statically"
-        );
-      }
-      if (then && verifiedMatchers && (loosening === "proven" || loosening === "possible" || aggregateLoosening && loosening !== "retained" && loosening !== "retained_unverified")) {
-        const group = test.parameterized?.group;
-        const key = `assertion_loosened:${group}`;
-        if (group === void 0 || !reportedTestGroups.has(key)) {
-          if (group !== void 0) reportedTestGroups.add(key);
-          report(
-            path,
-            "assertion_loosened",
-            !test.virtual && !previous?.virtual && previous?.id === test.id && !uncertainTest(test, head) && !uncertainTest(previous, base) && !then.indirect && !now.indirect && loosening === "proven" ? "error" : "warning",
-            test.line,
-            test.id,
-            aggregateLoosening ? `strict matchers fell from ${then.strict} to ${now.strict} while loose ones rose from ${then.loose} to ${now.loose}` : loosening === "proven" ? "a strict matcher changed to a looser matcher on the same subject" : "a strict matcher may have changed to a looser matcher on the same subject"
-          );
-        }
-      }
-    }
-  }
-  for (const entry of unverified.values()) {
-    report(
-      entry.file,
-      "weakening_unverified",
-      "warning",
-      entry.line,
-      entry.test,
-      `could not verify ${[...entry.parts].join(", ")} statically`
-    );
-  }
-  return findings;
-}
-function preserveParameterizedTemplates(suite, other) {
-  if (!suite || !other) return;
-  const groups = /* @__PURE__ */ new Map();
-  for (const test of suite.tests) {
-    if (test.parameterized) groups.set(test.parameterized.group, test);
-  }
-  const peers = /* @__PURE__ */ new Map();
-  for (const test of other.tests) {
-    if (test.parameterized) peers.set(test.parameterized.group, test);
-  }
-  const reserved = /* @__PURE__ */ new Set();
-  const used = /* @__PURE__ */ new Set();
-  const sameTemplate = (a, b) => a.parameterized?.template === b.parameterized?.template && a.parameterized?.block.each?.signature === b.parameterized?.block.each?.signature && a.parameterized?.block.each?.label === b.parameterized?.block.each?.label && isDefinitelySkipped(a) === isDefinitelySkipped(b);
-  for (const [group, example] of groups) {
-    const peer = [...peers].find(
-      ([id, test]) => !used.has(id) && sameTemplate(example, test) && example.parameterized?.body === test.parameterized?.body
-    );
-    if (!peer) continue;
-    reserved.add(group);
-    used.add(peer[0]);
-  }
-  for (const [group, example] of groups) {
-    if (reserved.has(group)) continue;
-    const candidates = [...peers].filter(
-      ([id, test]) => !used.has(id) && sameTemplate(example, test)
-    );
-    const similar = [...groups].filter(
-      ([id, test]) => !reserved.has(id) && sameTemplate(example, test)
-    );
-    if (candidates.length !== 1 || similar.length !== 1) continue;
-    reserved.add(group);
-    used.add(candidates[0][0]);
-  }
-  for (const [group, example] of groups) {
-    const template = example.parameterized;
-    if (!template || reserved.has(group)) continue;
-    const legacy = other.tests.filter((test) => {
-      const block = test.chain.at(-1);
-      return block?.each && block.parent?.id === template.block.parent?.id && block.each.label === template.block.each?.label;
-    });
-    const exact = legacy.some((test) => test.id === template.template);
-    const signature = template.block.each?.signature;
-    const matchingRows = legacy.filter(
-      (test) => signature && test.chain.at(-1)?.each?.signature === signature
-    );
-    const similarGroups = [...groups.values()].filter(
-      (test) => !reserved.has(test.parameterized?.group ?? -1) && test.parameterized?.block.parent?.id === template.block.parent?.id && test.parameterized?.block.each?.label === template.block.each?.label
-    );
-    const similarRows = similarGroups.filter(
-      (test) => signature && test.parameterized?.block.each?.signature === signature
-    );
-    if (!exact && !(matchingRows.length === 1 && similarRows.length === 1) && !(legacy.length === 1 && similarGroups.length === 1))
-      continue;
-    const groupTests = suite.tests.filter((test) => test.parameterized?.group === group);
-    const groupBlocks = new Set(groupTests.map((test) => test.chain.at(-1)));
-    const testIndex = suite.tests.indexOf(groupTests[0]);
-    const blockIndex = suite.blocks.findIndex((block) => groupBlocks.has(block));
-    suite.tests = suite.tests.filter((test) => test.parameterized?.group !== group);
-    suite.blocks = suite.blocks.filter((block) => !groupBlocks.has(block));
-    suite.blocks.splice(blockIndex, 0, template.block);
-    suite.tests.splice(testIndex, 0, {
-      id: template.template,
-      title: template.title,
-      line: example.line,
-      body: template.body,
-      counts: example.counts,
-      chain: [...example.chain.slice(0, -1), template.block],
-      conditional: example.conditional
-    });
-  }
-}
-function sameRowCallback(old, next) {
-  return Boolean(old.virtual) !== Boolean(next.virtual) && (old.virtual === true && !next.chain.some((block) => block.each) && old.parameterized?.body != null && old.parameterized.body === next.body || next.virtual === true && !old.chain.some((block) => block.each) && next.parameterized?.body != null && next.parameterized.body === old.body);
-}
-function matchRewrites(removed, added) {
-  const pairs = [];
-  const used = /* @__PURE__ */ new Set();
-  for (const same of [
-    (old, renamed) => old.body !== null && old.body === renamed.body,
-    sameRowCallback,
-    (old, renamed) => !old.chain.at(-1)?.rowTitleUnknown && !renamed.chain.at(-1)?.rowTitleUnknown && old.title === renamed.title
-  ]) {
-    for (const old of removed) {
-      const renamed = added.find(
-        (test) => !used.has(test) && !used.has(old) && (isDefinitelySkipped(old) || !isDefinitelySkipped(test)) && same(old, test)
-      );
-      if (!renamed) continue;
-      used.add(old).add(renamed);
-      pairs.push([old, renamed]);
-    }
-  }
-  return pairs;
-}
-function sharesKnownTableRow(a, b) {
-  if (!a?.signature || !b?.signature || a.rows === 0 || b.rows === 0) return false;
-  if (a.signature === b.signature) return true;
-  const rows = (signature) => {
-    const value = JSON.parse(signature);
-    return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : [];
-  };
-  const previous = rows(a.signature);
-  return rows(b.signature).some((row) => previous.includes(row));
-}
-function pairBlocks(base, head) {
-  const matches = /* @__PURE__ */ new Map();
-  const pairChildren = (oldParent, newParent) => {
-    const skipped = (block) => Number(Boolean(block.skip && !block.skipMayRun));
-    const oldBlocks = (base?.blocks.filter((block) => block.parent === oldParent) ?? []).sort(
-      (a, b) => skipped(a) - skipped(b)
-    );
-    const newBlocks = (head?.blocks.filter((block) => block.parent === newParent) ?? []).sort(
-      (a, b) => skipped(a) - skipped(b)
-    );
-    const used = /* @__PURE__ */ new Set();
-    const sameId = (a, b) => a.id === b.id && a.suite === b.suite && (!(a.rowTitleUnknown || b.rowTitleUnknown) || a.rowValue != null && a.rowValue === b.rowValue);
-    for (const next of newBlocks) {
-      if (!next.each?.signature) continue;
-      const old = oldBlocks.find(
-        (block) => !used.has(block) && sameId(block, next) && block.each?.signature === next.each?.signature
-      );
-      if (old) {
-        matches.set(next, old);
-        used.add(old);
-      }
-    }
-    const oldTests = new Map(base?.tests.map((test) => [test.chain.at(-1), test]));
-    const newTests = new Map(head?.tests.map((test) => [test.chain.at(-1), test]));
-    for (const next of newBlocks) {
-      const body = newTests.get(next)?.body;
-      if (matches.has(next) || next.suite || next.each || next.rowGroup !== void 0 || !body)
-        continue;
-      const candidates = oldBlocks.filter(
-        (block) => !used.has(block) && !block.each && block.rowGroup === void 0 && sameId(block, next) && oldTests.get(block)?.body === body
-      );
-      const old = candidates.find((block) => skipped(block) === skipped(next)) ?? candidates[0];
-      if (!old) continue;
-      matches.set(next, old);
-      used.add(old);
-    }
-    for (const next of newBlocks) {
-      if (matches.has(next) || !next.each || next.suite) continue;
-      const exact = oldBlocks.filter((block) => !used.has(block) && sameId(block, next));
-      const similar = newBlocks.filter((block) => !matches.has(block) && sameId(block, next));
-      if (exact.length !== 1 || similar.length !== 1) continue;
-      const old = exact[0];
-      matches.set(next, old);
-      used.add(old);
-    }
-    for (const next of newBlocks) {
-      if (matches.has(next) || !next.each?.signature || next.suite) continue;
-      const signature = next.each.signature;
-      const compatible = oldBlocks.filter(
-        (block) => !used.has(block) && !block.suite && block.each?.label === next.each?.label && block.each?.signature === signature
-      );
-      const similar = newBlocks.filter(
-        (block) => !matches.has(block) && !block.suite && block.each?.label === next.each?.label && block.each?.signature === signature
-      );
-      if (compatible.length !== 1 || similar.length !== 1) continue;
-      const old = compatible[0];
-      matches.set(next, old);
-      used.add(old);
-    }
-    for (const next of newBlocks) {
-      const body = newTests.get(next)?.body;
-      if (matches.has(next) || !next.each || next.suite || !body) continue;
-      const compatible = oldBlocks.filter(
-        (block) => !used.has(block) && !block.suite && block.each?.label === next.each?.label && oldTests.get(block)?.body === body
-      );
-      const similar = newBlocks.filter(
-        (block) => !matches.has(block) && !block.suite && block.each?.label === next.each?.label && newTests.get(block)?.body === body
-      );
-      if (compatible.length !== 1 || similar.length !== 1) continue;
-      const old = compatible[0];
-      matches.set(next, old);
-      used.add(old);
-    }
-    for (const next of newBlocks) {
-      if (matches.has(next) || !next.each || next.suite) continue;
-      const compatible = oldBlocks.filter(
-        (block) => !used.has(block) && !block.suite && block.each?.label === next.each?.label
-      );
-      const similar = newBlocks.filter(
-        (block) => !matches.has(block) && !block.suite && block.each?.label === next.each?.label
-      );
-      if (compatible.length !== 1 || similar.length !== 1) continue;
-      const old = compatible[0];
-      matches.set(next, old);
-      used.add(old);
-    }
-    const groups = (blocks) => {
-      const result = /* @__PURE__ */ new Map();
-      for (const block of blocks) {
-        if (block.rowGroup === void 0 || !block.rowKind) continue;
-        result.set(block.rowGroup, [...result.get(block.rowGroup) ?? [], block]);
-      }
-      return [...result.values()];
-    };
-    const oldGroups = groups(oldBlocks);
-    const newGroups = groups(newBlocks);
-    for (const group of newGroups) {
-      const kind = group[0]?.rowKind;
-      const template = newTests.get(group[0])?.parameterized;
-      const candidates = oldGroups.filter(
-        (items) => items[0]?.rowKind === kind && items.some((block) => !used.has(block))
-      );
-      const sameTemplate = candidates.filter((items) => {
-        const old = oldTests.get(items[0])?.parameterized;
-        return template && old?.template === template.template && old.block.each?.signature === template.block.each?.signature;
-      });
-      const sameBody = sameTemplate.filter(
-        (items) => oldTests.get(items[0])?.parameterized?.body === template?.body
-      );
-      const generated = template ? [] : candidates.filter(
-        (items) => items[0] && group[0] && sameId(items[0], group[0]) && items[0].rowIndex === group[0].rowIndex && items[0].rowValue === group[0].rowValue
-      );
-      const sameGeneratedBody = generated.filter(
-        (items) => oldTests.get(items[0])?.body === newTests.get(group[0])?.body
-      );
-      const candidate = sameBody[0] ?? sameGeneratedBody[0] ?? (sameTemplate.length === 1 ? sameTemplate[0] : void 0) ?? (generated.length === 1 ? generated[0] : void 0) ?? (candidates.length === 1 && newGroups.filter((items) => items[0]?.rowKind === kind).length === 1 ? candidates[0] : void 0);
-      if (!candidate) continue;
-      for (const next of group) {
-        if (skipped(next) || next.rowValue == null) continue;
-        const old = candidate.find(
-          (block) => !used.has(block) && !skipped(block) && block.rowIndex === next.rowIndex && block.rowValue === next.rowValue
-        );
-        if (!old) continue;
-        matches.set(next, old);
-        used.add(old);
-      }
-    }
-    for (const next of newBlocks) {
-      if (matches.has(next) || skipped(next) || next.suite) continue;
-      const old = oldBlocks.find(
-        (block) => !used.has(block) && !skipped(block) && sameId(block, next) && (block.rowGroup === void 0 || next.rowGroup === void 0)
-      );
-      if (old) {
-        matches.set(next, old);
-        used.add(old);
-      }
-    }
-    for (const group of newGroups) {
-      const kind = group[0]?.rowKind;
-      const candidates = oldGroups.filter((items) => items[0]?.rowKind === kind);
-      if (candidates.length !== 1 || newGroups.filter((items) => items[0]?.rowKind === kind).length !== 1)
-        continue;
-      for (const next of group) {
-        if (matches.has(next) || next.rowValue == null) continue;
-        const possible = candidates[0]?.filter(
-          (block) => !used.has(block) && block.rowIndex === next.rowIndex && block.rowValue === next.rowValue
-        );
-        const old = possible?.find((block) => skipped(block) === skipped(next)) ?? possible?.[0];
-        if (!old) continue;
-        matches.set(next, old);
-        used.add(old);
-      }
-      for (const next of group) {
-        if (matches.has(next) || next.rowValue == null) continue;
-        const remaining = candidates[0]?.filter(
-          (block) => !used.has(block) && block.rowValue === next.rowValue
-        );
-        const similar = group.filter(
-          (block) => !matches.has(block) && block.rowValue === next.rowValue
-        );
-        if (remaining?.length !== 1 || similar.length !== 1) continue;
-        const old = remaining[0];
-        matches.set(next, old);
-        used.add(old);
-      }
-    }
-    const grouped = /* @__PURE__ */ new Set();
-    for (const next of newBlocks) {
-      if (matches.has(next) || grouped.has(next)) continue;
-      const remainingNew = newBlocks.filter((block) => !matches.has(block) && sameId(block, next));
-      const remainingOld = oldBlocks.filter((block) => !used.has(block) && sameId(block, next));
-      for (const block of remainingNew) grouped.add(block);
-      if (remainingOld.length === 0 || remainingNew.length === 0 || remainingOld.length === 1 && remainingNew.length === 1 || ![...remainingOld, ...remainingNew].some((block) => block.each))
-        continue;
-      for (const block of remainingNew) block.pairingUnknown = true;
-      const oldCounts = remainingOld.map((block) => block.each ? block.each.rows : 1);
-      const newCounts = remainingNew.map((block) => block.each ? block.each.rows : 1);
-      if (remainingOld.length === remainingNew.length && oldCounts.every((count) => count !== null) && newCounts.every((count) => count !== null)) {
-        const before = oldCounts.reduce((sum, count) => sum + (count ?? 0), 0);
-        const after = newCounts.reduce((sum, count) => sum + (count ?? 0), 0);
-        if (before > after) next.groupLoss = { before, after };
-      }
-    }
-    for (const next of newBlocks) {
-      if (matches.has(next)) continue;
-      const candidates = oldBlocks.filter((block) => !used.has(block) && sameId(block, next));
-      const old = candidates.find(
-        (block) => next.rowValue != null && block.rowValue === next.rowValue && skipped(block) === skipped(next)
-      ) ?? candidates.find((block) => skipped(block) === skipped(next)) ?? candidates[0];
-      if (old) {
-        matches.set(next, old);
-        used.add(old);
-      }
-    }
-    for (const next of newBlocks) {
-      const old = matches.get(next);
-      if (old?.each && next.each && !old.suite && !next.suite && old.each.rows !== 0 && next.each.rows !== 0 && !sharesKnownTableRow(old.each, next.each)) {
-        next.rowIdentityUnknown = true;
-      }
-      if (old) pairChildren(old, next);
-    }
-  };
-  pairChildren(null, null);
-  return matches;
-}
-function hasUncertainPairing(block) {
-  let current = block;
-  while (current) {
-    if (current.pairingUnknown) return true;
-    current = current.parent;
-  }
-  return false;
-}
-function configFindings(files) {
-  return files.filter((file) => CONFIG_FILE.test(basename(file.path))).map((file) => ({
-    rule: "test_config_changed",
-    severity: "info",
-    file: file.path,
-    line: 1,
-    test: null,
-    detail: `test runner config ${CONFIG_VERBS[file.status]}`
-  }));
-}
-function isDefinitelySkipped(test) {
-  return test.chain.some((block) => block.skip !== null && !block.skipMayRun);
-}
-function matcherLoosening(before, after, warnUnmatched) {
-  const remaining = [...after.matchers];
-  const opaque = [...after.opaqueMatchers];
-  const sameOtherBody = (old, next) => {
-    if (before.proofBody === null || after.proofBody === null || old.node.start == null || old.node.end == null || next.node.start == null || next.node.end == null)
-      return false;
-    const outside = (tokens, start, end) => JSON.stringify(
-      tokens.filter((token) => token.end <= start || token.start >= end).map((token) => token.text)
-    );
-    return outside(before.proofTokens, old.node.start, old.node.end) === outside(after.proofTokens, next.node.start, next.node.end) && proofShape(before.proofBody, /* @__PURE__ */ new Set([old.node])) === proofShape(after.proofBody, /* @__PURE__ */ new Set([next.node]));
-  };
-  const removed = before.matchers.flatMap((matcher, position) => {
-    const index = remaining.findIndex((next) => next.signature === matcher.signature);
-    if (index >= 0) {
-      const equivalent2 = remaining[index];
-      if (equivalent2 && proofShape(matcher.node, /* @__PURE__ */ new Set()) !== proofShape(equivalent2.node, /* @__PURE__ */ new Set()) && !sameOtherBody(matcher, equivalent2))
-        return [{ matcher, position }];
-      remaining.splice(index, 1);
-      return [];
-    }
-    const opaqueIndex = opaque.findIndex((next) => next.signature === matcher.signature);
-    if (opaqueIndex < 0) return [{ matcher, position }];
-    const equivalent = opaque[opaqueIndex];
-    if (!equivalent || !sameOtherBody(matcher, equivalent) || equivalent.chaiBoolean && (before.proofContext === null || before.proofContext !== after.proofContext))
-      return [{ matcher, position }];
-    opaque.splice(opaqueIndex, 1);
-    return [];
-  });
-  const removedOpaque = before.opaqueMatchers.filter((previous) => {
-    const index = opaque.findIndex((next) => next.signature === previous.signature);
-    if (index >= 0) {
-      const equivalent2 = opaque[index];
-      if (equivalent2 && proofShape(previous.node, /* @__PURE__ */ new Set()) !== proofShape(equivalent2.node, /* @__PURE__ */ new Set()) && !sameOtherBody(previous, equivalent2))
-        return true;
-      opaque.splice(index, 1);
-      return false;
-    }
-    const directIndex = remaining.findIndex((next) => next.signature === previous.signature);
-    if (directIndex < 0) return true;
-    const equivalent = remaining[directIndex];
-    if (!equivalent || !sameOtherBody(previous, equivalent) || previous.chaiBoolean && (before.proofContext === null || before.proofContext !== after.proofContext))
-      return true;
-    remaining.splice(directIndex, 1);
-    return false;
-  });
-  const weaker = (old, next) => {
-    const sameExpected = old.arguments === 1 && next.arguments === 1 && old.expected !== null && old.expected === next.expected;
-    const ladder = old.name === "toStrictEqual" && (next.name === "toEqual" || next.name === "toMatchObject") || old.name === "toEqual" && next.name === "toMatchObject" || old.name === "toBe" && (next.name === "toEqual" || next.name === "toStrictEqual");
-    const countToPresence = old.name === "toHaveBeenCalledTimes" && next.name === "toHaveBeenCalled" || old.name === "toHaveReturnedTimes" && next.name === "toHaveReturned";
-    return ladder && sameExpected && !old.primitive && !next.primitive && (next.name !== "toMatchObject" || old.objectExpected) || old.name === "toHaveBeenCalledWith" && next.name === "toHaveBeenCalled" && next.arguments === 0 || old.name === "toHaveReturnedWith" && old.arguments === 1 && next.name === "toHaveReturned" && next.arguments === 0 || countToPresence && old.positiveInteger && old.arguments === 1 && next.arguments === 0 || old.name === "toBeNull" && old.arguments === 0 && next.arguments === 0 && (next.name === "toBeDefined" || next.name === "toBeFalsy") || (old.name === "toBeUndefined" || old.name === "toBeNaN") && old.arguments === 0 && next.name === "toBeFalsy" && next.arguments === 0 || old.name === "toBeTruthy" && old.arguments === 0 && next.name === "toBeDefined" && next.arguments === 0 || THROW_MATCHERS.has(old.name) && old.throwExpectation === "specific" && THROW_MATCHERS.has(next.name) && next.throwExpectation === "any" || ["toBe", "toEqual", "toStrictEqual"].includes(old.name) && old.arguments === 1 && next.arguments === 0 && (next.name === "toBeDefined" && old.defined || next.name === "toBeTruthy" && old.truthy === true || next.name === "toBeFalsy" && old.truthy === false);
-  };
-  const retained = (old) => after.matchers.find(
-    (next) => old.target === next.target && (old.signature === next.signature || before.proofContext !== null && before.proofContext === after.proofContext && old.context === next.context && (old.throwExpectation === "any" && next.throwExpectation === "any" || weaker(next, old) || old.arguments === 1 && next.arguments === 1 && old.expected !== null && old.expected === next.expected && ["toBe", "toEqual", "toStrictEqual"].includes(old.name) && ["toBe", "toEqual", "toStrictEqual"].includes(next.name) && old.primitive && next.primitive))
-  );
-  const sameContext = (old, next) => {
-    if (before.assertions !== 1 || after.assertions !== 1 || before.proofContext === null || before.proofContext !== after.proofContext || old.subjectText === null || old.subjectText !== next.subjectText)
-      return false;
-    return sameOtherBody(old, next);
-  };
-  let possible = false;
-  let retainedUnverified = false;
-  for (const { matcher: old, position } of removed) {
-    const sameConstraint = retained(old);
-    if (sameConstraint) {
-      if (!sameOtherBody(old, sameConstraint)) retainedUnverified = true;
-      if ((before.proofWrites || after.proofWrites) && remaining.some(
-        (next) => next.target === old.target && (LOOSE_MATCHERS.has(next.name) || THROW_MATCHERS.has(next.name) && next.arguments === 0)
-      ))
-        possible = true;
-      continue;
-    }
-    for (const next of remaining) {
-      if (old.target !== next.target) continue;
-      const ladder = old.name === "toStrictEqual" && (next.name === "toEqual" || next.name === "toMatchObject") || old.name === "toEqual" && next.name === "toMatchObject" || old.name === "toBe" && (next.name === "toEqual" || next.name === "toStrictEqual");
-      const sameExpected = old.arguments === 1 && next.arguments === 1 && old.expected !== null && old.expected === next.expected;
-      const reverse = old.name === "toEqual" && next.name === "toStrictEqual" || old.name === "toMatchObject" && (next.name === "toEqual" || next.name === "toStrictEqual");
-      if ((ladder || reverse) && !sameExpected) possible = true;
-      if (ladder && sameExpected && !old.primitive && next.name === "toMatchObject" && !old.objectExpected)
-        possible = true;
-      const countToPresence = old.name === "toHaveBeenCalledTimes" && next.name === "toHaveBeenCalled" || old.name === "toHaveReturnedTimes" && next.name === "toHaveReturned";
-      if (countToPresence && (!old.positiveInteger || old.arguments !== 1 || next.arguments !== 0))
-        possible = true;
-      if (!weaker(old, next)) continue;
-      const ambiguous = removed.some(
-        (other) => other.matcher !== old && other.matcher.target === old.target && (STRICT_MATCHERS.has(other.matcher.name) || THROW_MATCHERS.has(other.matcher.name) && other.matcher.arguments > 0)
-      ) || opaque.some((other) => other.target === old.target) || remaining.some((other) => other !== next && other.target === old.target);
-      if (!ambiguous && after.matchers[position] === next && sameContext(old, next))
-        return "proven";
-      possible = true;
-    }
-  }
-  if (warnUnmatched && removed.some(
-    ({ matcher }) => !retained(matcher) && (STRICT_MATCHERS.has(matcher.name) || THROW_MATCHERS.has(matcher.name) && matcher.arguments > 0) && (remaining.some(
-      (next) => next.target !== matcher.target || LOOSE_MATCHERS.has(next.name) || THROW_MATCHERS.has(next.name) && next.arguments === 0
-    ) || opaque.some((next) => next.target !== matcher.target))
-  ))
-    possible = true;
-  if (possible) return "possible";
-  if (retainedUnverified) return "retained_unverified";
-  if ((remaining.length > 0 || opaque.length > 0) && (removed.some(({ matcher }) => !retained(matcher)) || removedOpaque.length > 0))
-    return "unverified";
-  const strict = before.matchers.filter(
-    (matcher) => STRICT_MATCHERS.has(matcher.name) || THROW_MATCHERS.has(matcher.name) && matcher.arguments > 0
-  );
-  const setup = (counts) => {
-    if (!counts.proofBody) return null;
-    const statements = [];
-    const visit = (node) => {
-      if (counts.matchers.some((matcher) => matcher.node === node)) return;
-      if (node.type === "VariableDeclaration" || node.type === "AssignmentExpression" || node.type === "UpdateExpression") {
-        if (node.start == null || node.end == null) return;
-        const start = node.start;
-        const end = node.end;
-        statements.push([
-          proofShape(node, /* @__PURE__ */ new Set()),
-          counts.proofTokens.filter((token) => token.start >= start && token.end <= end).map((token) => token.text)
-        ]);
-        return;
-      }
-      for (const child of children(node)) visit(child);
-    };
-    visit(counts.proofBody);
-    return JSON.stringify(statements);
-  };
-  if (warnUnmatched && strict.some((old) => after.matchers.some((next) => next.signature === old.signature)) && setup(before) !== setup(after))
-    return "changed_setup";
-  return before.strict > 0 && strict.length === before.strict && strict.every((matcher) => {
-    const next = retained(matcher);
-    return Boolean(next);
-  }) ? "retained" : null;
-}
-function plural(count, noun) {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-function localModuleInfo(module) {
-  const runners = /* @__PURE__ */ new Map();
-  const nonAsserting = /* @__PURE__ */ new Set();
-  const aliases = /* @__PURE__ */ new Map();
-  const mutable = /* @__PURE__ */ new Set();
-  let program;
+  assertIsolatedCache(resolved.test, resolved);
+  for (const project of resolved.test.resolvedProjects)
+    assertIsolatedCache(project.projectConfig, project.viteConfig);
+  const vitest2 = new Vitest(harness, resolved);
   try {
-    const plugins = /\.[cm]?tsx?$/.test(module.path) ? ["typescript"] : [];
-    if (/\.(?:[cm]?jsx?|tsx)$/.test(module.path)) plugins.push("jsx");
-    plugins.push("decorators");
-    const parsed = parse(module.source, {
-      sourceType: "unambiguous",
-      errorRecovery: true,
-      plugins
-    });
-    if (parsed.errors?.length) return { runners, nonAsserting };
-    program = parsed.program;
-  } catch {
-    return { runners, nonAsserting };
-  }
-  const collectWrites = (node) => {
-    if (node.type === "AssignmentExpression") {
-      for (const name of parameterNames(node.left)) mutable.add(name);
-    } else if (node.type === "UpdateExpression") {
-      for (const name of parameterNames(node.argument)) mutable.add(name);
-    } else if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
-      for (const name of parameterNames(node.left)) mutable.add(name);
-    }
-    for (const child of children(node)) collectWrites(child);
-  };
-  collectWrites(program);
-  for (const statement of program.body) {
-    if (statement.type !== "ImportDeclaration" || !RUNNERS.has(statement.source.value)) continue;
-    for (const specifier of statement.specifiers) {
-      if (specifier.type === "ImportSpecifier") {
-        const name = specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
-        if (isApiName(name)) aliases.set(specifier.local.name, name);
-      } else if (specifier.type === "ImportDefaultSpecifier" && statement.source.value === "node:test") {
-        aliases.set(specifier.local.name, "test");
-      }
-    }
-  }
-  const runnerValue = (node) => {
-    if (node.type === "Identifier") return aliases.get(node.name);
-    if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression" || node.type === "ParenthesizedExpression") {
-      return runnerValue(node.expression);
-    }
-    if (node.type === "CallExpression" && node.callee.type === "MemberExpression" && !node.callee.computed && node.callee.property.type === "Identifier" && node.callee.property.name === "extend") {
-      return runnerValue(node.callee.object);
-    }
-    return void 0;
-  };
-  const pureFunctions = /* @__PURE__ */ new Set();
-  const noAssertions = (node, parameters) => {
-    if (node.type === "Identifier") return parameters.has(node.name);
-    if (node.type !== "BlockStatement" && node.type !== "ReturnStatement" && node.type !== "IfStatement" && node.type !== "ExpressionStatement" && node.type !== "EmptyStatement" && node.type !== "BinaryExpression" && node.type !== "LogicalExpression" && node.type !== "ConditionalExpression" && node.type !== "UnaryExpression" && node.type !== "ParenthesizedExpression" && node.type !== "NumericLiteral" && node.type !== "StringLiteral" && node.type !== "BooleanLiteral" && node.type !== "BigIntLiteral" && node.type !== "NullLiteral")
-      return false;
-    if (node.type === "UnaryExpression" && node.operator === "delete") return false;
-    return [...children(node)].every((child) => noAssertions(child, parameters));
-  };
-  const pureFunction = (fn) => fn.params.every((param) => param.type === "Identifier") && noAssertions(fn.body, new Set(fn.params.flatMap(parameterNames)));
-  for (const statement of program.body) {
-    const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-    if (declaration?.type === "FunctionDeclaration" && declaration.id && !mutable.has(declaration.id.name) && pureFunction(declaration)) {
-      pureFunctions.add(declaration.id.name);
-    }
-    if (declaration?.type !== "VariableDeclaration" || declaration.kind === "var") continue;
-    for (const binding of declaration.declarations) {
-      if (binding.id.type !== "Identifier" || !binding.init || mutable.has(binding.id.name))
-        continue;
-      if ((binding.init.type === "ArrowFunctionExpression" || binding.init.type === "FunctionExpression") && pureFunction(binding.init)) {
-        pureFunctions.add(binding.id.name);
-      }
-      const name = runnerValue(binding.init);
-      if (name) aliases.set(binding.id.name, name);
-    }
-  }
-  for (const statement of program.body) {
-    if (statement.type === "ExportAllDeclaration" && RUNNERS.has(statement.source.value)) {
-      for (const name of [...TEST_FUNCTIONS, ...SUITE_FUNCTIONS]) runners.set(name, name);
-    } else if (statement.type === "ExportDefaultDeclaration") {
-      const name = runnerValue(statement.declaration);
-      if (name) runners.set("default", name);
-    } else if (statement.type === "ExportNamedDeclaration") {
-      if (statement.declaration?.type === "FunctionDeclaration" && statement.declaration.id && pureFunctions.has(statement.declaration.id.name)) {
-        nonAsserting.add(statement.declaration.id.name);
-      }
-      if (statement.declaration?.type === "VariableDeclaration") {
-        for (const binding of statement.declaration.declarations) {
-          if (binding.id.type !== "Identifier") continue;
-          const name = aliases.get(binding.id.name);
-          if (name) runners.set(binding.id.name, name);
-          if (pureFunctions.has(binding.id.name)) nonAsserting.add(binding.id.name);
-        }
-      }
-      for (const specifier of statement.specifiers) {
-        if (specifier.type !== "ExportSpecifier") continue;
-        const local = specifier.local.type === "Identifier" ? specifier.local.name : specifier.local.value;
-        const exported = specifier.exported.type === "Identifier" ? specifier.exported.name : specifier.exported.value;
-        const name = statement.source ? RUNNERS.has(statement.source.value) && isApiName(local) ? local : void 0 : aliases.get(local);
-        if (name) runners.set(exported, name);
-        if (!statement.source && pureFunctions.has(local)) nonAsserting.add(exported);
-      }
-    }
-  }
-  return { runners, nonAsserting };
-}
-function proofShape(node, excluded) {
-  return JSON.stringify(node, (key, value) => {
-    if (value && typeof value === "object" && excluded.has(value)) return "<test-body>";
-    if (typeof value === "bigint") return ["<bigint>", value.toString()];
-    return key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? void 0 : value;
-  });
-}
-function parseProof(source, path) {
-  const plugins = /\.[cm]?tsx?$/.test(path) ? ["typescript"] : [];
-  if (/\.(?:[cm]?jsx?|tsx)$/.test(path)) plugins.push("jsx");
-  plugins.push("decorators");
-  try {
-    const file = parse(source, {
-      sourceType: "unambiguous",
-      errorRecovery: true,
-      plugins,
-      tokens: true
-    });
-    const [first] = file.errors ?? [];
-    if (first) return { error: first.message };
-    const tokens = (file.tokens ?? []).filter((token) => typeof token.type !== "string" && token.start < token.end).map((token) => ({
-      start: token.start,
-      end: token.end,
-      text: source.slice(token.start, token.end)
-    }));
-    return { program: file.program, tokens };
+    await vitest2._start(resolved);
+    for (const project of vitest2.projects) assertIsolatedCache(project.config, project.vite.config);
+    return vitest2;
   } catch (error) {
-    return { error: error.message };
-  }
-}
-function hasModuleDependency(node, staticImports = true, external) {
-  if (staticImports && (node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration" && node.source !== null))
-    return true;
-  let source;
-  let mode = "require";
-  if (node.type === "ImportExpression") {
-    source = node.source;
-    mode = "import";
-  } else if (node.type === "TSExternalModuleReference") source = node.expression;
-  else if (node.type === "CallExpression" && (node.callee.type === "Identifier" && node.callee.name === "require" || node.callee.type === "Import" || node.callee.type === "MemberExpression" && node.callee.object.type === "Identifier" && node.callee.object.name === "module" && (node.callee.property.type === "Identifier" && node.callee.property.name === "require" || node.callee.property.type === "StringLiteral" && node.callee.property.value === "require"))) {
-    source = node.arguments[0];
-    if (node.callee.type === "Import") mode = "import";
-  }
-  if (source && (staticImports || source.type !== "StringLiteral" || !external?.(source.value, mode)))
-    return true;
-  return [...children(node)].some((child) => hasModuleDependency(child, staticImports, external));
-}
-function hasCustomAssertions(node) {
-  if (node.type === "CallExpression") {
-    const path = memberPath(node.callee);
-    if (path?.[0] === "expect" && path.length === 2 && (path[1] === "extend" || path[1] === "addEqualityTesters"))
-      return true;
-  }
-  return [...children(node)].some(hasCustomAssertions);
-}
-function staticLoaderConfig(program) {
-  const value = (node) => {
-    if (["BooleanLiteral", "NumericLiteral", "NullLiteral"].includes(node.type)) return true;
-    if (node.type === "ArrayExpression")
-      return node.elements.every(
-        (element) => element !== null && element.type !== "SpreadElement" && value(element)
-      );
-    if (node.type === "ObjectExpression") {
-      return node.properties.every(
-        (property) => property.type === "ObjectProperty" && !property.computed && !property.shorthand && value(property.value)
-      );
-    }
-    return false;
-  };
-  if (program.type !== "Program" || program.body.length !== 1) return false;
-  const statement = program.body[0];
-  if (statement?.type === "ExportDefaultDeclaration") return value(statement.declaration);
-  if (statement?.type === "ExpressionStatement" && statement.expression.type === "AssignmentExpression" && statement.expression.operator === "=" && memberPath(statement.expression.left)?.join(".") === "module.exports")
-    return value(statement.expression.right);
-  return false;
-}
-function scan(source, path, readModule, readProofModule, readProofConfig) {
-  const parsed = parseProof(source, path);
-  if ("error" in parsed) return parsed;
-  const { program, tokens } = parsed;
-  const customAssertions = hasCustomAssertions(program);
-  const aliases = /* @__PURE__ */ new Map();
-  const namespaces = /* @__PURE__ */ new Set();
-  const constants = /* @__PURE__ */ new Map();
-  const mutations = /* @__PURE__ */ new Map();
-  const optionEscapes = /* @__PURE__ */ new Set();
-  const scopeAt = /* @__PURE__ */ new WeakMap();
-  const valueScopes = /* @__PURE__ */ new WeakMap();
-  const mutable = /* @__PURE__ */ new Set();
-  const topLevel = new Set(
-    program.type === "Program" ? program.body.flatMap((statement) => {
-      if (statement.type === "ExpressionStatement") return [statement.expression];
-      if (statement.type === "VariableDeclaration") {
-        return statement.declarations.flatMap(
-          (declaration) => declaration.init ? [declaration.init] : []
-        );
-      }
-      return [];
-    }) : []
-  );
-  const moduleBindings = /* @__PURE__ */ new Map();
-  const importedHelpers = /* @__PURE__ */ new Map();
-  const pureHelpers = /* @__PURE__ */ new Set();
-  const localModuleCache = /* @__PURE__ */ new Map();
-  const inspectLocal = (module) => {
-    if (!localModuleCache.has(module.path))
-      localModuleCache.set(module.path, localModuleInfo(module));
-    return localModuleCache.get(module.path);
-  };
-  const localNamespaces = /* @__PURE__ */ new Map();
-  const registrationNames = /* @__PURE__ */ new Set();
-  const runnerUses = /* @__PURE__ */ new Set();
-  const potentialAliases = /* @__PURE__ */ new Map();
-  const potentialAliasLines = /* @__PURE__ */ new Map();
-  const localBindings = /* @__PURE__ */ new Map();
-  const declarations = /* @__PURE__ */ new Map();
-  const errorClasses = /* @__PURE__ */ new Map();
-  let dynamicScope = false;
-  const declare = (name) => declarations.set(name, (declarations.get(name) ?? 0) + 1);
-  const recordPotentialAlias = (name, initializer, line) => {
-    const source2 = initializer && memberPath(initializer)?.[0];
-    if (!source2) return;
-    const sources = potentialAliases.get(name) ?? /* @__PURE__ */ new Set();
-    sources.add(source2);
-    potentialAliases.set(name, sources);
-    potentialAliasLines.set(name, line);
-  };
-  const collectRegistrationNames = (node) => {
-    if (node.type === "VariableDeclaration") {
-      for (const declaration of node.declarations) {
-        if (declaration.id.type !== "Identifier") continue;
-        recordPotentialAlias(
-          declaration.id.name,
-          declaration.init,
-          declaration.loc?.start.line ?? 1
-        );
-      }
-    } else if (node.type === "AssignmentExpression" && node.operator === "=" && node.left.type === "Identifier") {
-      recordPotentialAlias(node.left.name, node.right, node.loc?.start.line ?? 1);
-    }
-    if (node.type === "CallExpression" || node.type === "OptionalCallExpression" || node.type === "NewExpression") {
-      const root = memberPath(node.callee)?.[0];
-      if (root) runnerUses.add(root);
-      for (const argument of node.arguments) {
-        const name = memberPath(argument)?.[0];
-        if (name) runnerUses.add(name);
-        if (argument.type === "SpreadElement" && argument.argument.type === "ArrayExpression") {
-          for (const element of argument.argument.elements) {
-            const spread = element && memberPath(element)?.[0];
-            if (spread) runnerUses.add(spread);
-          }
-        }
-      }
-    }
-    if (node.type === "CallExpression" && (node.arguments[0]?.type === "StringLiteral" || node.arguments[0]?.type === "TemplateLiteral") && node.arguments.slice(1).some(
-      (argument) => argument.type === "ArrowFunctionExpression" || argument.type === "FunctionExpression" || argument.type === "Identifier"
-    )) {
-      let callee = node.callee;
-      while (callee.type === "CallExpression") callee = callee.callee;
-      const root = memberPath(callee)?.[0];
-      if (root) registrationNames.add(root);
-    }
-    for (const child of children(node)) collectRegistrationNames(child);
-  };
-  collectRegistrationNames(program);
-  let previousUses;
-  do {
-    previousUses = runnerUses.size;
-    for (const [name, sources] of potentialAliases) {
-      if (runnerUses.has(name)) for (const source2 of sources) runnerUses.add(source2);
-    }
-  } while (runnerUses.size !== previousUses);
-  let unresolvedRunnerLine = null;
-  const unresolvedRunnerBindings = [];
-  const markUnresolvedRunner = (node, name, owner) => {
-    unresolvedRunnerLine ??= node.loc?.start.line ?? 1;
-    unresolvedRunnerBindings.push({ name, owner });
-  };
-  for (const [name, sources] of potentialAliases) {
-    if (runnerUses.has(name) && [...sources].some((source2) => isApiName(source2))) {
-      unresolvedRunnerLine ??= potentialAliasLines.get(name) ?? 1;
-      unresolvedRunnerBindings.push({ name, owner: null });
-    }
-  }
-  const addModuleBinding = (name, scope, runner) => {
-    moduleBindings.set(name, [...moduleBindings.get(name) ?? [], { scope, runner }]);
-  };
-  const collectModuleBindings = (node, scope = program, owner = null) => {
-    const lexicalScope = node.type === "Program" || node.type === "BlockStatement" || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "CatchClause" || node.type === "SwitchStatement" ? node : scope;
-    const enclosing = node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" ? node : owner;
-    if (node.type === "ImportDeclaration") {
-      const runnerLike = node.specifiers.some((specifier) => {
-        if (specifier.type === "ImportNamespaceSpecifier") return true;
-        if (isApiName(specifier.local.name) || registrationNames.has(specifier.local.name))
-          return true;
-        if (specifier.type !== "ImportSpecifier") return false;
-        const name = specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
-        return isApiName(name);
-      });
-      const helperLike = node.specifiers.some((specifier) => runnerUses.has(specifier.local.name));
-      const local = isLocalSpecifier(node.source.value) && (runnerLike || helperLike) ? readModule(node.source.value) : null;
-      const info = local ? inspectLocal(local) : void 0;
-      const localExports = info?.runners ?? /* @__PURE__ */ new Map();
-      for (const specifier of node.specifiers) {
-        const imported = specifier.type === "ImportSpecifier" ? specifier.imported : null;
-        const name = imported?.type === "Identifier" ? imported.name : imported?.value;
-        const exported = specifier.type === "ImportDefaultSpecifier" ? "default" : name;
-        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT.has(node.source.value)) {
-          importedHelpers.set(
-            specifier.local.name,
-            JSON.stringify([local?.path ?? node.source.value, exported ?? "*"])
-          );
-        }
-        if (exported && info?.nonAsserting.has(exported)) pureHelpers.add(specifier.local.name);
-        const localRunner = exported ? localExports.get(exported) : void 0;
-        const localNamespace = isLocalSpecifier(node.source.value) && specifier.type === "ImportNamespaceSpecifier";
-        if (localNamespace) {
-          localNamespaces.set(specifier.local.name, localExports);
-          if (localExports.size > 0) {
-            namespaces.add(specifier.local.name);
-            aliases.set(`${specifier.local.name}.*`, "local namespace");
-            for (const [name2, runner2] of localExports) {
-              aliases.set(`${specifier.local.name}.${name2}`, runner2);
-            }
-          }
-        }
-        const runner = Boolean(localRunner) || localNamespace && localExports.size > 0 || RUNNERS.has(node.source.value) && (specifier.type === "ImportNamespaceSpecifier" || specifier.type === "ImportDefaultSpecifier" && node.source.value === "node:test" || name !== void 0 && isApiName(name));
-        addModuleBinding(specifier.local.name, program, runner);
-        if (localRunner) aliases.set(specifier.local.name, localRunner);
-        if (!runner && isLocalSpecifier(node.source.value) && (name !== void 0 && isApiName(name) || isApiName(specifier.local.name) || registrationNames.has(specifier.local.name))) {
-          markUnresolvedRunner(node, specifier.local.name, enclosing);
-        }
-        if (runner && !localRunner && specifier.type === "ImportDefaultSpecifier") {
-          aliases.set(specifier.local.name, "test");
-        }
-      }
-    } else if (node.type === "VariableDeclarator") {
-      let init = node.init;
-      const member = init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier" ? init.property.name : void 0;
-      if (init?.type === "MemberExpression") init = init.object;
-      if (init?.type === "CallExpression" && init.callee.type === "Identifier" && init.callee.name === "require") {
-        const source2 = init.arguments[0]?.type === "StringLiteral" ? init.arguments[0].value : null;
-        if (node.id.type === "ObjectPattern") {
-          for (const property of node.id.properties) {
-            const name = property.type !== "ObjectProperty" || property.computed ? void 0 : property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : void 0;
-            const target = property.type === "RestElement" ? property.argument : property.value;
-            for (const local of parameterNames(target)) {
-              const localModule = source2 && isLocalSpecifier(source2) && (name && isApiName(name) || isApiName(local) || registrationNames.has(local)) ? readModule(source2) : null;
-              const localRunner = localModule && name ? inspectLocal(localModule)?.runners.get(name) : void 0;
-              const runner = Boolean(localRunner) || source2 !== null && RUNNERS.has(source2) && name !== void 0 && isApiName(name);
-              addModuleBinding(local, lexicalScope, runner);
-              if (runner && (localRunner || name))
-                aliases.set(local, localRunner ?? name ?? "test");
-              if (!runner && (source2 !== null && isLocalSpecifier(source2) || source2 === null && runnerUses.has(local)) && (name && isApiName(name) || isApiName(local) || registrationNames.has(local))) {
-                markUnresolvedRunner(node, local, enclosing);
-              }
-            }
-          }
-        } else {
-          for (const local of parameterNames(node.id)) {
-            const localModule = source2 && isLocalSpecifier(source2) && (member && isApiName(member) || isApiName(local) || registrationNames.has(local)) ? readModule(source2) : null;
-            const localRunner = localModule ? inspectLocal(localModule)?.runners.get(member ?? "default") : void 0;
-            const runner = Boolean(localRunner) || source2 !== null && RUNNERS.has(source2) && (member !== void 0 ? isApiName(member) : source2 === "node:test");
-            addModuleBinding(local, lexicalScope, runner);
-            if (runner) aliases.set(local, localRunner ?? member ?? "test");
-            if (!runner && (source2 !== null && isLocalSpecifier(source2) || source2 === null && runnerUses.has(local)) && (member && isApiName(member) || isApiName(local) || registrationNames.has(local))) {
-              markUnresolvedRunner(node, local, enclosing);
-            }
-          }
-        }
-      }
-    }
-    for (const child of children(node)) collectModuleBindings(child, lexicalScope, enclosing);
-  };
-  collectModuleBindings(program);
-  const recordMutation = (target, expression, append, shadowed) => {
-    let root = target;
-    while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
-      root = root.object;
-    if (root.type !== "Identifier" || shadowed.has(root.name)) return;
-    const changes = mutations.get(root.name) ?? [];
-    changes.push({ at: expression.start ?? 0, topLevel: topLevel.has(expression), append });
-    mutations.set(root.name, changes);
-  };
-  const recordWrite = (target, expression, shadowed) => {
-    if (target.type === "Identifier") mutable.add(target.name);
-    else if (target.type === "MemberExpression" || target.type === "OptionalMemberExpression") {
-      recordMutation(target, expression, null, shadowed);
-    } else if (target.type === "RestElement") recordWrite(target.argument, expression, shadowed);
-    else if (target.type === "AssignmentPattern") recordWrite(target.left, expression, shadowed);
-    else if (target.type === "ArrayPattern") {
-      for (const element of target.elements)
-        if (element) recordWrite(element, expression, shadowed);
-    } else if (target.type === "ObjectPattern") {
-      for (const property of target.properties) {
-        recordWrite(
-          property.type === "RestElement" ? property.argument : property.value,
-          expression,
-          shadowed
-        );
-      }
-    }
-  };
-  const bindings = {
-    expect: /* @__PURE__ */ new Set(["expect"]),
-    assert: /* @__PURE__ */ new Set(["assert"]),
-    nodeAssert: /* @__PURE__ */ new Set(),
-    assertFunctions: /* @__PURE__ */ new Map()
-  };
-  const functions = /* @__PURE__ */ new Map();
-  const collect = (node, inherited = /* @__PURE__ */ new Set(), scope = program) => {
-    const parameterShadowed = new Set(inherited);
-    if (node.type === "WithStatement" || node.type === "Identifier" && node.name === "eval")
-      dynamicScope = true;
-    const lexicalScope = node.type === "Program" || node.type === "BlockStatement" || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "CatchClause" || node.type === "SwitchStatement" ? node : scope;
-    if (node.type === "VariableDeclarator") {
-      for (const name of parameterNames(node.id)) declare(name);
-    } else if (node.type === "ImportDeclaration") {
-      for (const specifier of node.specifiers) declare(specifier.local.name);
-    } else if (node.type === "CatchClause" && node.param) {
-      for (const name of parameterNames(node.param)) declare(name);
-    } else if ((node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ClassDeclaration" || node.type === "ClassExpression") && node.id) {
-      declare(node.id.name);
-      if (node.type === "ClassDeclaration" && lexicalScope === program)
-        errorClasses.set(node.id.name, node);
-    }
-    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
-      for (const param of node.params)
-        for (const name of parameterNames(param)) {
-          parameterShadowed.add(name);
-          declare(name);
-        }
-    }
-    const shadowed = new Set(parameterShadowed);
-    for (const [name, bindings2] of moduleBindings) {
-      const nearest = bindings2.filter(
-        ({ scope: scope2 }) => scope2.start != null && scope2.end != null && node.start != null && node.end != null && scope2.start <= node.start && node.end <= scope2.end
-      ).sort(
-        (a, b) => (a.scope.end ?? 0) - (a.scope.start ?? 0) - ((b.scope.end ?? 0) - (b.scope.start ?? 0))
-      )[0];
-      if (nearest && !nearest.runner) shadowed.add(name);
-      else if (!nearest && aliases.has(name) && !isApiName(name)) shadowed.add(name);
-    }
-    if (node.type === "VariableDeclarator" && node.init?.type === "Identifier") {
-      recordMutation(node.init, node, null, shadowed);
-    }
-    if (node.type === "CallExpression" && node.callee.type === "MemberExpression") {
-      const member = node.callee;
-      const method = !member.computed && member.property.type === "Identifier" ? member.property.name : null;
-      if (method === null || MUTATING_ARRAY_METHODS.has(method)) {
-        const reorder = member.object.type === "Identifier" && topLevel.has(node) && (method === "reverse" && node.arguments.length === 0 || method === "sort" && numericSort(node.arguments, constants.get(member.object.name)));
-        const append = reorder ? [] : method === "push" && member.object.type === "Identifier" && topLevel.has(node) && node.arguments.every(
-          (argument) => argument.type !== "SpreadElement" && argument.type !== "ArgumentPlaceholder"
-        ) ? node.arguments : null;
-        recordMutation(member.object, node, append, shadowed);
-      }
-    }
-    if (node.type === "ImportDeclaration" && node.specifiers.some((specifier) => specifier.local.name === "Object")) {
-      constants.set("Object", null);
-    }
-    if (node.type === "FunctionDeclaration" && node.id?.name === "Object")
-      constants.set("Object", null);
-    scopeAt.set(node, shadowed);
-    if (node.type === "CallExpression" || node.type === "OptionalCallExpression" || node.type === "NewExpression") {
-      const callee = node.callee;
-      const registersTable = callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" && (callee.property.name === "each" || callee.property.name === "for");
-      const freezesTable = memberPath(callee)?.join(".") === "Object.freeze" && !shadowed.has("Object") && !constants.has("Object");
-      const registersTest = resolveApi(
-        node.callee,
-        aliases,
-        namespaces,
-        constants,
-        mutations,
-        shadowed,
-        valueScopes
-      );
-      if (!registersTable && !freezesTable && !registersTest) {
-        for (const argument of node.arguments) {
-          if (argument.type !== "Identifier" || shadowed.has(argument.name)) continue;
-          if (topLevel.has(node)) recordMutation(argument, node, null, shadowed);
-          else optionEscapes.add(argument.name);
-        }
-      }
-    } else if (node.type === "AssignmentExpression") {
-      recordWrite(node.left, node, shadowed);
-    } else if (node.type === "ForOfStatement" || node.type === "ForInStatement") {
-      recordWrite(node.left, node, shadowed);
-    } else if (node.type === "UpdateExpression" && node.argument.type === "MemberExpression") {
-      recordMutation(node.argument, node, null, shadowed);
-    } else if (node.type === "UpdateExpression" && node.argument.type === "Identifier") {
-      mutable.add(node.argument.name);
-    } else if (node.type === "UnaryExpression" && node.operator === "delete" && node.argument.type === "MemberExpression") {
-      recordMutation(node.argument, node, null, shadowed);
-    }
-    if (node.type === "VariableDeclaration") {
-      for (const declaration of node.declarations) {
-        if (declaration.id.type !== "Identifier") continue;
-        const name = declaration.id.name;
-        localBindings.set(name, [
-          ...localBindings.get(name) ?? [],
-          {
-            scope: lexicalScope,
-            initializer: declaration.init ?? null,
-            source: node.kind === "const" && declaration.init ? memberPath(declaration.init) ?? null : null
-          }
-        ]);
-        if (node.kind === "var") mutable.add(name);
-        if (declaration.init) valueScopes.set(declaration.init, lexicalScope);
-        constants.set(
-          name,
-          constants.has(name) || node.kind === "var" ? null : declaration.init ?? null
-        );
-      }
-    }
-    if (node.type === "ImportDeclaration" && RUNNERS.has(node.source.value)) {
-      for (const specifier of node.specifiers) {
-        if (specifier.type === "ImportNamespaceSpecifier") {
-          namespaces.add(specifier.local.name);
-          bindings.expect.add(`${specifier.local.name}.expect`);
-          bindings.assert.add(`${specifier.local.name}.assert`);
-        }
-        if (specifier.type !== "ImportSpecifier") continue;
-        const { imported } = specifier;
-        const name = imported.type === "Identifier" ? imported.name : imported.value;
-        if (isApiName(name)) aliases.set(specifier.local.name, name);
-        if (name === "expect") bindings.expect.add(specifier.local.name);
-        if (name === "assert") bindings.assert.add(specifier.local.name);
-      }
-    } else if (node.type === "ImportDeclaration" && NODE_ASSERT.has(node.source.value)) {
-      for (const specifier of node.specifiers) {
-        if (specifier.type !== "ImportSpecifier") {
-          bindings.assert.add(specifier.local.name);
-          bindings.nodeAssert.add(specifier.local.name);
-          continue;
-        }
-        const name = specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
-        if (NODE_ASSERT_FUNCTIONS.has(name))
-          bindings.assertFunctions.set(specifier.local.name, name);
-        if (name === "strict") {
-          bindings.assert.add(specifier.local.name);
-          bindings.nodeAssert.add(specifier.local.name);
-        }
-      }
-    } else if (node.type === "VariableDeclarator" && node.id.type === "ObjectPattern" && node.init?.type === "CallExpression" && node.init.callee.type === "Identifier" && node.init.callee.name === "require" && node.init.arguments[0]?.type === "StringLiteral" && RUNNERS.has(node.init.arguments[0].value)) {
-      for (const property of node.id.properties) {
-        if (property.type === "ObjectProperty" && property.key.type === "Identifier" && property.value.type === "Identifier" && isApiName(property.key.name)) {
-          aliases.set(property.value.name, property.key.name);
-        }
-        if (property.type === "ObjectProperty" && property.key.type === "Identifier" && property.value.type === "Identifier") {
-          if (property.key.name === "expect") bindings.expect.add(property.value.name);
-          if (property.key.name === "assert") bindings.assert.add(property.value.name);
-        }
-      }
-    } else if (node.type === "FunctionDeclaration" && node.id) {
-      valueScopes.set(node, lexicalScope);
-      define(functions, node.id.name, node);
-    } else if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && (node.init?.type === "ArrowFunctionExpression" || node.init?.type === "FunctionExpression")) {
-      define(functions, node.id.name, node.init);
-    }
-    for (const child of children(node)) collect(child, parameterShadowed, lexicalScope);
-  };
-  collect(program);
-  for (const name of mutable) {
-    if (functions.has(name)) functions.set(name, null);
-    if (constants.has(name)) constants.set(name, null);
-  }
-  const wrapperApis = /* @__PURE__ */ new WeakMap();
-  const wrappers = [];
-  const references = /* @__PURE__ */ new Map();
-  const runnerReference = (node, seen = /* @__PURE__ */ new Set()) => {
-    if (seen.has(node)) return void 0;
-    seen.add(node);
-    if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression" || node.type === "TSTypeAssertion" || node.type === "TSNonNullExpression" || node.type === "ParenthesizedExpression") {
-      return runnerReference(node.expression, seen);
-    }
-    if (node.type !== "Identifier" && node.type !== "MemberExpression") return void 0;
-    const api = resolveApi(
-      node,
-      aliases,
-      namespaces,
-      constants,
-      mutations,
-      scopeAt.get(node),
-      valueScopes
-    );
-    if (api) {
-      const root = memberPath(node)?.[0];
-      const uncertain = root !== void 0 && (mutable.has(root) || !aliases.has(root) && !namespaces.has(root) && (constants.has(root) || functions.has(root)));
-      return { api, uncertain };
-    }
-    if (node.type !== "Identifier" || scopeAt.get(node)?.has(node.name)) return void 0;
-    const value = constants.get(node.name);
-    return value && inScope(value, node, valueScopes) ? runnerReference(value, seen) : void 0;
-  };
-  const collectWrappers = (node) => {
-    if (node.type === "Identifier") {
-      references.set(node.name, (references.get(node.name) ?? 0) + 1);
-    }
-    if (node.type === "MemberExpression") {
-      const path2 = memberPath(node);
-      const root = path2?.[0];
-      const local = root && localNamespaces.get(root);
-      if (root && local && path2?.[1] && isApiName(path2[1]) && !local.has(path2[1])) {
-        markUnresolvedRunner(node, root, null);
-      }
-    }
-    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression" || node.type === "NewExpression") && !resolveApi(
-      node.callee,
-      aliases,
-      namespaces,
-      constants,
-      mutations,
-      scopeAt.get(node.callee),
-      valueScopes
-    )) {
-      const runnerArgs = node.arguments.map((arg) => {
-        if (arg.type === "SpreadElement" && arg.argument.type === "ArrayExpression") {
-          const runner2 = arg.argument.elements.map((element) => element && runnerReference(element)).find(Boolean);
-          return runner2 ? { ...runner2, arg, spread: true } : void 0;
-        }
-        const runner = runnerReference(arg);
-        return runner ? { ...runner, arg, spread: false } : void 0;
-      });
-      if (runnerArgs.some(Boolean)) {
-        const value = resolveValue(
-          node.callee,
-          functions,
-          constants,
-          /* @__PURE__ */ new Set(),
-          scopeAt.get(node.callee),
-          valueScopes
-        );
-        const fn = value.kind === "function" ? value.fn : null;
-        const parameters = /* @__PURE__ */ new Map();
-        let uncertain = false;
-        runnerArgs.forEach((runner, index) => {
-          if (!runner) return;
-          const param = fn?.params[index];
-          if (runner.spread || runner.uncertain || param?.type !== "Identifier" || runner.api.skip || runner.api.only || runner.api.each || runner.arg.type === "Identifier" && mutable.has(runner.arg.name)) {
-            uncertain = true;
-          } else {
-            parameters.set(param.name, runner.api.suite ? "describe" : "test");
-          }
-        });
-        wrappers.push({ call: node, fn, parameters, uncertain });
-      }
-    }
-    for (const child of children(node)) collectWrappers(child);
-  };
-  collectWrappers(program);
-  let unknownRegistrations = false;
-  for (const wrapper of wrappers) {
-    const { call, fn, parameters, uncertain } = wrapper;
-    const name = call.callee.type === "Identifier" ? call.callee.name : null;
-    const direct = !uncertain && call.type === "CallExpression" && name !== null && references.get(name) === 2 && topLevel.has(call) && fn?.type === "FunctionDeclaration" && !fn.async && !fn.generator && program.type === "Program" && program.body.includes(fn) && fn.body.body.every((statement) => {
-      if (statement.type !== "ExpressionStatement" || statement.expression.type !== "CallExpression")
-        return false;
-      const registration = statement.expression;
-      const callback = registration.arguments[1];
-      return registration.callee.type === "Identifier" && parameters.has(registration.callee.name) && registration.arguments.length === 2 && registration.arguments[0]?.type === "StringLiteral" && (callback?.type === "ArrowFunctionExpression" || callback?.type === "FunctionExpression");
+    await vitest2.close().catch(() => {
     });
-    if (!direct || !fn) {
-      unknownRegistrations = true;
-      continue;
-    }
-    for (const statement of fn.body.body) {
-      if (statement.type !== "ExpressionStatement" || statement.expression.type !== "CallExpression")
-        continue;
-      const registration = statement.expression;
-      if (registration.callee.type === "Identifier") {
-        const name2 = parameters.get(registration.callee.name);
-        if (name2) wrapperApis.set(registration, name2);
-      }
-    }
-  }
-  const registered = /* @__PURE__ */ new Set();
-  const register = (node) => {
-    if (node.type === "CallExpression" && resolveApi(
-      node.callee,
-      aliases,
-      namespaces,
-      constants,
-      mutations,
-      scopeAt.get(node.callee),
-      valueScopes,
-      wrapperApis.get(node)
-    )) {
-      for (const arg of node.arguments) {
-        const value = resolveValue(
-          arg,
-          functions,
-          constants,
-          /* @__PURE__ */ new Set(),
-          scopeAt.get(arg),
-          valueScopes
-        );
-        if (value.kind === "function") registered.add(value.fn);
-      }
-    }
-    for (const child of children(node)) register(child);
-  };
-  register(program);
-  const testBodies = /* @__PURE__ */ new Set();
-  const testCalls = /* @__PURE__ */ new Set();
-  const suite = {
-    blocks: [],
-    tests: [],
-    conditionalGroups: [],
-    wrapperLine: wrappers[0]?.call.loc?.start.line ?? (wrappers.length ? 1 : null),
-    generatedLine: null,
-    conditionalLine: null,
-    generated: [],
-    unresolvedRunnerLine,
-    unknownRegistrations: unknownRegistrations || unresolvedRunnerBindings.some(
-      ({ name, owner }) => runnerUses.has(name) && (owner?.type !== "FunctionDeclaration" || !owner.id || program.type !== "Program" || !program.body.includes(owner) || (references.get(owner.id.name) ?? 0) > 1)
-    )
-  };
-  const text = (node) => source.slice(node.start ?? 0, node.end ?? 0);
-  const executedSuiteCallbacks = /* @__PURE__ */ new WeakSet();
-  const abrupt = (node, insideBreakable = false) => {
-    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod")
-      return false;
-    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
-    if (node.type === "BreakStatement" || node.type === "ContinueStatement")
-      return !insideBreakable || node.label !== null;
-    const breakable = insideBreakable || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "WhileStatement" || node.type === "DoWhileStatement" || node.type === "SwitchStatement";
-    return [...children(node)].some((child) => abrupt(child, breakable));
-  };
-  const precededByAbrupt = (target) => {
-    const start = target.start;
-    const end = target.end;
-    if (start == null || end == null) return true;
-    const find = (node) => {
-      if (node.start == null || node.end == null || node.start > start || node.end < end)
-        return false;
-      if (node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod" || (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") && !executedSuiteCallbacks.has(node))
-        return true;
-      if (node !== target && (node.type === "SwitchStatement" || node.type === "TryStatement" || node.type === "CatchClause" || node.type === "ConditionalExpression" || node.type === "LogicalExpression" || node.type === "OptionalCallExpression" || node.type === "OptionalMemberExpression" || node.type === "AssignmentExpression" && ["&&=", "||=", "??="].includes(node.operator)))
-        return true;
-      if ((node.type === "Program" || node.type === "BlockStatement") && node.body.some((statement) => (statement.end ?? Infinity) <= start && abrupt(statement)))
-        return true;
-      return [...children(node)].some(find);
-    };
-    return find(program);
-  };
-  const visit = (node, chain, generated = null, conditional = false, guarded = false) => {
-    if (node.type === "Program" || node.type === "BlockStatement") {
-      let afterAbrupt = guarded;
-      for (const statement of node.body) {
-        if (!registered.has(statement))
-          visit(statement, chain, generated, conditional, afterAbrupt);
-        afterAbrupt ||= abrupt(statement);
-      }
-      return;
-    }
-    if (node.type === "IfStatement") {
-      const truth = literalTruthiness(node.test);
-      visit(node.test, chain, generated, conditional, guarded);
-      const start = suite.tests.length;
-      if (truth !== false && !registered.has(node.consequent)) {
-        visit(node.consequent, chain, generated, true, guarded);
-      }
-      const split = suite.tests.length;
-      if (truth !== true && node.alternate && !registered.has(node.alternate)) {
-        visit(node.alternate, chain, generated, true, guarded);
-      }
-      const direct = (branch) => {
-        const statements = branch.type === "BlockStatement" ? branch.body : [branch];
-        return statements.length > 0 && statements.every((statement) => {
-          if (statement.type !== "ExpressionStatement" || statement.expression.type !== "CallExpression")
-            return false;
-          const api2 = resolveApi(
-            statement.expression.callee,
-            aliases,
-            namespaces,
-            constants,
-            mutations,
-            scopeAt.get(statement.expression.callee),
-            valueScopes
-          );
-          return api2 && !api2.suite && !api2.each;
-        });
-      };
-      if (truth === null && !conditional && !generated && node.alternate && direct(node.consequent) && direct(node.alternate) && !precededByAbrupt(node)) {
-        const runnable = (test) => !test.virtual && !isDefinitelySkipped(test) && !test.chain.some((block2) => block2.skipMayRun);
-        const consequent = suite.tests.slice(start, split).filter(runnable);
-        const alternate = suite.tests.slice(split).filter(runnable);
-        if (consequent.length && alternate.length) {
-          suite.conditionalGroups.push({
-            line: node.loc?.start.line ?? 1,
-            branches: [consequent, alternate]
-          });
-        }
-      }
-      return;
-    }
-    if (node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "WhileStatement" || node.type === "DoWhileStatement") {
-      for (const child of children(node))
-        if (!registered.has(child)) visit(child, chain, generated ?? node, conditional, guarded);
-      return;
-    }
-    const api = node.type === "CallExpression" ? resolveApi(
-      node.callee,
-      aliases,
-      namespaces,
-      constants,
-      mutations,
-      scopeAt.get(node.callee),
-      valueScopes,
-      wrapperApis.get(node),
-      topLevel.has(node)
-    ) : void 0;
-    const title = node.type === "CallExpression" ? node.arguments[0] : void 0;
-    if (node.type !== "CallExpression" || !api || !title) {
-      const iteration = node.type === "CallExpression" && node.callee.type === "MemberExpression" && !node.callee.computed && node.callee.property.type === "Identifier" && CALLBACK_METHODS.has(node.callee.property.name);
-      const guardedChild = guarded || node.type === "SwitchStatement" || node.type === "TryStatement" || node.type === "CatchClause" || node.type === "ConditionalExpression" || node.type === "LogicalExpression" || node.type === "OptionalCallExpression" || node.type === "OptionalMemberExpression" || node.type === "AssignmentExpression" && ["&&=", "||=", "??="].includes(node.operator);
-      for (const child of children(node)) {
-        if (!registered.has(child))
-          visit(child, chain, generated ?? (iteration ? node : null), conditional, guardedChild);
-      }
-      return;
-    }
-    const name = titleText(title, text);
-    const id = [...chain.map((block2) => block2.id), name].join(" \u203A ");
-    let directCallee = node.callee;
-    let indirectCallee = false;
-    while (directCallee.type === "CallExpression" || directCallee.type === "TaggedTemplateExpression" || directCallee.type === "MemberExpression") {
-      if (directCallee.type === "CallExpression") {
-        if (directCallee.callee.type === "MemberExpression" && directCallee.callee.property.type === "Identifier" && (directCallee.callee.property.name === "each" || directCallee.callee.property.name === "for")) {
-          const table = directCallee.arguments[0];
-          if (table?.type !== "ArrayExpression" || table.elements.some(
-            (row) => !row || row.type === "SpreadElement" || staticValue(row) === null
-          ))
-            indirectCallee = true;
-        } else indirectCallee = true;
-        directCallee = directCallee.callee;
-      } else if (directCallee.type === "TaggedTemplateExpression") {
-        if (taggedRows(directCallee.quasi).signature === null) indirectCallee = true;
-        directCallee = directCallee.tag;
-      } else {
-        if (directCallee.computed || directCallee.property.type !== "Identifier" || directCallee.property.name === "skipIf" || directCallee.property.name === "runIf")
-          indirectCallee = true;
-        directCallee = directCallee.object;
-      }
-    }
-    const root = directCallee.type === "Identifier" ? directCallee.name : "";
-    const indirect = indirectCallee || !isApiName(root) || aliases.has(root) && aliases.get(root) !== root || importedHelpers.has(root) || constants.has(root) || functions.has(root) || wrapperApis.has(node) || Boolean(generated) || conditional || title.type !== "StringLiteral" || chain.some((parent) => parent.indirect) || node.arguments.slice(1).some(
-      (argument) => argument.type !== "ArrowFunctionExpression" && argument.type !== "FunctionExpression" && argument.type !== "ObjectExpression" && argument.type !== "NumericLiteral"
-    );
-    if (!indirect) conditional ||= guarded;
-    if (conditional) suite.conditionalLine ??= node.loc?.start.line ?? 1;
-    const block = {
-      id,
-      parent: chain.at(-1) ?? null,
-      line: node.loc?.start.line ?? 1,
-      conditional,
-      indirect: indirect || conditional,
-      ...api
-    };
-    const rest = node.arguments.slice(1);
-    const values = rest.map((arg) => {
-      const value = resolveValue(
-        arg,
-        functions,
-        constants,
-        /* @__PURE__ */ new Set(),
-        scopeAt.get(arg),
-        valueScopes
-      );
-      if (value.kind === "options" && value.references.some(
-        (name2) => optionEscapes.has(name2) || (mutations.get(name2) ?? []).some(
-          (change) => !change.topLevel || !topLevel.has(node) || change.at < (node.start ?? 0)
-        )
-      ))
-        return { kind: "unknown" };
-      return value;
-    });
-    const callable = values.findLast((value) => value.kind === "function");
-    const callback = callable?.kind === "function" ? callable.fn : values.some((value) => value.kind === "unknown") ? null : void 0;
-    const resolvedOptions = values.find((value) => value.kind === "options");
-    const options = resolvedOptions?.kind === "options" ? resolvedOptions.object : void 0;
-    if (callback && values.some((value) => value.kind === "unknown")) {
-      block.unverified = ["test options"];
-    }
-    if (options) {
-      let skipOption;
-      let todoOption;
-      let onlyOption;
-      if (options.properties.some(
-        (property) => property.type === "SpreadElement" || property.computed
-      )) {
-        block.unverified = ["test options"];
-      }
-      for (const property of options.properties) {
-        if (property.type === "ObjectProperty" && !property.computed && (property.key.type === "Identifier" || property.key.type === "StringLiteral")) {
-          const key = property.key.type === "Identifier" ? property.key.name : property.key.value;
-          if (key !== "skip" && key !== "todo" && key !== "only") continue;
-          if (property.value.type !== "BooleanLiteral") {
-            block.unverified = ["test options"];
-            if (key !== "only") {
-              block.skip ??= `${key} option`;
-              block.skipMayRun = true;
-            }
-          } else if (key === "skip") skipOption = property.value.value;
-          else if (key === "todo") todoOption = property.value.value;
-          else onlyOption = property.value.value;
-        }
-      }
-      if (!api.suite && skipOption === false && !block.skip?.endsWith(".todo")) {
-        block.skip = null;
-        block.skipMayRun = false;
-      }
-      if (!api.suite && todoOption === false && block.skip?.endsWith(".todo")) {
-        block.skip = null;
-        block.skipMayRun = false;
-      }
-      if (skipOption || todoOption) {
-        block.skip = todoOption ? "todo option" : "skip option";
-        block.skipMayRun = false;
-      }
-      if (onlyOption) block.only ??= "only option";
-      else if (onlyOption === false && !api.suite) block.only = null;
-    }
-    if (!api.suite && block.skip && block.unverified) block.skipMayRun = true;
-    if (block.only && block.unverified) block.only = null;
-    if (!api.suite && callback === void 0) block.skip ??= "test without callback";
-    const contextIndex = api.each?.label.endsWith(".for") ? 1 : 0;
-    const contextParam = callback?.params[contextIndex];
-    const context2 = contextParam?.type === "Identifier" ? contextParam.name : null;
-    if (!api.suite) {
-      testCalls.add(node);
-      if (callback) testBodies.add(callback.body);
-    }
-    if (!api.suite && callback && !block.skip) {
-      const skip = runtimeSkip(callback, context2, contextIndex);
-      if (skip) {
-        block.skip = skip.label;
-        block.skipMayRun = skip.mayRun;
-        block.indirect = true;
-      }
-    }
-    const testCounts = (virtual = false) => callback === null ? null : callback ? measure(
-      callback.body,
-      context2,
-      callback.params,
-      contextIndex,
-      bindings,
-      importedHelpers,
-      localBindings,
-      pureHelpers,
-      functions,
-      constants,
-      mutations,
-      valueScopes,
-      tokens,
-      virtual,
-      customAssertions,
-      declarations,
-      errorClasses,
-      mutable,
-      dynamicScope
-    ) : {
-      assertions: 0,
-      strict: 0,
-      loose: 0,
-      unverified: /* @__PURE__ */ new Set(),
-      imports: /* @__PURE__ */ new Map(),
-      indirect: false,
-      proofTokens: [],
-      proofBody: null,
-      proofContext: null,
-      proofWrites: true,
-      opaqueMatchers: [],
-      matchers: []
-    };
-    const addRows = (rows, parameterized) => {
-      const counts = testCounts(true);
-      for (const row of rows) {
-        const rowName = row.title ?? `${name} [row ${row.index}]`;
-        const rowId = [...chain.map((item) => item.id), rowName].join(" \u203A ");
-        const rowBlock = {
-          ...block,
-          id: rowId,
-          each: null,
-          rowValue: row.value,
-          rowIndex: row.index,
-          rowGroup: node.start ?? 0,
-          rowKind: parameterized ? api.each?.label : generated?.type,
-          rowTitleUnknown: row.title === null
-        };
-        suite.blocks.push(rowBlock);
-        suite.tests.push({
-          id: rowId,
-          title: rowName,
-          line: block.line,
-          body: callback && row.value !== null ? JSON.stringify([text(callback.body).replace(/\s+/g, " "), row.value]) : null,
-          counts,
-          chain: [...chain, rowBlock],
-          virtual: true,
-          conditional,
-          parameterized: parameterized ? {
-            group: node.start ?? 0,
-            template: id,
-            title: name,
-            block,
-            body: callback ? text(callback.body).replace(/\s+/g, " ") : null
-          } : void 0
-        });
-      }
-    };
-    if (generated) {
-      suite.generatedLine ??= node.loc?.start.line ?? 1;
-      const rows = api.suite || api.each ? null : generatedRows(generated, node, constants, mutations, valueScopes);
-      if (rows && callback !== null && !block.unverified && rows.every((row) => row.title !== null)) {
-        addRows(rows, false);
-        return;
-      }
-      const skipped = [...chain, block].find((item) => item.skip && !item.skipMayRun)?.skip ?? null;
-      const skipMayRun = skipped === null && [...chain, block].some((item) => item.skipMayRun);
-      const table = generated.type === "ForOfStatement" ? generated.right : generated.type === "CallExpression" && generated.callee.type === "MemberExpression" ? generated.callee.object : null;
-      const input = table?.type === "Identifier" ? constants.get(table.name) : null;
-      const inputImport = table?.type === "Identifier" ? importedHelpers.get(table.name) : null;
-      const changes = table?.type === "Identifier" ? (mutations.get(table.name) ?? []).map((change) => ({
-        before: change.at < (generated.start ?? 0),
-        topLevel: change.topLevel,
-        append: change.append
-      })) : [];
-      suite.generated.push({
-        signature: JSON.stringify(
-          [generated, node, input, inputImport, changes],
-          (key, value) => key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? void 0 : value
-        ),
-        rows,
-        title: !api.suite && title.type === "StringLiteral" ? title.value : null,
-        scope: chain.map((item) => item.id).join(" \u203A "),
-        skip: skipped,
-        skipMayRun
-      });
-      return;
-    }
-    if (!api.suite && api.each?.signature !== null && api.each && callback !== null && !block.unverified) {
-      const rows = parameterizedRows(node, constants, mutations, valueScopes);
-      if (rows) {
-        if (rows.some((row) => row.title === null)) {
-          block.unverified = [...block.unverified ?? [], "parameterized table"];
-        }
-        addRows(rows, true);
-        return;
-      }
-      if (node.callee.type === "CallExpression" && node.callee.arguments[0]?.type === "ArrayExpression") {
-        block.unverified = [...block.unverified ?? [], "parameterized table"];
-      }
-    }
-    suite.blocks.push(block);
-    if (api.suite) {
-      if (callback === null) block.callbackUnknown = true;
-      if (callback) {
-        executedSuiteCallbacks.add(callback);
-        visit(callback.body, [...chain, block], generated, conditional, guarded);
-      }
-      return;
-    }
-    suite.tests.push({
-      id,
-      title: name,
-      line: block.line,
-      body: callback ? text(callback.body).replace(/\s+/g, " ") : null,
-      counts: testCounts(),
-      chain: [...chain, block],
-      conditional
-    });
-  };
-  visit(program, []);
-  const excluded = /* @__PURE__ */ new Set([...testBodies, ...testCalls]);
-  const ranges = [...excluded].filter((body) => body.start != null && body.end != null).map((body) => ({ start: body.start, end: body.end })).sort((a, b) => a.start - b.start || b.end - a.end);
-  let range = 0;
-  const outerTokens = tokens.filter((token) => {
-    while (ranges[range] && (ranges[range]?.end ?? 0) <= token.start) range++;
-    const current = ranges[range];
-    return !current || token.start < current.start || token.end > current.end;
-  });
-  const modules = [];
-  const configuration = readProofConfig(path);
-  let complete = configuration !== null && ranges.length === excluded.size && !customAssertions && !hasModuleDependency(
-    program,
-    false,
-    (specifier, mode) => readProofModule(specifier, mode) === "external"
-  );
-  if (program.type === "Program") {
-    for (const statement of program.body) {
-      const source2 = statement.type === "ImportDeclaration" || statement.type === "ExportAllDeclaration" ? statement.source : statement.type === "ExportNamedDeclaration" ? statement.source : null;
-      if (!source2) continue;
-      const module = readProofModule(source2.value, "import");
-      if (module === "external") continue;
-      if (!module) {
-        complete = false;
-        continue;
-      }
-      const parsedModule = parseProof(module.source, module.path);
-      if ("error" in parsedModule || hasModuleDependency(parsedModule.program) || hasCustomAssertions(parsedModule.program)) {
-        complete = false;
-        continue;
-      }
-      const moduleConfiguration = readProofConfig(module.path);
-      if (moduleConfiguration === null) {
-        complete = false;
-        continue;
-      }
-      modules.push([module.path, module.source, moduleConfiguration]);
-    }
-  }
-  const context = complete ? JSON.stringify([
-    outerTokens.map((token) => token.text),
-    proofShape(program, excluded),
-    configuration,
-    modules
-  ]) : null;
-  for (const test of suite.tests) if (test.counts) test.counts.proofContext = context;
-  return { suite };
-}
-function define(functions, name, fn) {
-  functions.set(name, functions.has(name) ? null : fn);
-}
-function parameterNames(node) {
-  if (node.type === "Identifier") return [node.name];
-  if (node.type === "RestElement") return parameterNames(node.argument);
-  if (node.type === "AssignmentPattern") return parameterNames(node.left);
-  if (node.type === "TSParameterProperty") return parameterNames(node.parameter);
-  if (node.type === "ObjectPattern")
-    return node.properties.flatMap(
-      (property) => property.type === "RestElement" ? parameterNames(property.argument) : parameterNames(property.value)
-    );
-  if (node.type === "ArrayPattern")
-    return node.elements.flatMap((element) => element ? parameterNames(element) : []);
-  return [];
-}
-function numericSort(args, table) {
-  if (table?.type !== "ArrayExpression" || !table.elements.every((item) => item?.type === "NumericLiteral"))
-    return false;
-  if (args.length === 0) return true;
-  const comparator = args[0];
-  if (args.length !== 1 || comparator?.type !== "ArrowFunctionExpression" || comparator.async || comparator.params.length !== 2)
-    return false;
-  const [left, right] = comparator.params;
-  const body = comparator.body;
-  return left?.type === "Identifier" && right?.type === "Identifier" && body.type === "BinaryExpression" && body.operator === "-" && body.left.type === "Identifier" && body.right.type === "Identifier" && (body.left.name === left.name && body.right.name === right.name || body.left.name === right.name && body.right.name === left.name);
-}
-function inScope(value, use, scopes) {
-  const scope = scopes.get(value);
-  return scope?.start != null && scope.end != null && use.start != null && use.end != null && scope.start <= use.start && use.end <= scope.end;
-}
-function resolveValue(node, functions, constants, seen = /* @__PURE__ */ new Set(), shadowed = /* @__PURE__ */ new Set(), scopes = /* @__PURE__ */ new WeakMap()) {
-  if (seen.has(node)) return { kind: "unknown" };
-  seen.add(node);
-  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" || node.type === "FunctionDeclaration") {
-    return { kind: "function", fn: node };
-  }
-  if (node.type === "ObjectExpression") return { kind: "options", object: node, references: [] };
-  if (node.type === "NumericLiteral" || node.type === "StringLiteral") return { kind: "other" };
-  if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression" || node.type === "ParenthesizedExpression") {
-    return resolveValue(node.expression, functions, constants, seen, shadowed, scopes);
-  }
-  if (node.type === "Identifier") {
-    if (shadowed.has(node.name)) return { kind: "unknown" };
-    const fn = functions.get(node.name);
-    if (fn && inScope(fn, node, scopes)) return { kind: "function", fn };
-    const value = constants.get(node.name);
-    if (!value || !inScope(value, node, scopes)) return { kind: "unknown" };
-    const resolved = resolveValue(value, functions, constants, seen, shadowed, scopes);
-    return resolved.kind === "options" ? { ...resolved, references: [node.name, ...resolved.references] } : resolved;
-  }
-  if (node.type === "CallExpression" && node.callee.type === "Identifier" && !shadowed.has(node.callee.name) && node.arguments.length === 0) {
-    const fn = functions.get(node.callee.name);
-    if (fn && inScope(fn, node, scopes) && fn.params.length === 0) {
-      const body = fn.body;
-      const returned = body.type !== "BlockStatement" ? body : body.body.length === 1 && body.body[0]?.type === "ReturnStatement" ? body.body[0].argument : null;
-      if (returned) return resolveValue(returned, functions, constants, seen, shadowed, scopes);
-    }
-  }
-  return { kind: "unknown" };
-}
-function runtimeSkip(fn, context, contextIndex) {
-  const param = fn.params[contextIndex];
-  let skipName;
-  if (param?.type === "ObjectPattern") {
-    for (const property of param.properties) {
-      if (property.type === "ObjectProperty" && property.key.type === "Identifier" && property.key.name === "skip" && property.value.type === "Identifier") {
-        skipName = property.value.name;
-      }
-    }
-  }
-  const match = (node) => {
-    if (node.type !== "CallExpression") return null;
-    const path = memberPath(node.callee);
-    const isContextSkip = context !== null && path?.length === 2 && path[0] === context && path[1] === "skip";
-    const isDestructuredSkip = skipName !== void 0 && path?.length === 1 && path[0] === skipName;
-    if (!isContextSkip && !isDestructuredSkip) return null;
-    const condition = node.arguments[0];
-    if (condition?.type === "BooleanLiteral" && !condition.value) return null;
-    return {
-      label: isContextSkip ? `${context}.skip()` : `${skipName}()`,
-      mayRun: condition !== void 0 && condition.type !== "BooleanLiteral"
-    };
-  };
-  const visit = (node, conditional) => {
-    const found = match(node);
-    if (found) return { ...found, mayRun: conditional || found.mayRun };
-    if (node !== fn.body && (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "FunctionDeclaration"))
-      return null;
-    for (const child of children(node)) {
-      const result = visit(
-        child,
-        conditional || node.type === "IfStatement" || node.type === "ConditionalExpression" || node.type === "LogicalExpression"
-      );
-      if (result && !result.mayRun) return result;
-      if (result) return result;
-    }
-    return null;
-  };
-  return visit(fn.body, false);
-}
-function isApiName(name) {
-  return TEST_FUNCTIONS.has(name) || SUITE_FUNCTIONS.has(name);
-}
-function resolveApi(callee, aliases, namespaces, constants, mutations, shadowed = /* @__PURE__ */ new Set(), scopes = /* @__PURE__ */ new WeakMap(), wrapperApi, orderKnown = true) {
-  const modifiers = [];
-  let args = null;
-  let table = null;
-  let node = callee;
-  for (; ; ) {
-    if (node.type === "CallExpression") {
-      args = node.arguments;
-      node = node.callee;
-    } else if (node.type === "TaggedTemplateExpression") {
-      args = null;
-      table = node.quasi;
-      node = node.tag;
-    } else if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier") {
-      modifiers.unshift({ name: node.property.name, args, table });
-      args = null;
-      table = null;
-      node = node.object;
-    } else break;
-  }
-  if (node.type !== "Identifier") return void 0;
-  if (shadowed.has(node.name) && !wrapperApi) return void 0;
-  const namespaceName = namespaces.has(node.name) ? modifiers.shift()?.name : void 0;
-  const localNamespace = aliases.has(`${node.name}.*`);
-  const name = wrapperApi ?? (namespaceName && localNamespace ? aliases.get(`${node.name}.${namespaceName}`) : namespaceName && isApiName(namespaceName) ? namespaceName : aliases.get(node.name) ?? (isApiName(node.name) ? node.name : void 0));
-  if (name === void 0) return void 0;
-  if (!modifiers.every((modifier) => MODIFIERS.has(modifier.name))) return void 0;
-  let skip = name.startsWith("x") ? name : null;
-  let skipMayRun = false;
-  let each = null;
-  for (const { name: modifier, args: modifierArgs, table: tagged } of modifiers) {
-    const [first] = modifierArgs ?? [];
-    const literal = first?.type === "BooleanLiteral" ? first.value : void 0;
-    if (modifier === "skip" || modifier === "todo") {
-      skip = `${name}.${modifier}`;
-      skipMayRun = false;
-    } else if (modifier === "skipIf" || modifier === "runIf") {
-      const shouldSkip = literal === void 0 ? void 0 : modifier === "skipIf" ? literal : !literal;
-      skip = shouldSkip === false ? null : `${name}.${modifier}`;
-      skipMayRun = shouldSkip === void 0;
-    }
-    if (modifier === "each" || modifier === "for") {
-      const info = tagged ? taggedRows(tagged) : tableRows(
-        first,
-        constants,
-        mutations,
-        callee.start ?? 0,
-        shadowed,
-        /* @__PURE__ */ new Set(),
-        scopes,
-        orderKnown
-      );
-      each = { label: `${name}.${modifier}`, ...info };
-    }
-  }
-  const only = name.startsWith("f") ? name : modifiers.some((modifier) => modifier.name === "only") ? `${name}.only` : null;
-  return { suite: SUITE_FUNCTIONS.has(name), skip, skipMayRun, only, each };
-}
-function tableRows(node, constants, mutations, at, shadowed = /* @__PURE__ */ new Set(), seen = /* @__PURE__ */ new Set(), scopes = /* @__PURE__ */ new WeakMap(), orderKnown = true) {
-  const safeFreeze = !shadowed.has("Object") && !constants.has("Object");
-  if (node && seen.has(node)) return { rows: null, signature: null };
-  if (node) seen.add(node);
-  if (safeFreeze && node?.type === "CallExpression" && memberPath(node.callee)?.join(".") === "Object.freeze" && node.arguments.length === 1) {
-    return tableRows(
-      node.arguments[0],
-      constants,
-      mutations,
-      at,
-      shadowed,
-      seen,
-      scopes,
-      orderKnown
-    );
-  }
-  if (node?.type !== "Identifier") return arrayRows(node, [], safeFreeze);
-  if (shadowed.has(node.name)) return { rows: null, signature: null };
-  const appended = [];
-  for (const change of mutations.get(node.name) ?? []) {
-    if (!orderKnown) return { rows: null, signature: null };
-    if (change.topLevel && change.at > at) continue;
-    if (!change.append) return { rows: null, signature: null };
-    appended.push(...change.append);
-  }
-  const value = constants.get(node.name);
-  if (!value || !inScope(value, node, scopes)) return { rows: null, signature: null };
-  if (appended.length === 0 && value?.type === "CallExpression" && safeFreeze && memberPath(value.callee)?.join(".") === "Object.freeze") {
-    return tableRows(value, constants, mutations, at, shadowed, seen, scopes, orderKnown);
-  }
-  return arrayRows(value, appended, safeFreeze);
-}
-function arrayRows(node, appended = [], safeFreeze = true) {
-  if (safeFreeze && node?.type === "CallExpression" && memberPath(node.callee)?.join(".") === "Object.freeze" && node.arguments.length === 1) {
-    return arrayRows(node.arguments[0], appended, safeFreeze);
-  }
-  const elements = node?.type === "ArrayExpression" ? [...node.elements, ...appended] : [];
-  if (node?.type !== "ArrayExpression" || elements.some((element) => element === null || element.type === "SpreadElement")) {
-    return { rows: null, signature: null };
-  }
-  const values = elements.map((element) => element && staticValue(element));
-  return {
-    rows: elements.length,
-    signature: values.every((value) => value !== null) ? JSON.stringify(values.sort()) : null
-  };
-}
-function taggedRows(template) {
-  let raw = "";
-  template.quasis.forEach((quasi, index) => {
-    raw += quasi.value.cooked ?? quasi.value.raw;
-    if (index < template.expressions.length) raw += `\uE000${index}\uE001`;
-  });
-  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const [header, ...rows] = lines;
-  if (!header || header.includes("\uE000") || rows.length === 0 || rows.some((row) => !row.includes("\uE000"))) {
-    return { rows: null, signature: null };
-  }
-  let known = true;
-  const values = rows.map(
-    (row) => row.replace(/\uE000(\d+)\uE001/g, (_match, index) => {
-      const expression = template.expressions[Number(index)];
-      const value = expression ? staticValue(expression) : null;
-      if (value === null) known = false;
-      return value ?? "?";
-    }).replace(/\s+/g, "")
-  );
-  return {
-    rows: rows.length,
-    signature: known ? JSON.stringify([header.replace(/\s+/g, ""), values.sort()]) : null
-  };
-}
-function staticValue(node) {
-  if (node.type === "StringLiteral" || node.type === "NumericLiteral" || node.type === "BooleanLiteral" || node.type === "BigIntLiteral") {
-    return JSON.stringify([
-      node.type,
-      typeof node.value === "bigint" ? String(node.value) : node.value
-    ]);
-  }
-  if (node.type === "NullLiteral") return "null";
-  if (node.type === "UnaryExpression" && (node.operator === "-" || node.operator === "+")) {
-    const value = staticValue(node.argument);
-    return value === null ? null : JSON.stringify([node.operator, value]);
-  }
-  if (node.type === "ArrayExpression") {
-    const values = node.elements.map(
-      (item) => item && item.type !== "SpreadElement" ? staticValue(item) : null
-    );
-    return values.every((value) => value !== null) ? JSON.stringify(values) : null;
-  }
-  if (node.type === "ObjectExpression") {
-    const values = node.properties.map((property) => {
-      if (property.type !== "ObjectProperty" || property.computed) return null;
-      const key = property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null;
-      const value = staticValue(property.value);
-      return key === null || value === null ? null : [key, value];
-    });
-    return values.every((value) => value !== null) ? JSON.stringify(values) : null;
-  }
-  return null;
-}
-function generatedRows(loop, registration, constants, mutations, scopes) {
-  let variable = null;
-  let indexVariable = null;
-  let rows;
-  let skipsHoles = false;
-  if (loop.type === "ForOfStatement" && !loop.await && loop.left.type === "VariableDeclaration" && loop.left.kind === "const" && loop.left.declarations.length === 1 && loop.left.declarations[0]?.id.type === "Identifier") {
-    variable = loop.left.declarations[0].id.name;
-    const statement = loop.body.type === "BlockStatement" && loop.body.body.length === 1 ? loop.body.body[0] : loop.body;
-    if (statement?.type !== "ExpressionStatement" || statement.expression !== registration)
-      return null;
-    rows = loop.right;
-  } else if (loop.type === "CallExpression" && loop.callee.type === "MemberExpression" && !loop.callee.computed && loop.callee.property.type === "Identifier" && loop.callee.property.name === "forEach") {
-    const callback = loop.arguments[0];
-    if (!callback || callback.type !== "ArrowFunctionExpression" && callback.type !== "FunctionExpression" || callback.async || callback.generator || callback.params.length > 2 || callback.params[0] && callback.params[0].type !== "Identifier" || callback.params[1] && callback.params[1].type !== "Identifier")
-      return null;
-    variable = callback.params[0]?.type === "Identifier" ? callback.params[0].name : null;
-    indexVariable = callback.params[1]?.type === "Identifier" ? callback.params[1].name : null;
-    const statement = callback.body.type === "BlockStatement" && callback.body.body.length === 1 ? callback.body.body[0] : callback.body;
-    if (statement !== registration && (statement?.type !== "ExpressionStatement" || statement.expression !== registration))
-      return null;
-    rows = loop.callee.object;
-    skipsHoles = true;
-  } else return null;
-  if (rows.type === "Identifier") {
-    if (mutations.get(rows.name)?.length) return null;
-    const value = constants.get(rows.name);
-    if (!value || !inScope(value, rows, scopes)) return null;
-    rows = value;
-  }
-  if (rows.type !== "ArrayExpression") return null;
-  const title = registration.arguments[0];
-  if (!title) return null;
-  const evaluate = (node, value, index) => {
-    if (node.type === "StringLiteral" || node.type === "NumericLiteral" || node.type === "BooleanLiteral")
-      return node.value;
-    if (node.type === "NullLiteral") return null;
-    if (node.type === "Identifier" && node.name === variable) return value;
-    if (node.type === "Identifier" && node.name === indexVariable) return index;
-    if (node.type === "ObjectExpression") {
-      const result2 = /* @__PURE__ */ Object.create(null);
-      for (const property of node.properties) {
-        if (property.type !== "ObjectProperty" || property.computed) return void 0;
-        const key = property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null;
-        if (key === null || key === "__proto__") return void 0;
-        const item = evaluate(property.value, value, index);
-        if (item === void 0 || item !== null && typeof item === "object") return void 0;
-        result2[key] = item;
-      }
-      return result2;
-    }
-    if (node.type === "MemberExpression" && !node.computed && node.object.type === "Identifier" && node.object.name === variable && node.property.type === "Identifier" && value !== null && typeof value === "object" && Object.hasOwn(value, node.property.name))
-      return value[node.property.name];
-    if (node.type === "UnaryExpression" && (node.operator === "+" || node.operator === "-")) {
-      const operand = evaluate(node.argument, value, index);
-      return typeof operand === "number" ? node.operator === "-" ? -operand : operand : void 0;
-    }
-    if (node.type === "BinaryExpression" && node.operator === "+") {
-      const left = evaluate(node.left, value, index);
-      const right = evaluate(node.right, value, index);
-      if (left === void 0 || right === void 0 || left !== null && typeof left === "object" || right !== null && typeof right === "object")
-        return void 0;
-      return typeof left === "string" || typeof right === "string" ? String(left) + String(right) : Number(left) + Number(right);
-    }
-    if (node.type === "TemplateLiteral") {
-      let result2 = node.quasis[0]?.value.cooked ?? "";
-      for (let i = 0; i < node.expressions.length; i++) {
-        const expression = node.expressions[i];
-        const part = expression && evaluate(expression, value, index);
-        if (part === void 0 || part !== null && typeof part === "object") return void 0;
-        result2 += String(part) + (node.quasis[i + 1]?.value.cooked ?? "");
-      }
-      return result2;
-    }
-    return void 0;
-  };
-  const result = [];
-  for (const [index, row] of rows.elements.entries()) {
-    if (!row && skipsHoles) continue;
-    if (!row || row.type === "SpreadElement") return null;
-    const value = evaluate(row, void 0, index);
-    const name = evaluate(title, value, index);
-    result.push({
-      title: name === void 0 || name !== null && typeof name === "object" ? null : String(name),
-      value: value === void 0 ? null : JSON.stringify(value),
-      index
-    });
-  }
-  return result;
-}
-function parameterizedRows(registration, constants, mutations, scopes) {
-  const title = registration.arguments[0];
-  if (title?.type !== "StringLiteral") return null;
-  let callee = registration.callee;
-  let table;
-  let tagged;
-  let method;
-  while (callee.type === "CallExpression" || callee.type === "MemberExpression" || callee.type === "TaggedTemplateExpression") {
-    if (callee.type === "TaggedTemplateExpression" && callee.tag.type === "MemberExpression" && !callee.tag.computed && callee.tag.property.type === "Identifier" && (callee.tag.property.name === "each" || callee.tag.property.name === "for")) {
-      tagged = callee.quasi;
-      method = callee.tag.property.name;
-      break;
-    }
-    if (callee.type === "CallExpression" && callee.callee.type === "MemberExpression" && !callee.callee.computed && callee.callee.property.type === "Identifier" && (callee.callee.property.name === "each" || callee.callee.property.name === "for")) {
-      table = callee.arguments[0];
-      method = callee.callee.property.name;
-      break;
-    }
-    callee = callee.type === "CallExpression" ? callee.callee : callee.type === "TaggedTemplateExpression" ? callee.tag : callee.object;
-  }
-  if (table?.type === "Identifier") {
-    if (mutations.get(table.name)?.length) return null;
-    const value = constants.get(table.name);
-    if (!value || !inScope(value, table, scopes)) return null;
-    table = value;
-  }
-  if (!tagged && table?.type !== "ArrayExpression") return null;
-  const literal = (node) => {
-    if (!node) return void 0;
-    if (node.type === "StringLiteral" || node.type === "NumericLiteral" || node.type === "BooleanLiteral")
-      return node.value;
-    if (node.type === "NullLiteral") return null;
-    if (node.type === "UnaryExpression" && (node.operator === "-" || node.operator === "+") && node.argument.type === "NumericLiteral") {
-      return node.operator === "-" ? -node.argument.value : node.argument.value;
-    }
-    if (node.type === "ArrayExpression") {
-      const items = node.elements.map(literal);
-      return items.every((item) => item !== void 0) ? items : void 0;
-    }
-    if (node.type === "ObjectExpression") {
-      const object = /* @__PURE__ */ Object.create(null);
-      for (const property of node.properties) {
-        if (property.type !== "ObjectProperty" || property.computed) return void 0;
-        const key = property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null;
-        const value = literal(property.value);
-        if (key === null || key === "__proto__" || value === void 0) return void 0;
-        object[key] = value;
-      }
-      return object;
-    }
-    return void 0;
-  };
-  const unsupportedTitle = /%(?![sidfjo#$])/.test(title.value);
-  const rowValues = [];
-  if (tagged) {
-    const header = tagged.quasis.map((item) => item.value.cooked ?? item.value.raw).join("").trim().replace(/ /g, "").split("\n")[0]?.split("|");
-    if (!header?.length || header.some(
-      (key) => !/^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(key) || key === "__proto__"
-    ) || tagged.expressions.length % header.length !== 0)
-      return null;
-    for (let i = 0; i < tagged.expressions.length; i += header.length) {
-      const value = /* @__PURE__ */ Object.create(null);
-      for (const [offset, key] of header.entries()) {
-        const expression = tagged.expressions[i + offset];
-        const item = expression ? literal(expression) : void 0;
-        if (item === void 0) return null;
-        value[key] = item;
-      }
-      rowValues.push(value);
-    }
-  } else if (table?.type === "ArrayExpression") {
-    for (const row of table.elements) {
-      if (!row || row.type === "SpreadElement") return null;
-      const value = literal(row);
-      if (value === void 0) return null;
-      rowValues.push(value);
-    }
-  }
-  const identity = (value) => {
-    if (value === null) return ["null"];
-    if (Array.isArray(value)) return ["array", value.map(identity)];
-    if (typeof value === "object") {
-      return ["object", Object.entries(value).map(([key, item]) => [key, identity(item)])];
-    }
-    if (typeof value === "number") {
-      return ["number", Object.is(value, -0) ? "-0" : String(value)];
-    }
-    return [typeof value, value];
-  };
-  const spreadEach = method === "each" && rowValues.every(Array.isArray);
-  const result = [];
-  for (const [index, value] of rowValues.entries()) {
-    const values = Array.isArray(value) ? value : [value];
-    let position = 0;
-    let missing = false;
-    const name = title.value.replace(
-      /%([sidfjo#$])|\$([\p{ID_Continue}.$]+)/gu,
-      (match, token, path) => {
-        if (path) {
-          const keys = path.split(".");
-          const first = keys.shift();
-          let entry = /^\d+$/.test(first) ? values[Number(first)] : value !== null && typeof value === "object" && !Array.isArray(value) ? value[first] : void 0;
-          if (entry === void 0 && !/^\d+$/.test(first) && (value === null || typeof value !== "object"))
-            return match;
-          for (const key of keys) {
-            if (entry === null || typeof entry !== "object" || !Object.hasOwn(entry, key)) {
-              entry = void 0;
-              break;
-            }
-            entry = entry[key];
-          }
-          if (entry === void 0 || entry !== null && typeof entry === "object" || typeof entry === "string" && entry.length > 40) {
-            missing = true;
-            return "";
-          }
-          return String(entry);
-        }
-        if (token === "#") return String(index);
-        if (token === "$") return String(index + 1);
-        const item = values[position++];
-        if (item === void 0 || item !== null && typeof item === "object" || token === "o" && typeof item === "string" && item.length > 38 || token === "f" && Object.is(item, -0)) {
-          missing = true;
-          return "";
-        }
-        if (token === "j") return JSON.stringify(item);
-        if (token === "o") return typeof item === "string" ? `'${item}'` : format("%o", item);
-        return format(`%${token}`, item);
-      }
-    );
-    result.push({
-      title: unsupportedTitle || missing ? null : name,
-      value: JSON.stringify(identity(spreadEach ? values : [value])),
-      index
-    });
-  }
-  return result;
-}
-function looseLiteralEqual(left, right) {
-  if (typeof left === typeof right) return left === right;
-  if (left == null || right == null) return left == null && right == null;
-  if (typeof left === "boolean") return looseLiteralEqual(Number(left), right);
-  if (typeof right === "boolean") return looseLiteralEqual(left, Number(right));
-  if (typeof left === "number" && typeof right === "string") return left === Number(right);
-  if (typeof left === "string" && typeof right === "number") return Number(left) === right;
-  if (typeof left === "string" && typeof right === "bigint") return looseLiteralEqual(right, left);
-  if (typeof left === "bigint" && typeof right === "string") {
-    try {
-      return left === BigInt(right);
-    } catch {
-      return false;
-    }
-  }
-  if (typeof left === "number" && typeof right === "bigint") return looseLiteralEqual(right, left);
-  if (typeof left === "bigint" && typeof right === "number")
-    return Number.isInteger(right) && left === BigInt(right);
-  return false;
-}
-function literalValue(node) {
-  if (node.type === "BooleanLiteral" || node.type === "NumericLiteral" || node.type === "StringLiteral")
-    return { value: node.value };
-  if (node.type === "NullLiteral") return { value: null };
-  if (node.type === "BigIntLiteral") return { value: BigInt(node.value) };
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    const value = node.quasis[0]?.value.cooked;
-    return value == null ? null : { value };
-  }
-  if (node.type === "UnaryExpression") {
-    const argument = literalValue(node.argument);
-    if (!argument) return null;
-    if (node.operator === "!") return { value: !argument.value };
-    if (node.operator === "void") return { value: void 0 };
-    if (node.operator === "-" && typeof argument.value === "number")
-      return { value: -argument.value };
-    if (node.operator === "-" && typeof argument.value === "bigint")
-      return { value: -argument.value };
-    if (node.operator === "+" && typeof argument.value === "number") return argument;
-  }
-  if (node.type === "BinaryExpression") {
-    const left = literalValue(node.left);
-    const right = literalValue(node.right);
-    if (!left || !right) return null;
-    if (node.operator === "===") return { value: left.value === right.value };
-    if (node.operator === "!==") return { value: left.value !== right.value };
-    if (node.operator === "==") return { value: looseLiteralEqual(left.value, right.value) };
-    if (node.operator === "!=") return { value: !looseLiteralEqual(left.value, right.value) };
-    const a = left.value === null ? 0 : left.value === void 0 ? NaN : left.value;
-    const b = right.value === null ? 0 : right.value === void 0 ? NaN : right.value;
-    if (node.operator === "<") return { value: a < b };
-    if (node.operator === "<=") return { value: a <= b };
-    if (node.operator === ">") return { value: a > b };
-    if (node.operator === ">=") return { value: a >= b };
-  }
-  return null;
-}
-function literalTruthiness(node) {
-  const result = literalValue(node);
-  return result ? Boolean(result.value) : null;
-}
-function titleText(node, text) {
-  if (node.type === "StringLiteral") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? text(node);
-  }
-  return text(node);
-}
-function measure(body, context, parameters, contextIndex, fileBindings, importedHelpers, localBindings, pureHelpers, functions, constants, mutations, scopes, tokens, virtual = false, customAssertions = false, declarations = /* @__PURE__ */ new Map(), errorClasses = /* @__PURE__ */ new Map(), mutable = /* @__PURE__ */ new Set(), dynamicScope = false) {
-  const counts = {
-    assertions: 0,
-    strict: 0,
-    loose: 0,
-    unverified: /* @__PURE__ */ new Set(),
-    imports: /* @__PURE__ */ new Map(),
-    indirect: false,
-    proofTokens: tokens.filter(
-      (token) => token.start >= (body.start ?? Infinity) && token.end <= (body.end ?? -Infinity)
-    ),
-    proofBody: body,
-    proofContext: null,
-    proofWrites: false,
-    opaqueMatchers: [],
-    matchers: []
-  };
-  const canonical = (item, expectation, omitThrowArgument = false) => JSON.stringify(item, function(key, value) {
-    if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return void 0;
-    if (typeof value === "bigint") return ["<bigint>", value.toString()];
-    if (key === "arguments" && this === item && omitThrowArgument) return [];
-    if (key === "arguments" && this === expectation && value.length === 2) return [value[0]];
-    if (key === "callee" && this === expectation) {
-      const modifier = memberPath(value)?.at(-1);
-      return modifier === "soft" || modifier === "poll" ? `<expect>.${modifier}` : "<expect>";
-    }
-    return value;
-  });
-  const booleanAssertion = (target, value, expectation) => {
-    const modifier = memberPath(expectation.callee)?.at(-1);
-    return JSON.stringify([
-      "boolean assertion",
-      canonical(target),
-      value,
-      modifier === "soft" || modifier === "poll" ? modifier : null
-    ]);
-  };
-  const parents = /* @__PURE__ */ new WeakMap();
-  const recordParents = (node) => {
-    for (const child of children(node)) {
-      parents.set(child, node);
-      recordParents(child);
-    }
-  };
-  recordParents(body);
-  const assertionContext = (node, knownSynchronous = false) => {
-    const parts = [];
-    const synchronous = knownSynchronous || !customAssertions && node.type === "CallExpression" && node.callee.type === "MemberExpression" && !node.callee.computed && node.callee.property.type === "Identifier" && node.callee.object.type === "CallExpression" && isExpectCall(node.callee.object, bindings) && !["soft", "poll"].includes(memberPath(node.callee.object.callee)?.at(-1) ?? "") && SYNCHRONOUS_MATCHERS.has(node.callee.property.name);
-    let child = node;
-    while (child !== body) {
-      const parent = parents.get(child);
-      if (!parent) break;
-      if (parent.type !== "BlockStatement" && !(synchronous && parent.type === "ExpressionStatement" && child === node))
-        parts.push(proofShape(parent, /* @__PURE__ */ new Set([child])));
-      child = parent;
-    }
-    return JSON.stringify(parts);
-  };
-  const assertionSignature = (node, signature, knownSynchronous = false) => JSON.stringify([signature, assertionContext(node, knownSynchronous)]);
-  const literalMessage = (node) => node?.type === "StringLiteral" || node?.type === "TemplateLiteral" && node.expressions.length === 0;
-  const expectArguments = (node) => node.arguments.length === 1 || node.arguments.length === 2 && literalMessage(node.arguments[1]);
-  const subjectText = (expectation) => {
-    const start = expectation.start;
-    const end = expectation.end;
-    const calleeEnd = expectation.callee.end;
-    if (start == null || end == null || calleeEnd == null) return null;
-    const parts = counts.proofTokens.filter((token) => token.start >= start && token.end <= end);
-    const open = parts.findIndex((token) => token.start >= calleeEnd && token.text === "(");
-    if (open < 0 || parts.at(-1)?.text !== ")") return null;
-    const secondStart = expectation.arguments[1]?.start;
-    let close = secondStart == null ? parts.length - 1 : parts.findIndex((token) => token.start >= secondStart);
-    if (close < 0) return null;
-    if (parts[close - 1]?.text === ",") close--;
-    return JSON.stringify(parts.slice(open + 1, close).map((token) => token.text));
-  };
-  const bindings = {
-    expect: new Set(fileBindings.expect),
-    assert: fileBindings.assert,
-    nodeAssert: fileBindings.nodeAssert,
-    assertFunctions: fileBindings.assertFunctions
-  };
-  const parameter = parameters[contextIndex];
-  if (context) bindings.expect.add(`${context}.expect`);
-  if (parameter?.type === "ObjectPattern") {
-    for (const property of parameter.properties) {
-      if (property.type === "ObjectProperty" && property.key.type === "Identifier" && property.key.name === "expect" && property.value.type === "Identifier") {
-        bindings.expect.add(property.value.name);
-      }
-    }
-  }
-  const throwExpectation = (node) => {
-    if (node.callee.type !== "MemberExpression" && node.callee.type !== "OptionalMemberExpression" || node.callee.computed || node.callee.property.type !== "Identifier" || !THROW_MATCHERS.has(node.callee.property.name))
-      return null;
-    if (node.arguments.length === 0) return "any";
-    if (node.arguments.length !== 1) return "unknown";
-    if (customAssertions || dynamicScope) return "unknown";
-    const argument = node.arguments[0];
-    if (!argument) return "unknown";
-    if (argument.type === "Identifier" && argument.name === "undefined" && !declarations.has("undefined"))
-      return "any";
-    const literal = literalValue(argument);
-    if (literal && literal.value === void 0) return "any";
-    if (literal && typeof literal.value === "string" && literal.value.length > 0)
-      return "specific";
-    if (argument.type === "RegExpLiteral" && /^[a-zA-Z0-9 _-]+$/.test(argument.pattern))
-      return "specific";
-    const builtin = (name) => BUILTIN_ERROR_CLASSES.has(name) && !declarations.has(name) && !mutable.has(name) && !mutations.has(name) && !["globalThis", "global", "window", "self"].some((root) => mutations.has(root));
-    const knownClass = (name) => {
-      const definition = errorClasses.get(name);
-      return definition !== void 0 && declarations.get(name) === 1 && !mutations.has(name) && !definition.decorators?.length && (!definition.superClass || definition.superClass.type === "Identifier" && builtin(definition.superClass.name)) && !definition.body.body.some(
-        (member) => member.type === "StaticBlock" || "static" in member && member.static && "computed" in member && member.computed
-      );
-    };
-    if (argument.type === "Identifier" && !mutable.has(argument.name) && (builtin(argument.name) || knownClass(argument.name)))
-      return "specific";
-    if (argument.type === "NewExpression" && argument.callee.type === "Identifier" && builtin(argument.callee.name) && argument.arguments.every((value) => literalValue(value) !== null))
-      return "specific";
-    return "unknown";
-  };
-  const active = /* @__PURE__ */ new Set();
-  const terminalReturns = /* @__PURE__ */ new WeakSet();
-  const recordTerminalReturn = (functionBody) => {
-    if (functionBody.type !== "BlockStatement") return;
-    const last = functionBody.body.at(-1);
-    if (last?.type === "ReturnStatement") terminalReturns.add(last);
-  };
-  recordTerminalReturn(body);
-  const shadowed = new Set(parameters.flatMap(parameterNames));
-  const nearestBinding = (name, use) => (localBindings.get(name) ?? []).filter(
-    ({ scope }) => scope.start != null && scope.end != null && use.start != null && use.end != null && scope.start <= use.start && use.end <= scope.end
-  ).sort(
-    (a, b) => (a.scope.end ?? 0) - (a.scope.start ?? 0) - ((b.scope.end ?? 0) - (b.scope.start ?? 0))
-  )[0];
-  const importedBinding = (name, use) => {
-    if (!name || shadowed.has(name)) return void 0;
-    const local = nearestBinding(name, use);
-    if (!local) return importedHelpers.get(name);
-    const { source, initializer } = local;
-    const root = source?.[0];
-    if (!source || source.length > 2 || !root || shadowed.has(root) || !initializer || (initializer.end ?? Infinity) > (use.start ?? -Infinity))
-      return void 0;
-    if (nearestBinding(root, initializer)) return void 0;
-    const fn = functions.get(root);
-    if (functions.has(root) && (!fn || inScope(fn, initializer, scopes))) return void 0;
-    const binding = importedHelpers.get(root);
-    return binding && source.length > 1 ? JSON.stringify([binding, source[1]]) : binding;
-  };
-  const primitive = (argument) => argument.type === "StringLiteral" || argument.type === "NumericLiteral" || argument.type === "BooleanLiteral" || argument.type === "BigIntLiteral" || argument.type === "NullLiteral" || argument.type === "UnaryExpression" && (argument.operator === "+" || argument.operator === "-") && (argument.argument.type === "NumericLiteral" || argument.argument.type === "BigIntLiteral");
-  const containsObject = (argument) => argument.type === "ObjectExpression" || argument.type === "ArrayExpression" && argument.elements.some((item) => item !== null && containsObject(item));
-  const visitFunction = (fn) => {
-    counts.indirect = true;
-    if (active.has(fn)) {
-      counts.unverified.add("recursive callback");
-      return;
-    }
-    active.add(fn);
-    recordTerminalReturn(fn.body);
-    const added = fn.params.flatMap(parameterNames).filter((name) => !shadowed.has(name));
-    for (const name of added) shadowed.add(name);
-    visit(fn.body, fn);
-    for (const name of added) shadowed.delete(name);
-    active.delete(fn);
-  };
-  const visit = (node, parent) => {
-    if (node.type === "AssignmentExpression" || node.type === "UpdateExpression" || node.type === "WithStatement" || node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "eval")
-      counts.proofWrites = true;
-    if (node.type === "IfStatement" || node.type === "ConditionalExpression" || node.type === "LogicalExpression" || node.type === "SwitchStatement" || node.type === "TryStatement" || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "WhileStatement" || node.type === "DoWhileStatement" || node.type === "ReturnStatement" && !terminalReturns.has(node) || node.type === "ThrowStatement")
-      counts.indirect = true;
-    if (virtual && (node.type === "IfStatement" || node.type === "ConditionalExpression" || node.type === "LogicalExpression" || node.type === "SwitchStatement" || node.type === "TryStatement" || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "WhileStatement" || node.type === "DoWhileStatement" || node.type === "ReturnStatement" && !terminalReturns.has(node) || node.type === "ThrowStatement")) {
-      counts.unverified.add("generated callback control flow");
-    }
-    if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-      const throwState = throwExpectation(node);
-      countCall(node, context, bindings, counts, throwState);
-      if (active.size === 0 && isExpectCall(node, bindings) && !expectArguments(node))
-        counts.unverified.add("assertion message or subject");
-      if (active.size === 0 && node.type === "CallExpression" && node.callee.type === "MemberExpression" && !node.callee.computed && node.callee.property.type === "Identifier" && node.callee.object.type === "CallExpression" && node.callee.object.callee.type === "Identifier" && node.callee.object.callee.name === "expect" && bindings.expect.has("expect") && !shadowed.has("expect") && !constants.has("expect") && !functions.has("expect") && expectArguments(node.callee.object)) {
-        const target = node.callee.object.arguments[0];
-        const expected = node.arguments[0] ? literalValue(node.arguments[0]) : null;
-        if (target) {
-          counts.matchers.push({
-            target: canonical(target),
-            signature: assertionSignature(
-              node,
-              node.callee.property.name === "toBe" && node.arguments.length === 1 && node.arguments[0]?.type === "BooleanLiteral" ? booleanAssertion(target, node.arguments[0].value, node.callee.object) : canonical(node, node.callee.object, throwState === "any")
-            ),
-            context: assertionContext(node),
-            subjectText: subjectText(node.callee.object),
-            node,
-            name: node.callee.property.name,
-            arguments: node.arguments.length,
-            expected: node.arguments[0] && (staticValue(node.arguments[0]) !== null || expected !== null) ? canonical(node.arguments[0]) : null,
-            primitive: expected !== null,
-            objectExpected: node.arguments[0] ? containsObject(node.arguments[0]) : false,
-            positiveInteger: expected !== null && typeof expected.value === "number" && Number.isSafeInteger(expected.value) && expected.value > 0,
-            defined: expected !== null && expected.value !== void 0 || node.arguments[0]?.type === "ObjectExpression" || node.arguments[0]?.type === "ArrayExpression",
-            truthy: expected !== null ? Boolean(expected.value) : node.arguments[0]?.type === "ObjectExpression" || node.arguments[0]?.type === "ArrayExpression" ? true : null,
-            throwExpectation: throwState
-          });
-        }
-      }
-      if (active.size === 0 && (node.callee.type === "MemberExpression" || node.callee.type === "OptionalMemberExpression")) {
-        let root2 = node.callee.object;
-        while (root2.type === "MemberExpression" || root2.type === "OptionalMemberExpression")
-          root2 = root2.object;
-        if ((root2.type === "CallExpression" || root2.type === "OptionalCallExpression") && isExpectCall(root2, bindings) && expectArguments(root2) && (node.callee.object !== root2 || root2.callee.type !== "Identifier" || root2.callee.name !== "expect" || node.callee.computed || node.type === "OptionalCallExpression" || node.callee.type === "OptionalMemberExpression")) {
-          const target = root2.arguments[0];
-          if (target) {
-            const directBoolean = node.callee.object === root2 && !node.callee.computed && node.callee.property.type === "Identifier" && node.callee.property.name === "toBe" && node.arguments.length === 1 && node.arguments[0]?.type === "BooleanLiteral";
-            counts.opaqueMatchers.push({
-              target: canonical(target),
-              node,
-              signature: assertionSignature(
-                node,
-                directBoolean && node.arguments[0]?.type === "BooleanLiteral" ? booleanAssertion(target, node.arguments[0].value, root2) : canonical(node, root2, throwState === "any")
-              )
-            });
-          }
-        }
-      }
-      const assertionPath = memberPath(node.callee);
-      const assertionName = assertionPath?.join(".");
-      if (active.size === 0 && assertionName && node.arguments[0] && ([...bindings.assert].some(
-        (name) => assertionName === name || assertionName.startsWith(`${name}.`)
-      ) || bindings.assertFunctions.has(assertionName) || context !== null && assertionPath?.[0] === context && CONTEXT_ASSERTIONS.has(assertionPath[1] ?? ""))) {
-        const method = bindings.assertFunctions.get(assertionName) ?? (assertionPath?.length === 2 && bindings.nodeAssert.has(assertionPath[0] ?? "") ? assertionPath[1] : void 0);
-        counts.opaqueMatchers.push({
-          target: canonical(node.arguments[0]),
-          node,
-          signature: assertionSignature(
-            node,
-            method && ["strictEqual", "notStrictEqual"].includes(method) ? JSON.stringify(["node:assert", method, node.arguments.map((arg) => canonical(arg))]) : canonical(node)
-          )
-        });
-      }
-      const root = memberPath(node.callee)?.[0];
-      if (root && root !== "expect" && (constants.has(root) || functions.has(root))) {
-        counts.indirect = true;
-      }
-      const imported = importedBinding(root, node.callee);
-      if (root && imported) counts.imports.set(root, imported);
-      for (const argument of node.arguments) {
-        const name = memberPath(argument)?.[0];
-        const binding = importedBinding(name, argument);
-        if (name && binding) counts.imports.set(name, binding);
-      }
-      if (root && importedHelpers.has(root) && !(node.callee.type === "Identifier" && pureHelpers.has(root) && !shadowed.has(root) && node.arguments.every(primitive))) {
-        counts.unverified.add(
-          node === body || parent?.type === "ExpressionStatement" || parent?.type === "AwaitExpression" ? "imported assertion helper" : "imported value helper"
-        );
-      }
-      if (node.callee.type === "Identifier") {
-        const name = node.callee.name;
-        if (functions.has(name) || constants.has(name)) {
-          const helper = resolveValue(
-            node.callee,
-            functions,
-            constants,
-            /* @__PURE__ */ new Set(),
-            shadowed,
-            scopes
-          );
-          if (helper.kind === "function") visitFunction(helper.fn);
-          else if (helper.kind === "unknown") counts.unverified.add("assertion helper");
-        }
-      }
-      if (node.callee.type === "MemberExpression" && !node.callee.computed && node.callee.property.type === "Identifier" && CALLBACK_METHODS.has(node.callee.property.name)) {
-        const receiver = node.callee.object.type === "Identifier" && shadowed.has(node.callee.object.name) ? { rows: null, signature: null } : tableRows(
-          node.callee.object,
-          constants,
-          mutations,
-          node.start ?? 0,
-          shadowed,
-          /* @__PURE__ */ new Set(),
-          scopes
-        );
-        const argument = node.arguments[0];
-        if (receiver.rows === null) counts.unverified.add("array callback receiver");
-        if (receiver.rows !== 0 && argument) {
-          const callback = argument.type === "Identifier" && shadowed.has(argument.name) ? { kind: "unknown" } : resolveValue(argument, functions, constants, /* @__PURE__ */ new Set(), shadowed, scopes);
-          if (callback.kind === "function" && receiver.rows !== null) {
-            visitFunction(callback.fn);
-          } else if (callback.kind !== "function") {
-            counts.unverified.add("array callback");
-          }
-        }
-      }
-      if (node.callee.type === "ArrowFunctionExpression" || node.callee.type === "FunctionExpression") {
-        visitFunction(node.callee);
-      }
-    } else if ((node.type === "MemberExpression" || node.type === "OptionalMemberExpression") && node.property.type === "Identifier" && CHAI_TERMINALS.has(node.property.name) && isExpectChain(node.object, bindings)) {
-      counts.assertions++;
-      let root = node.object;
-      while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
-        root = root.object;
-      if ((root.type === "CallExpression" || root.type === "OptionalCallExpression") && expectArguments(root) && root.arguments[0]) {
-        const be = node.object;
-        const to = be.type === "MemberExpression" && !be.computed && be.property.type === "Identifier" && be.property.name === "be" ? be.object : null;
-        const exactBoolean = (node.property.name === "true" || node.property.name === "false") && to?.type === "MemberExpression" && !to.computed && to.property.type === "Identifier" && to.property.name === "to" && to.object === root;
-        counts.opaqueMatchers.push({
-          target: canonical(root.arguments[0]),
-          node,
-          chaiBoolean: exactBoolean,
-          signature: assertionSignature(
-            node,
-            exactBoolean ? booleanAssertion(root.arguments[0], node.property.name === "true", root) : canonical(node, root),
-            exactBoolean
-          )
-        });
-      }
-    }
-    if (node !== body && (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression"))
-      return;
-    for (const child of children(node)) visit(child, node);
-  };
-  visit(body);
-  return counts;
-}
-function countCall(call, context, bindings, counts, throwExpectation) {
-  const path = memberPath(call.callee);
-  const fullPath = path?.join(".");
-  if (fullPath && ([...bindings.assert].some((name) => fullPath === name || fullPath.startsWith(`${name}.`)) || bindings.assertFunctions.has(fullPath)))
-    counts.assertions++;
-  else if (context !== null && path?.[0] === context && CONTEXT_ASSERTIONS.has(path[1] ?? "")) {
-    counts.assertions++;
-  } else if (path && (path.at(-1) === "anything" || path.at(-1) === "any") && bindings.expect.has(path.slice(0, -1).join("."))) {
-    counts.loose++;
-  }
-  const { callee } = call;
-  if (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression") return;
-  if (callee.property.type !== "Identifier" || !isExpectChain(callee.object, bindings)) return;
-  counts.assertions++;
-  const matcher = callee.property.name;
-  const throws = THROW_MATCHERS.has(matcher);
-  if (STRICT_MATCHERS.has(matcher) || throws && throwExpectation !== "any") counts.strict++;
-  else if (LOOSE_MATCHERS.has(matcher) || throws) counts.loose++;
-}
-function isExpectCall(node, bindings) {
-  if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return false;
-  const path = memberPath(node.callee);
-  if (!path) return false;
-  if (bindings.expect.has(path.join("."))) return true;
-  return (path.at(-1) === "soft" || path.at(-1) === "poll") && bindings.expect.has(path.slice(0, -1).join("."));
-}
-function isExpectChain(node, bindings) {
-  let current = node;
-  while (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
-    current = current.object;
-  }
-  return isExpectCall(current, bindings);
-}
-function memberPath(node) {
-  const names = [];
-  let current = node;
-  while (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
-    if (current.computed && current.property.type === "StringLiteral") {
-      names.unshift(current.property.value);
-    } else if (!current.computed && current.property.type === "Identifier") {
-      names.unshift(current.property.name);
-    } else return void 0;
-    current = current.object;
-  }
-  if (current.type !== "Identifier") return void 0;
-  names.unshift(current.name);
-  return names;
-}
-function* children(node) {
-  for (const [key, value] of Object.entries(node)) {
-    if (SKIPPED_KEYS.has(key) || value === null || typeof value !== "object") continue;
-    for (const item of Array.isArray(value) ? value : [value]) {
-      if (item && typeof item === "object" && typeof item.type === "string") {
-        yield item;
-      }
-    }
+    throw error;
   }
 }
 
-export {
-  jsWeakening,
-  analyzeJsTests
-};
+// ../cli/census/vitest-driver.mjs
+var input = JSON.parse(process.env.SNIFF_CENSUS_INPUT);
+var setup = fileURLToPath(new URL("./vitest-setup.mjs", import.meta.url));
+var scratch = dirname2(input.output);
+var focusMessage = "[Vitest] Unexpected .only modifier.";
+var vitest;
+var suiteAssertionFailed = false;
+function problem(message) {
+  throw new Error(message);
+}
+function simpleConfig(file, source) {
+  if (!file) return true;
+  if (typeof source !== "string") return false;
+  try {
+    const program = parse(source, {
+      sourceType: "module",
+      plugins: /\.[cm]?ts$/.test(file) ? ["typescript"] : []
+    }).program;
+    let config;
+    if (program.body.length === 1 && program.body[0].type === "ExportDefaultDeclaration") {
+      config = program.body[0].declaration;
+    } else if (program.body.length === 2) {
+      const [imported, exported] = program.body;
+      if (imported.type !== "ImportDeclaration" || !["vitest/config", "vite"].includes(imported.source.value) || imported.importKind === "type" || imported.attributes?.length || imported.specifiers.length !== 1 || imported.specifiers[0].type !== "ImportSpecifier" || imported.specifiers[0].importKind === "type" || imported.specifiers[0].imported.type !== "Identifier" || imported.specifiers[0].imported.name !== "defineConfig" || imported.specifiers[0].local.name !== "defineConfig" || exported.type !== "ExportDefaultDeclaration" || exported.declaration.type !== "CallExpression" || exported.declaration.callee.type !== "Identifier" || exported.declaration.callee.name !== "defineConfig" || exported.declaration.typeArguments || exported.declaration.arguments.length !== 1)
+        return false;
+      if (realpathSync(createRequire(file).resolve(imported.source.value)) !== realpathSync(createRequire(input.runner).resolve(imported.source.value)))
+        return false;
+      [config] = exported.declaration.arguments;
+    } else return false;
+    if (!config) return false;
+    if (config.type !== "ObjectExpression") return false;
+    if (config.properties.length === 0) return true;
+    if (config.properties.length !== 1) return false;
+    const test = config.properties[0];
+    if (test.type !== "ObjectProperty" || test.computed || test.key.type !== "Identifier" || test.key.name !== "test" || test.value.type !== "ObjectExpression")
+      return false;
+    return test.value.properties.every((property) => {
+      if (property.type !== "ObjectProperty" || property.computed || property.key.type !== "Identifier")
+        return false;
+      if (property.key.name === "globals") return property.value.type === "BooleanLiteral";
+      if (property.key.name === "environment")
+        return property.value.type === "StringLiteral" && property.value.value === "node";
+      if (["include", "exclude"].includes(property.key.name))
+        return property.value.type === "ArrayExpression" && property.value.elements.every((value) => value?.type === "StringLiteral");
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+function sameConfig(file, source, resolved) {
+  if (!file) return !resolved;
+  try {
+    return Boolean(resolved) && resolve2(resolved) === file && readFileSync2(file, "utf8") === source;
+  } catch {
+    return false;
+  }
+}
+function assertionError(error) {
+  return error && error.name === "AssertionError" && (error.ok === false || error.code === "ERR_ASSERTION" || "actual" in error || "expected" in error);
+}
+function scanTasks(task, file, tests, parents = []) {
+  const isFile = task.filepath === file;
+  if (!isFile && typeof task.name !== "string") problem("Unexpected Vitest task");
+  const names = isFile ? parents : [...parents, task.name];
+  if (task.type === "suite") {
+    const errors = task.result?.errors || [];
+    const emptyFile = task.filepath === file && task.containsTest === false && errors.length === 1 && errors[0].message === `No test suite found in file ${file}`;
+    if (errors.length && !emptyFile) {
+      const failedSuiteHook = Object.entries(task.result?.hooks || {}).some(
+        ([name, state]) => (name === "beforeAll" || name === "afterAll") && state !== "pass"
+      );
+      if (task.result?.state !== "fail" || !failedSuiteHook || !errors.every(assertionError)) {
+        problem("A Vitest suite or hook failed");
+      }
+      suiteAssertionFailed = true;
+    }
+    if (!Array.isArray(task.tasks)) problem("Incomplete Vitest task tree");
+    for (const child of task.tasks) scanTasks(child, file, tests, names);
+    return;
+  }
+  if (task.type !== "test" || typeof task.fullTestName !== "string") {
+    problem("Unexpected Vitest task");
+  }
+  const result = task.result?.state;
+  let status;
+  if (task.mode === "todo") status = "todo";
+  else if (result === "pass") status = "passed";
+  else if (result === "fail") status = "failed";
+  else if (task.mode === "skip" || result === "skip" || result === "todo") status = "skipped";
+  else problem("Vitest did not finish a collected test");
+  const meta = task.meta?.__sniffCensus;
+  let assertions = null;
+  if (status === "passed" || status === "failed") {
+    if (!task.result?.hooks) problem("A Vitest test hook failed");
+    if (Object.values(task.result.hooks).some((state) => state !== "pass")) {
+      const errors = task.result.errors;
+      if (status !== "failed" || !Array.isArray(errors) || !errors.length || !errors.every(assertionError)) {
+        problem("A Vitest test hook failed");
+      }
+      tests.push({
+        file,
+        name: task.fullTestName,
+        identity: JSON.stringify(names),
+        status,
+        assertions: null,
+        line: Number.isSafeInteger(task.location?.line) ? task.location.line : null,
+        fileUnobservable: false,
+        unsafeConcurrent: false,
+        concurrent: false
+      });
+      return;
+    }
+    if (status === "passed" && task.fails === true) status = "skipped";
+    if (status === "passed" && meta?.instrumented === true && (meta.assertions === null || Number.isSafeInteger(meta.assertions) && meta.assertions >= 0) && meta.matcherInstrumentation && meta.matchersVerified && typeof meta.concurrent === "boolean" && meta.nativeInstrumentation && !meta.unsupportedChaiAssertion && !(meta.concurrent && (!meta.local || meta.unsafeConcurrentExpect))) {
+      assertions = meta.assertions;
+    }
+  }
+  tests.push({
+    file,
+    name: task.fullTestName,
+    identity: JSON.stringify(names),
+    status,
+    assertions,
+    line: Number.isSafeInteger(task.location?.line) ? task.location.line : null,
+    fileUnobservable: meta && (!meta.nativeInstrumentation || meta.unattributedChaiAssertion),
+    nativeAssertion: Boolean(meta?.nativeAssertion),
+    nativeAssertionDuringTest: Boolean(meta?.nativeAssertionDuringTest),
+    unattributedNativeAssertion: Boolean(meta?.unattributedNativeAssertion),
+    unsafeConcurrent: Boolean(meta?.unsafeConcurrentExpect),
+    concurrent: Boolean(meta?.concurrent)
+  });
+}
+function scanFocus(task, file, focused, parents = []) {
+  const isFile = task.filepath === file;
+  if (!isFile && typeof task.name !== "string") problem("Incomplete Vitest focus collection");
+  const names = isFile ? parents : [...parents, task.name];
+  const errors = task.result?.errors || [];
+  const focusErrors = errors.filter(
+    (error) => typeof error.message === "string" && error.message.startsWith(focusMessage)
+  );
+  if (errors.length !== focusErrors.length) problem("Vitest focus collection failed");
+  if (focusErrors.length) {
+    if (isFile || task.type !== "suite" && task.type !== "test")
+      problem("Incomplete Vitest focus collection");
+    focused.push({
+      file,
+      name: typeof task.fullTestName === "string" ? task.fullTestName : null,
+      identity: JSON.stringify([task.type, names]),
+      line: Number.isSafeInteger(task.location?.line) ? task.location.line : null
+    });
+  }
+  if (task.type === "suite") {
+    if (!Array.isArray(task.tasks)) problem("Incomplete Vitest focus collection");
+    for (const child of task.tasks) scanFocus(child, file, focused, names);
+  }
+}
+try {
+  const configFile = ["vitest.config", "vite.config"].flatMap(
+    (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => resolve2(`${name}${ext}`))
+  ).find(existsSync2);
+  let configSource;
+  try {
+    if (configFile) configSource = readFileSync2(configFile, "utf8");
+  } catch {
+  }
+  const configSafe = simpleConfig(configFile, configSource);
+  vitest = await createIsolatedVitest(input.runner, scratch);
+  const unobservableProjects = /* @__PURE__ */ new Set();
+  const attributableProjects = /* @__PURE__ */ new Set();
+  for (const project of vitest.projects) {
+    const config = project.config;
+    if (config.testNamePattern || config.tagsFilter || config.shard || config.isolate === false || config.sequence?.hooks !== "stack" || config.sequence?.setupFiles && config.sequence.setupFiles !== "list") {
+      problem("Vitest selection or setup configuration cannot be observed safely");
+    }
+    const inline = config.server?.deps?.inline;
+    if (inline === true || Array.isArray(inline) && inline.length > 0 || config.deps?.optimizer?.ssr?.enabled || config.deps?.optimizer?.client?.enabled) {
+      unobservableProjects.add(project);
+    }
+    if (config.setupFiles.length === 0 && config.environment === "node" && configSafe && sameConfig(configFile, configSource, project.vite.config.configFile))
+      attributableProjects.add(project);
+    config.setupFiles.unshift(setup);
+  }
+  await vitest.standalone();
+  const all = await vitest.globTestSpecifications();
+  const wanted = new Set(input.files);
+  const specifications = all.filter((spec) => wanted.has(spec.moduleId));
+  if (specifications.length !== wanted.size || new Set(specifications.map((spec) => spec.moduleId)).size !== wanted.size) {
+    problem("Vitest could not uniquely select every requested test file");
+  }
+  const unobservableFiles = new Set(
+    specifications.filter((spec) => unobservableProjects.has(spec.project)).map((spec) => spec.moduleId)
+  );
+  const attributableFiles = new Set(
+    specifications.filter((spec) => attributableProjects.has(spec.project)).map((spec) => spec.moduleId)
+  );
+  const run = await vitest.runTestSpecifications(specifications);
+  if (run.unhandledErrors?.length) problem("Vitest reported an unhandled error");
+  const files = vitest.state.getFiles();
+  if (files.length !== wanted.size || new Set(files.map((file) => file.filepath)).size !== wanted.size || files.some((file) => !wanted.has(file.filepath) || typeof file.containsOnly !== "boolean")) {
+    problem("Vitest returned incomplete file or focus evidence");
+  }
+  const tests = [];
+  for (const file of files) {
+    const start = tests.length;
+    scanTasks(file, file.filepath, tests);
+    const fileTests = tests.slice(start);
+    const fileUnobservable = unobservableFiles.has(file.filepath) || fileTests.some((test) => test.fileUnobservable) || !attributableFiles.has(file.filepath);
+    const unsafeConcurrent = fileTests.some((test) => test.unsafeConcurrent);
+    for (const test of fileTests) {
+      if (fileUnobservable || unsafeConcurrent && test.concurrent) test.assertions = null;
+      test.fileUnobservable = fileUnobservable;
+      delete test.unsafeConcurrent;
+      delete test.concurrent;
+      delete test.nativeAssertion;
+    }
+  }
+  const focusedFiles = new Set(
+    files.filter((file) => file.containsOnly).map((file) => file.filepath)
+  );
+  const focused = [];
+  if (focusedFiles.size) {
+    for (const project of vitest.projects) project.config.allowOnly = false;
+    vitest.config.allowOnly = false;
+    const collected = await vitest.collectTests(
+      specifications.filter((spec) => focusedFiles.has(spec.moduleId))
+    );
+    if (collected.unhandledErrors?.length) problem("Vitest focus collection failed");
+    const collectedFiles = vitest.state.getFiles().filter((file) => focusedFiles.has(file.filepath));
+    if (collectedFiles.length !== focusedFiles.size)
+      problem("Vitest focus collection was incomplete");
+    for (const file of collectedFiles) {
+      const start = focused.length;
+      scanFocus(file, file.filepath, focused);
+      if (focused.length === start) problem("Vitest did not identify the focused task");
+    }
+  }
+  await vitest.close();
+  vitest = void 0;
+  writeFileSync(input.output, JSON.stringify({ tests, focused, suiteAssertionFailed }));
+  process.exitCode = 0;
+} catch (error) {
+  if (vitest) await vitest.close().catch(() => {
+  });
+  writeFileSync(
+    input.output,
+    JSON.stringify({ error: error instanceof Error ? error.message : "Vitest failed" })
+  );
+  process.exitCode = 0;
+}

@@ -1,16 +1,20 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  constants,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -434,9 +438,49 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
     writeFileSync(join(build, "package.json"), '{"type":"module"}');
     symlinkSync(join(root, "packages/cli/node_modules"), join(build, "node_modules"), "dir");
     cpSync(join(root, "packages/cli/py"), join(build, "py"), { recursive: true });
+    cpSync(join(root, "packages/cli/census"), join(build, "census"), { recursive: true });
     bin = join(build, "dist/main.js");
   });
   afterAll(() => rmSync(build, { recursive: true, force: true }));
+
+  function installVitest() {
+    repo.write(".gitignore", "node_modules/\n");
+    repo.write(
+      "package.json",
+      JSON.stringify({
+        private: true,
+        type: "module",
+        scripts: { test: "vitest" },
+        devDependencies: { vitest: "*" },
+      }),
+    );
+    const source = realpathSync(
+      dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
+    );
+    const modules = join(repo.dir, "node_modules");
+    mkdirSync(modules, { recursive: true });
+    cpSync(source, join(modules, "vitest"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+    for (const name of readdirSync(dirname(source))) {
+      if (name === "vitest" || name === ".bin") continue;
+      const dependency = join(dirname(source), name);
+      if (statSync(dependency, { throwIfNoEntry: false })?.isDirectory()) {
+        symlinkSync(realpathSync(dependency), join(modules, name), "dir");
+      }
+    }
+  }
+
+  function resolverFixture() {
+    installVitest();
+    repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
+    repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
+    const test = (matcher: string) =>
+      `import { test, expect } from 'vitest'; import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url); const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
+    repo.write("case.test.mjs", test("toEqual(2)"));
+    const base = repo.commit("base");
+    repo.write("case.test.mjs", test("toBeTruthy()"));
+    const head = repo.commit("head");
+    return { base, head };
+  }
 
   it("rejects invalid values and exits 2 with a budget verdict on expiry", () => {
     for (const raw of ["", " ", "0", "-1", "Infinity", "NaN"]) {
@@ -513,20 +557,11 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
   ])(
     "enforces the %s resolver deadline when the resolver is %s through the compiled CLI",
     (deadline, resolver) => {
-      repo.write(".gitignore", "node_modules/\n");
-      repo.write("package.json", "{}\n");
-      repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
-      repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
-      const test = (matcher: string) =>
-        `const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
-      repo.write("case.test.mjs", test("toEqual(2)"));
-      const base = repo.commit("base");
-      repo.write("case.test.mjs", test("toBeTruthy()"));
-      const head = repo.commit("head");
+      const { base, head } = resolverFixture();
       const preload = join(scratch, "resolver-preload.cjs");
       writeFileSync(
         preload,
-        `if (process.execArgv.includes('--experimental-import-meta-resolve')) {
+        `if (process.execArgv.includes('--experimental-import-meta-resolve') && process.argv[1] === 'example-package') {
   const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
   require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, child.pid]));
   ${resolver === "exited" ? "process.exit(0);" : "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);"}
@@ -543,7 +578,7 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
           head,
           "--no-mutation",
           "--max-minutes",
-          deadline === "local" ? "0.16" : "0.04",
+          deadline === "local" ? "0.5" : "0.083",
         ],
         {
           cwd: repo.dir,
@@ -552,10 +587,14 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
             ...process.env,
             NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
           },
-          timeout: 20_000,
+          timeout: 40_000,
         },
       );
       const verdict = JSON.parse(result.stdout);
+      expect(verdict.census).toMatchObject({
+        base: { state: "ok", tests: [expect.objectContaining({ name: "case", status: "passed" })] },
+        head: { state: "ok", tests: [expect.objectContaining({ name: "case", status: "passed" })] },
+      });
       if (deadline === "local") {
         expect(result.status, result.stderr).toBe(0);
         expect(verdict).toMatchObject({ status: "pass", error: null });
@@ -571,30 +610,23 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
       }
       expectDead(processes());
     },
-    25_000,
+    45_000,
   );
 
   it("reports a shared-group supervisor failure as an engine error, not a deadline", () => {
-    repo.write(".gitignore", "node_modules/\n");
-    repo.write("package.json", "{}\n");
-    repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
-    repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
-    const test = (matcher: string) =>
-      `const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
-    repo.write("case.test.mjs", test("toEqual(2)"));
-    const base = repo.commit("base");
-    repo.write("case.test.mjs", test("toBeTruthy()"));
-    const head = repo.commit("head");
+    const { base, head } = resolverFixture();
     const preload = join(scratch, "invalid-group-preload.cjs");
+    const analyzerStarted = join(scratch, "analyzer-started");
     writeFileSync(
       preload,
       `if (process.execArgv.some((arg) => arg.includes("const { jsWeakening } = await import"))) {
+  require('node:fs').writeFileSync(${JSON.stringify(analyzerStarted)}, 'started');
   Object.defineProperty(process, 'pid', { value: process.pid + 1 });
 }\n`,
     );
     const result = spawnSync(
       process.execPath,
-      [bin, "check", "--base", base, "--head", head, "--no-mutation", "--max-minutes", "0.16"],
+      [bin, "check", "--base", base, "--head", head, "--no-mutation", "--max-minutes", "0.5"],
       {
         cwd: repo.dir,
         encoding: "utf8",
@@ -602,27 +634,20 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
           ...process.env,
           NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
         },
-        timeout: 15_000,
+        timeout: 40_000,
       },
     );
+    expect(existsSync(analyzerStarted)).toBe(true);
     expect(result.status, result.stderr).toBe(2);
     expect(JSON.parse(result.stdout)).toMatchObject({
       status: "error",
       error: { code: "engine_failed" },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
     });
-  }, 20_000);
+  }, 45_000);
 
   it("fails when the resolver supervisor crashes before startup but keeps real timeouts advisory", () => {
-    repo.write(".gitignore", "node_modules/\n");
-    repo.write("package.json", "{}\n");
-    repo.write("node_modules/example-package/package.json", '{"main":"index.cjs"}\n');
-    repo.write("node_modules/example-package/index.cjs", "exports.reading=2;\n");
-    const test = (matcher: string) =>
-      `const {reading}=require('example-package');test('case',()=>expect(reading).${matcher});\n`;
-    repo.write("case.test.mjs", test("toEqual(2)"));
-    const base = repo.commit("base");
-    repo.write("case.test.mjs", test("toBeTruthy()"));
-    const head = repo.commit("head");
+    const { base, head } = resolverFixture();
     const preload = join(scratch, "supervisor-crash-preload.cjs");
     const crashed = join(scratch, "supervisor-crashed");
     const resolverStarted = join(scratch, "resolver-started");
@@ -633,7 +658,7 @@ if (process.env.SNIFF_TEST_RESOLVER === 'crash' && process.execArgv.some((arg) =
   fs.writeFileSync(${JSON.stringify(crashed)}, 'crashed');
   process.exit(31);
 }
-if (process.execArgv.includes('--experimental-import-meta-resolve')) {
+if (process.execArgv.includes('--experimental-import-meta-resolve') && process.argv[1] === 'example-package') {
   fs.writeFileSync(${JSON.stringify(resolverStarted)}, 'started');
   if (process.env.SNIFF_TEST_RESOLVER === 'timeout') {
     fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid]));
@@ -644,7 +669,7 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
     const run = (mode: string) =>
       spawnSync(
         process.execPath,
-        [bin, "check", "--base", base, "--head", head, "--no-mutation", "--max-minutes", "0.16"],
+        [bin, "check", "--base", base, "--head", head, "--no-mutation", "--max-minutes", "0.5"],
         {
           cwd: repo.dir,
           encoding: "utf8",
@@ -653,7 +678,7 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
             NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
             SNIFF_TEST_RESOLVER: mode,
           },
-          timeout: 20_000,
+          timeout: 40_000,
         },
       );
 
@@ -661,6 +686,7 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
     expect(healthy.status, healthy.stderr).toBe(1);
     expect(JSON.parse(healthy.stdout)).toMatchObject({
       status: "fail",
+      census: { base: { state: "ok" }, head: { state: "ok" } },
       weakening: expect.arrayContaining([
         expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
       ]),
@@ -675,6 +701,7 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
     expect(JSON.parse(failed.stdout)).toMatchObject({
       status: "error",
       error: { code: "engine_failed" },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
     });
 
     const timeout = run("timeout");
@@ -683,20 +710,25 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
     expect(JSON.parse(timeout.stdout)).toMatchObject({
       status: "pass",
       error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
       weakening: expect.arrayContaining([
         expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       ]),
     });
     expectDead(processes(), 1);
-  }, 30_000);
+  }, 80_000);
 
   it.each(["json", "text"])(
     "returns an error verdict with completed results when the JS worker fails (%s)",
     (format) => {
       const source = "export const a = 2;\n";
-      repo.write(".gitignore", "node_modules/\n");
+      installVitest();
       repo.write("src/a.ts", "export const a = 1;\n");
-      repo.write("case.test.mjs", "test('case',()=>expect(1).toBe(1));\n");
+      repo.write(
+        "case.test.mjs",
+        "import { test, expect } from 'vitest'; test('case',()=>expect(1).toBe(1));\n",
+      );
+      repo.write("stryker.config.json", '{"testRunner":"vitest","vitest":{"pool":"forks"}}\n');
       repo.write(
         "canned.json",
         cannedReport("src/a.ts", source, [
@@ -710,26 +742,54 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
       );
       const base = repo.commit("base");
       repo.write("src/a.ts", source);
-      repo.remove("case.test.mjs");
-      symlinkSync("missing-test-source.mjs", join(repo.dir, "case.test.mjs"));
-      installFakeStryker(repo.dir);
+      repo.write(
+        "case.test.mjs",
+        "import { test, expect } from 'vitest'; test('case',()=>expect(1).toBeTruthy());\n",
+      );
+      installFakeStryker(repo.dir, "@stryker-mutator/vitest-runner");
+      const preload = join(scratch, "analyzer-crash-preload.cjs");
+      const crashed = join(scratch, "analyzer-crashed");
+      writeFileSync(
+        preload,
+        `if (process.execArgv.some((arg) => arg.includes('const { jsWeakening } = await import'))) {
+  require('node:fs').writeFileSync(${JSON.stringify(crashed)}, 'crashed');
+  process.stderr.write('missing-test-source.mjs');
+  process.exit(31);
+}\n`,
+      );
       const result = spawnSync(
         process.execPath,
         [bin, "check", "--base", base, "--format", format],
         {
           cwd: repo.dir,
           encoding: "utf8",
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
+          },
         },
       );
+      expect(existsSync(crashed)).toBe(true);
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toBe("JavaScript weakening analysis failed.\n");
+      expect(result.stdout).not.toContain("missing-test-source.mjs");
       if (format === "json") {
         const verdict = JSON.parse(result.stdout);
-        expect(verdict).toMatchObject({
+        expect(verdict, result.stdout).toMatchObject({
           status: "error",
           error: { code: "engine_failed" },
           score: { survived: 1 },
           tool: { engines: { stryker: "10.1.1" } },
+          census: {
+            base: {
+              state: "ok",
+              tests: [expect.objectContaining({ name: "case", status: "passed" })],
+            },
+            head: {
+              state: "ok",
+              tests: [expect.objectContaining({ name: "case", status: "passed" })],
+            },
+          },
         });
         expect(verdict.mutants).toHaveLength(1);
         expect(Verdict.safeParse(verdict).success).toBe(true);
@@ -740,6 +800,6 @@ if (process.execArgv.includes('--experimental-import-meta-resolve')) {
         expect(result.stdout).not.toContain("missing-test-source.mjs");
       }
     },
-    25_000,
+    45_000,
   );
 });

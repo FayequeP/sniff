@@ -21,11 +21,16 @@ Surviving or uncovered mutants — add a test that kills each one:
 - None reported.
 
 Weakening errors — restore the test or justify the change:
-- src/math.test.ts:5 test_focused: it.only added; the other tests in the file are silently skipped
+- src/math.test.ts:5 test_focused: The test runner observed a newly focused test or suite.
+  Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:10 test_skipped: Previously passing test is skipped.
+  Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:14 test_skipped: Previously passing test is skipped.
   Test: src/math.test.ts (dynamic test name)
 
 Verify warnings and informational findings:
-- None reported.
+- src/math.test.ts:5 test_focused (warning): it.only added; the other tests in the file are silently skipped
+  Test: src/math.test.ts (dynamic test name)
 
 Run Sniff again after the changes. Done means status "pass".</pre>
 </details>
@@ -34,8 +39,13 @@ Run Sniff again after the changes. Done means status "pass".</pre>
 - None reported.
 
 ## Weakening errors
-- src/math.test.ts:5 — test\_focused (error): it.only added; the other tests in the file are silently skipped
+- src/math.test.ts:5 — test\_focused (error): The test runner observed a newly focused test or suite.
+  - Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:10 — test\_skipped (error): Previously passing test is skipped.
+  - Test: src/math.test.ts (dynamic test name)
+- src/math.test.ts:14 — test\_skipped (error): Previously passing test is skipped.
   - Test: src/math.test.ts (dynamic test name)
 
 ## Verify
-- None reported.
+- src/math.test.ts:5 — test\_focused (warning): it.only added; the other tests in the file are silently skipped
+  - Test: src/math.test.ts (dynamic test name)

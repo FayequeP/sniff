@@ -1,5 +1,5 @@
 {
-  "status": "pass",
+  "status": "error",
   "survivors": [],
   "rules": ["test_parse_failed"]
 }

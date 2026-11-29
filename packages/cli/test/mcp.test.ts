@@ -6,6 +6,7 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cannedReport, installFakeStryker } from "./helpers/fake-stryker.js";
+import { installRealVitest } from "./helpers/real-vitest.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
@@ -117,16 +118,21 @@ describe("sniff mcp", () => {
   }, 30_000);
 
   it("marks incomplete verification as an error but not a completed weakening failure", async () => {
+    installRealVitest(repo);
+    const runnerBase = repo.commit("install the Vitest runner");
     repo.write("src/broken.test.ts", 'it("broken", () => {{{{\n');
     const unverified = await client.callTool({
       name: "sniff_check",
-      arguments: { base, mutation: false },
+      arguments: { base: runnerBase, mutation: false },
     });
     expect(validate(unverified.structuredContent), JSON.stringify(validate.errors)).toBe(true);
     expect(unverified.isError).toBe(true);
     expect(unverified.structuredContent).toMatchObject({
-      status: "pass",
-      weakening: [expect.objectContaining({ rule: "test_parse_failed" })],
+      status: "error",
+      weakening: expect.arrayContaining([
+        expect.objectContaining({ rule: "test_parse_failed" }),
+        expect.objectContaining({ rule: "census_unverified" }),
+      ]),
     });
 
     repo.remove("src/broken.test.ts");
@@ -141,19 +147,20 @@ describe("sniff mcp", () => {
     expect(failure.isError).not.toBe(true);
     expect(failure.structuredContent).toMatchObject({
       status: "fail",
-      weakening: [expect.objectContaining({ rule: "test_skipped" })],
+      weakening: expect.arrayContaining([expect.objectContaining({ rule: "test_skipped" })]),
     });
   }, 30_000);
 
   it("flags an unverified generated-test change even when the verdict passes", async () => {
+    installRealVitest(repo);
     const original = readFileSync(
       new URL("../../../fixtures/weakening-js-unverified/base/src/rows.test.ts", import.meta.url),
       "utf8",
-    );
+    ).replace("const fewerRows = () => [1];", "const fewerRows = () => [1, 2];");
     const changed = readFileSync(
       new URL("../../../fixtures/weakening-js-unverified/head/src/rows.test.ts", import.meta.url),
       "utf8",
-    );
+    ).replace("const fewerRows = () => [1];", "const fewerRows = () => [1, 2];");
     repo.write("src/rows.test.ts", original);
     const testBase = repo.commit("generated tests");
     repo.write("src/rows.test.ts", changed);
@@ -165,16 +172,27 @@ describe("sniff mcp", () => {
     expect(validate(result.structuredContent), JSON.stringify(validate.errors)).toBe(true);
     expect(result.structuredContent).toMatchObject({
       status: "pass",
-      weakening: [expect.objectContaining({ rule: "weakening_unverified" })],
+      weakening: expect.arrayContaining([
+        expect.objectContaining({ rule: "weakening_unverified" }),
+      ]),
     });
   }, 30_000);
 
   it("flags incomplete verification even when another finding fails the check", async () => {
+    installRealVitest(repo);
     const valid = 'it("works", () => { expect(1).toBe(1); });\n';
-    repo.write("src/broken.test.ts", valid);
+    const original = readFileSync(
+      new URL("../../../fixtures/weakening-js-unverified/base/src/rows.test.ts", import.meta.url),
+      "utf8",
+    ).replace("const fewerRows = () => [1];", "const fewerRows = () => [1, 2];");
+    const changed = readFileSync(
+      new URL("../../../fixtures/weakening-js-unverified/head/src/rows.test.ts", import.meta.url),
+      "utf8",
+    ).replace("const fewerRows = () => [1];", "const fewerRows = () => [1, 2];");
+    repo.write("src/rows.test.ts", original);
     repo.write("src/skipped.test.ts", valid);
     const testBase = repo.commit("add test files");
-    repo.write("src/broken.test.ts", 'it("broken", () => {{{{\n');
+    repo.write("src/rows.test.ts", changed);
     repo.write("src/skipped.test.ts", valid.replace("it(", "it.skip("));
     const result = await client.callTool({
       name: "sniff_check",
@@ -185,7 +203,7 @@ describe("sniff mcp", () => {
     expect(result.structuredContent).toMatchObject({
       status: "fail",
       weakening: expect.arrayContaining([
-        expect.objectContaining({ rule: "test_parse_failed" }),
+        expect.objectContaining({ rule: "weakening_unverified" }),
         expect.objectContaining({ rule: "test_skipped" }),
       ]),
     });

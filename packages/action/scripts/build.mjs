@@ -31,15 +31,23 @@ await build({
 await build({
   ...common,
   entryPoints: {
-    main: `${cli}/src/main.ts`,
-    budget: `${cli}/src/budget.ts`,
-    diff: `${cli}/src/diff.ts`,
-    "weakening/js": `${cli}/src/weakening/js.ts`,
+    "cli/dist/main": `${cli}/src/main.ts`,
+    "cli/dist/budget": `${cli}/src/budget.ts`,
+    "cli/dist/diff": `${cli}/src/diff.ts`,
+    "cli/dist/weakening/js": `${cli}/src/weakening/js.ts`,
+    "dist/weakening/js": `${cli}/src/weakening/js.ts`,
+    "dist/census/js-attribution": `${cli}/src/census/js-attribution.ts`,
   },
-  outdir: `${dist}/cli/dist`,
+  outdir: dist,
   splitting: true,
-  chunkNames: "chunk-[hash]",
+  chunkNames: "cli/dist/chunk-[hash]",
 });
-for (const file of ["sniff_pyscan.py", "sniff_mutmut.py"]) {
+cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
+await build({
+  ...common,
+  entryPoints: [`${cli}/census/vitest-driver.mjs`],
+  outfile: `${dist}/census/vitest-driver.mjs`,
+});
+for (const file of ["sniff_pyscan.py", "sniff_mutmut.py", "sniff_census.py"]) {
   cpSync(`${cli}/py/${file}`, `${dist}/py/${file}`);
 }

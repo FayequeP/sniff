@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCheck } from "../src/check.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
+import { checkStaticJs } from "./helpers/js-weakening.js";
 import { createRepo } from "./helpers/repo.js";
 
 const test = (assertion: string) => `test('invoice',()=>{${assertion};});`;
@@ -198,7 +198,7 @@ describe("round-twenty-two assertion changes", () => {
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
         const head = fixed ? "HEAD" : undefined;
-        const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const result = checkStaticJs({ cwd: repo.dir, base, head });
         expect(result.weakening).toContainEqual(
           expect.objectContaining({ rule: "weakening_unverified", severity: "warning" }),
         );
@@ -250,7 +250,7 @@ describe("round-twenty-two symlink provenance", () => {
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
         const head = fixed ? "HEAD" : undefined;
-        const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const result = checkStaticJs({ cwd: repo.dir, base, head });
         expect(result.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
         );
@@ -278,7 +278,7 @@ describe("round-twenty-two symlink provenance", () => {
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
         const head = fixed ? "HEAD" : undefined;
-        const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const result = checkStaticJs({ cwd: repo.dir, base, head });
         expect(result.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
         );
@@ -306,7 +306,7 @@ describe("round-twenty-two symlink provenance", () => {
       for (const fixed of [false, true]) {
         if (fixed) repo.commit("head");
         const head = fixed ? "HEAD" : undefined;
-        const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const result = checkStaticJs({ cwd: repo.dir, base, head });
         expect(result.weakening).toContainEqual(
           expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
         );
