@@ -58,6 +58,17 @@ jobs:
             package/README.md \
             package/dist/main.js \
             package/dist/index.js \
+            package/dist/budget.js \
+            package/dist/diff.js \
+            package/dist/weakening/js.js \
+            package/dist/census/js-attribution.js \
+            package/census/jest-environment.cjs \
+            package/census/jest-resolver.cjs \
+            package/census/jest-setup.cjs \
+            package/census/vitest-driver.mjs \
+            package/census/vitest-isolated.mjs \
+            package/census/vitest-setup.mjs \
+            package/py/sniff_census.py \
             package/py/sniff_mutmut.py \
             package/py/sniff_pyscan.py; do
             if ! grep -Fxq "$file" "$RUNNER_TEMP/sniff-packlist.txt"; then

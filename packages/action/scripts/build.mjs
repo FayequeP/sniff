@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -23,31 +23,24 @@ await build({
   outfile: `${dist}/index.js`,
   external: ["./action.js"],
 });
-await build({
-  ...common,
-  entryPoints: [`${root}packages/action/src/action.ts`],
-  outfile: `${dist}/action.js`,
-});
+cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
 await build({
   ...common,
   entryPoints: {
+    action: `${root}packages/action/src/action.ts`,
     "cli/dist/main": `${cli}/src/main.ts`,
     "cli/dist/budget": `${cli}/src/budget.ts`,
     "cli/dist/diff": `${cli}/src/diff.ts`,
     "cli/dist/weakening/js": `${cli}/src/weakening/js.ts`,
     "dist/weakening/js": `${cli}/src/weakening/js.ts`,
     "dist/census/js-attribution": `${cli}/src/census/js-attribution.ts`,
+    "census/vitest-driver": `${cli}/census/vitest-driver.mjs`,
   },
   outdir: dist,
   splitting: true,
   chunkNames: "cli/dist/chunk-[hash]",
 });
-cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
-await build({
-  ...common,
-  entryPoints: [`${cli}/census/vitest-driver.mjs`],
-  outfile: `${dist}/census/vitest-driver.mjs`,
-});
+writeFileSync(`${dist}/census/vitest-driver.mjs`, 'import "./vitest-driver.js";\n');
 for (const file of ["sniff_pyscan.py", "sniff_mutmut.py", "sniff_census.py"]) {
   cpSync(`${cli}/py/${file}`, `${dist}/py/${file}`);
 }
