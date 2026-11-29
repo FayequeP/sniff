@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -16,9 +17,20 @@ import { expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const script = fileURLToPath(new URL("../scripts/notices.mjs", import.meta.url));
-const { thirdPartyNotices } = (await import(script)) as {
-  thirdPartyNotices: (metafiles: Pick<Metafile, "inputs">[], cwd?: string) => string;
+type Inventory = {
+  version: number;
+  inputs: Record<string, string>;
+  sourceMaps: Record<string, string>;
+  embedded: Record<string, string[]>;
+  components: Record<string, { license: string; file: string; source: string; sha256: string }>;
 };
+const { thirdPartyNotices } = (await import(script)) as {
+  thirdPartyNotices: (
+    metafiles: Pick<Metafile, "inputs">[],
+    options?: { cwd: string; projectRoot: string; inventory: Inventory; licenseDirectory: string },
+  ) => string;
+};
+const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 it("includes every bundled package and its complete license and notice files", async () => {
   const cli = join(root, "packages/cli");
@@ -62,7 +74,6 @@ it("includes every bundled package and its complete license and notice files", a
   const packages = new Map<string, Set<string>>();
   for (const input of metadata.flatMap((file) => Object.keys(file.inputs))) {
     let directory = dirname(realpathSync(resolve(input)));
-    if (!directory.split(sep).includes("node_modules")) continue;
     const ancestors = new Set<string>();
     while (true) {
       ancestors.add(directory);
@@ -81,6 +92,17 @@ it("includes every bundled package and its complete license and notice files", a
     const previous = packages.get(directory) ?? new Set<string>();
     for (const ancestor of ancestors) previous.add(ancestor);
     packages.set(directory, previous);
+    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as {
+      name: string;
+      version: string;
+    };
+    const inputId = `${manifest.name}@${manifest.version}/${relative(
+      directory,
+      realpathSync(resolve(input)),
+    )
+      .split(sep)
+      .join("/")}`;
+    expect(notices.includes(`Input: ${inputId}\n`), `Missing input ${inputId}`).toBe(true);
   }
   expect(packages.size).toBeGreaterThan(3);
   for (const [directory, ancestors] of packages) {
@@ -108,6 +130,33 @@ it("includes every bundled package and its complete license and notice files", a
   expect(notices).toContain("@babel/traverse@");
   expect(notices).toContain("zod@");
   expect(notices).toContain("Copyright (c) 2020 Ethan Arrowood");
+  for (const component of [
+    "llhttp@8.1.0",
+    "ajv@8.18.0",
+    "ajv-formats@3.0.1",
+    "fast-deep-equal@3.1.3",
+    "json-schema-traverse@1.0.0",
+    "fast-uri@3.1.8",
+    "content-type@1.0.5",
+    "fetch-blob@3.1.3",
+    "formdata-polyfill@vendored",
+    "ws@vendored",
+    "globals@16.1.0",
+    "unicode-data@16.0.0+18.0.0",
+    "shelljs@0.8.3",
+    "nodejs-core@vendored",
+    "nodejs-libuv@4.x",
+    "@modelcontextprotocol/core-internal@2.0.5",
+    "@babel/helper-string-parser@8.1.3",
+    "@babel/helper-validator-identifier@8.0.6",
+  ]) {
+    expect(notices.includes(component), `Missing embedded component ${component}`).toBe(true);
+  }
+  expect(notices).toContain("Copyright Fedor Indutny, 2018.");
+  expect(notices).toContain("Copyright (c) 2021-present The Fastify team");
+  expect(notices).toContain("Copyright Joyent, Inc. and other Node contributors.");
+  expect(notices).toContain("//      Permission is hereby granted, free of charge");
+  expect(notices).toContain("// Adapted from https://stackoverflow.com/a/3143231");
 });
 
 it("sorts and deduplicates packages while retaining license and notice texts", () => {
@@ -133,14 +182,27 @@ it("sorts and deduplicates packages while retaining license and notice texts", (
       },
     };
     const empty = { inputs: {} };
-    const notices = thirdPartyNotices([one, empty, one], dir);
-    expect(notices).toBe(thirdPartyNotices([empty, one], dir));
+    mkdirSync(join(dir, "packages/action"), { recursive: true });
+    mkdirSync(join(dir, "packages/cli"), { recursive: true });
+    const inventory: Inventory = {
+      version: 1,
+      inputs: {
+        "@example/library@1.2.3/index.js": sha256(join(pkg, "index.js")),
+        "@example/library@1.2.3/lib/fetch/index.js": sha256(join(nested, "index.js")),
+      },
+      sourceMaps: {},
+      embedded: {},
+      components: {},
+    };
+    const options = { cwd: dir, projectRoot: dir, inventory, licenseDirectory: dir };
+    const notices = thirdPartyNotices([one, empty, one], options);
+    expect(notices).toBe(thirdPartyNotices([empty, one], options));
     expect(notices.match(/@example\/library@1\.2\.3 \(MIT\)/g)).toHaveLength(1);
     expect(notices).toContain("Example license text");
     expect(notices).toContain("Example notice text");
     expect(notices).toContain("--- lib/fetch/LICENSE ---\nNested license text");
     writeFileSync(join(pkg, "NOTICE"), "Updated notice text\n");
-    expect(thirdPartyNotices([one], dir)).not.toBe(notices);
+    expect(thirdPartyNotices([one], options)).not.toBe(notices);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -158,7 +220,17 @@ it("fails closed on missing license files and unreviewed license types", () => {
     writeFileSync(join(pkg, "index.js"), "export {};");
     writeFileSync(join(pkg, "NOTICE"), "A notice is not a license");
     const metadata = [{ inputs: { [join(pkg, "index.js")]: { bytes: 1, imports: [] } } }];
-    expect(() => thirdPartyNotices(metadata, dir)).toThrow(
+    mkdirSync(join(dir, "packages/action"), { recursive: true });
+    mkdirSync(join(dir, "packages/cli"), { recursive: true });
+    const inventory: Inventory = {
+      version: 1,
+      inputs: { "example@1.0.0/index.js": sha256(join(pkg, "index.js")) },
+      sourceMaps: {},
+      embedded: {},
+      components: {},
+    };
+    const options = { cwd: dir, projectRoot: dir, inventory, licenseDirectory: dir };
+    expect(() => thirdPartyNotices(metadata, options)).toThrow(
       "No license file found for example@1.0.0",
     );
     writeFileSync(join(pkg, "LICENSE"), "Unreviewed license text");
@@ -166,13 +238,118 @@ it("fails closed on missing license files and unreviewed license types", () => {
       join(pkg, "package.json"),
       JSON.stringify({ name: "example", version: "1.0.0", license: "GPL-3.0" }),
     );
-    expect(() => thirdPartyNotices(metadata, dir)).toThrow("Unreviewed license for example@1.0.0");
+    expect(() => thirdPartyNotices(metadata, options)).toThrow(
+      "Unreviewed license for example@1.0.0",
+    );
     writeFileSync(
       join(pkg, "package.json"),
       JSON.stringify({ name: "example", version: "1.0.0", license: "MIT" }),
     );
     writeFileSync(join(pkg, "LICENSE"), "\n");
-    expect(() => thirdPartyNotices(metadata, dir)).toThrow("Empty notice file for example@1.0.0");
+    expect(() => thirdPartyNotices(metadata, options)).toThrow(
+      "Empty notice file for example@1.0.0",
+    );
+    writeFileSync(join(pkg, "LICENSE"), "Example license text\n");
+    delete inventory.inputs["example@1.0.0/index.js"];
+    expect(() => thirdPartyNotices(metadata, options)).toThrow("Unreviewed bundled input");
+    inventory.inputs["example@1.0.0/index.js"] = sha256(join(pkg, "index.js"));
+    writeFileSync(join(pkg, "index.js"), "export const changed = true;");
+    expect(() => thirdPartyNotices(metadata, options)).toThrow("Bundled input changed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("rejects unreviewed source-map components and changed embedded licenses", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sniff-embedded-notices-"));
+  try {
+    const pkg = join(dir, "node_modules/example");
+    mkdirSync(pkg, { recursive: true });
+    mkdirSync(join(dir, "packages/action"), { recursive: true });
+    mkdirSync(join(dir, "packages/cli"), { recursive: true });
+    writeFileSync(
+      join(pkg, "package.json"),
+      JSON.stringify({ name: "example", version: "1.0.0", license: "MIT" }),
+    );
+    writeFileSync(join(pkg, "LICENSE"), "Package license\n");
+    writeFileSync(
+      join(pkg, "index.js"),
+      "// Copyright Example\n// Permission is hereby granted\nexport {};",
+    );
+    writeFileSync(
+      join(pkg, "index.js.map"),
+      JSON.stringify({
+        sources: ["../../node_modules/.pnpm/other@1.2.3/node_modules/other/index.js"],
+      }),
+    );
+    const key = "example@1.0.0/index.js";
+    const metadata = [{ inputs: { [join(pkg, "index.js")]: { bytes: 1, imports: [] } } }];
+    const inventory: Inventory = {
+      version: 1,
+      inputs: { [key]: sha256(join(pkg, "index.js")) },
+      sourceMaps: { [key]: sha256(join(pkg, "index.js.map")) },
+      embedded: {},
+      components: {},
+    };
+    const options = { cwd: dir, projectRoot: dir, inventory, licenseDirectory: dir };
+    expect(() => thirdPartyNotices(metadata, options)).toThrow("Unreviewed embedded component");
+    inventory.embedded[key] = ["other@1.2.3"];
+    expect(() => thirdPartyNotices(metadata, options)).toThrow("Missing embedded notice");
+    writeFileSync(join(dir, "other-license.txt"), "Embedded license\n");
+    inventory.components["other@1.2.3"] = {
+      license: "BSD-3-Clause",
+      file: "other-license.txt",
+      source: "https://example.com/other/LICENSE",
+      sha256: sha256(join(dir, "other-license.txt")),
+    };
+    const notices = thirdPartyNotices(metadata, options);
+    expect(notices).toContain("// Copyright Example\n// Permission is hereby granted");
+    expect(notices).toContain("other@1.2.3 (BSD-3-Clause)");
+    expect(notices).toContain("Embedded license");
+    writeFileSync(join(dir, "other-license.txt"), "Changed license\n");
+    expect(() => thirdPartyNotices(metadata, options)).toThrow("Embedded license changed");
+    writeFileSync(join(pkg, "index.js.map"), "{}");
+    expect(() => thirdPartyNotices(metadata, options)).toThrow("Source map changed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("assigns a nested vendored input to its nearest named package and license", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sniff-vendored-notices-"));
+  try {
+    const outer = join(dir, "node_modules/outer");
+    const inner = join(outer, "vendor/inner");
+    mkdirSync(inner, { recursive: true });
+    mkdirSync(join(dir, "packages/action"), { recursive: true });
+    mkdirSync(join(dir, "packages/cli"), { recursive: true });
+    writeFileSync(
+      join(outer, "package.json"),
+      JSON.stringify({ name: "outer", version: "1.0.0", license: "MIT" }),
+    );
+    writeFileSync(join(outer, "LICENSE"), "Outer license\n");
+    writeFileSync(
+      join(inner, "package.json"),
+      JSON.stringify({ name: "inner", version: "2.0.0", license: "BSD-3-Clause" }),
+    );
+    writeFileSync(join(inner, "LICENSE"), "Inner license\n");
+    writeFileSync(join(inner, "index.js"), "export {};");
+    const key = "inner@2.0.0/index.js";
+    const inventory: Inventory = {
+      version: 1,
+      inputs: { [key]: sha256(join(inner, "index.js")) },
+      sourceMaps: {},
+      embedded: {},
+      components: {},
+    };
+    const notices = thirdPartyNotices(
+      [{ inputs: { [join(inner, "index.js")]: { bytes: 1, imports: [] } } }],
+      { cwd: dir, projectRoot: dir, inventory, licenseDirectory: dir },
+    );
+    expect(notices).toContain("inner@2.0.0 (BSD-3-Clause)");
+    expect(notices).toContain(`Input: ${key}`);
+    expect(notices).toContain("Inner license");
+    expect(notices).not.toContain("Outer license");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
