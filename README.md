@@ -1,6 +1,65 @@
 # Sniff
 
-Sniff is a test-integrity gate for pull requests: it runs real mutation testing (StrykerJS for TypeScript and JavaScript, mutmut for Python) on only the lines a change touches, compares runtime test censuses, and emits one versioned JSON verdict.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/wordmark-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/wordmark-light.svg">
+  <img alt="Sniff" src="assets/brand/wordmark-light.svg" width="258">
+</picture>
+
+Sniff is a test-integrity gate for TypeScript, JavaScript, and Python changes. It runs real mutation testing with StrykerJS or mutmut on eligible changed code, compares runtime test censuses, and emits a standard, versioned JSON verdict for the CLI, GitHub Action, and coding agents.
+
+## Quick start
+
+Run Sniff in the project you want to check. You need Git history containing the base and head, the project's test runner and dependencies, and Node `^22.18.0 || >=24.11.0` (Node 22.18 or later in the 22.x line, or 24.11 and later; Node 23 and 24.0–24.10 are excluded). The project must already have a working test suite. Sniff runs that suite and its mutation engine; it does not install either for you.
+
+Run only trusted project code, with disposable test data and services rather than production credentials or resources. Tests and mutated code can have side effects outside the checkout; a snapshot is not a security sandbox. If tests share resources and cannot safely run in parallel, set `--concurrency 1` for mutation workers and configure the test runner appropriately, or isolate those resources.
+
+For example, in an npm project already using Vitest, install matching Stryker packages as development dependencies:
+
+```sh
+npm install --save-dev @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
+```
+
+For Jest, install `@stryker-mutator/core` and the matching `@stryker-mutator/jest-runner` instead; for Mocha, use the matching `@stryker-mutator/mocha-runner`. Configure Stryker for your project's runner if necessary. The Vitest runner must be at least 10.1.0 and match the core version; see [Vitest mutation runs](#vitest-mutation-runs) for pool and plugin caveats. The runtime census supports Vitest 5 and Jest 29–30, not every version or configuration. Stryker can run Mocha mutation tests, but Sniff has no Mocha census adapter, so changed Mocha tests can be unverified.
+
+For a Python project, activate the project's Python environment (Python 3.10 or newer for mutmut 3.8), install its test dependencies and pytest, then install the supported mutmut version into that same environment:
+
+```sh
+python3 -m pip install "mutmut==3.8.*" pytest
+```
+
+Ensure `python3` resolves to that environment and configure mutmut's source and test selection for the project where needed. mutmut 3.8 requires a POSIX environment; use Linux or macOS, or Linux under WSL. Sniff selects touched functions and reports unsupported or unmappable changed lines as skipped; not every Python line can be mutated.
+
+After `@sniffci/cli@1.0.0` is published, run this from the project directory with an available base ref (replace `origin/main` if needed):
+
+```sh
+npx -y @sniffci/cli@1.0.0 check --base origin/main
+```
+
+This checks the working tree, including uncommitted changes, against the merge base and prints JSON. Use `--head <ref>` to check a committed head instead. Run `git fetch` first if the chosen base is not available locally. Until publication, the [local build smoke test](docs/agents.md#local-build-smoke-test) uses a checkout instead of the registry.
+
+### CLI options and exit codes
+
+| Option                                    | Meaning                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------- |
+| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.      |
+| `--head <ref>`                            | Check this commit instead of the working tree.                            |
+| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                         |
+| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run. |
+| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                |
+| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.               |
+| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.       |
+| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                            |
+
+`sniff check` exits 0 for `pass` or `skipped`, 1 for `fail`, and 2 for `error`, `budget_exceeded`, or invalid usage. `sniff --version` prints the CLI version. Budget and Windows limitations are described below.
+
+## Verdict JSON v1
+
+The default output has `schema: "sniff.verdict/v1"`. The checked-in [JSON Schema](schema/verdict.v1.json) uses JSON Schema draft 2020-12. The proposed immutable schema URL for the first release is <https://raw.githubusercontent.com/FayequeP/sniff/v1.0.0/schema/verdict.v1.json>; it will be publicly retrievable once the repository is public and the immutable `v1.0.0` tag exists. A later changed schema needs a new immutable release URL.
+
+The required top-level fields are `schema`, `tool` (name, version, and engine versions), `base`, `head`, `status`, `threshold`, `score`, `mutants`, `weakening`, `skipped`, `error`, and `durationMs`; `census` is optional. `base` and `head` can be null when a run cannot resolve them, and `error` is null when there is no error. The schema defines the field types and allowed values.
+
+`status` is `pass`, `fail`, `skipped`, `error`, or `budget_exceeded`. `score` contains `killed`, `survived`, `noCoverage`, `excluded`, and `killRate`: the rate is `killed / (killed + survived + noCoverage)`, or null when there are no scored mutants; excluded mutants do not enter the denominator. `mutants` describes surviving or uncovered mutants, `weakening` holds findings with severity, and `skipped` records work the engines could not assess. A passing verdict can have a null kill rate, so inspect the score and skipped entries rather than assuming mutation testing ran.
 
 ## Runtime test census
 
@@ -40,9 +99,49 @@ Sniff checks the runner package resolved from the selected project. If a custom 
 
 Stryker's pool setting overrides the normal Vitest `test.pool`, so a project that normally uses `threads` will still use `forks` for mutation testing unless its Stryker config explicitly selects a pool. To use threads in both, for example, set `"vitest": { "pool": "threads" }` in the Stryker config as well. Sniff preserves an explicit Stryker pool; choosing a different pool can cause the mutation run and normal suite to execute differently. Matching pools does not guarantee identical test selection or execution in every Vitest project. When Sniff supplies the default, the CLI reports it on stderr. The Action suppresses engine stderr, so this notice does not appear in the Action log or check summary.
 
+## MCP and Stop hooks
+
+`sniff mcp` serves the local `sniff_check` tool over stdio. For example, after the package is published, add this to `~/.codex/config.toml` or the config of a trusted project:
+
+```toml
+[mcp_servers.sniff]
+command = "npx"
+args = ["-y", "@sniffci/cli@1", "mcp"]
+startup_timeout_sec = 120
+tool_timeout_sec = 900
+```
+
+Run the agent in the Git working tree to check. `sniff_check` accepts `base`, `mutation`, and `maxMinutes` (an integer from 1 to 30); its defaults are `origin/HEAD`, mutation enabled, and a 10-minute budget. It returns the structured verdict and a fix prompt; incomplete or unverified analysis can set the MCP result's `isError` flag. A completed failing verdict is not itself a tool error.
+
+The supplied Claude Code plugin registers the MCP server and a Stop hook. To add a Codex Stop hook after publication, merge this into `.codex/hooks.json` in a trusted project and review it in `/hooks`:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx -y @sniffci/cli@1 hook codex --max-minutes 1",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook commands are `sniff hook claude` and `sniff hook codex`, with optional `--base` and `--max-minutes`. Hooks default to weakening checks only and a one-minute budget; set `SNIFF_HOOK_MODE=full` in the agent's environment to include mutation testing. A failure asks the agent to continue; a pass, skip, error, or budget expiry allows it to stop, and the active-hook guard prevents loops. The client timeout must allow for the run budget, startup, and cleanup; the example's 120 seconds may not suffice for a slow initial package download.
+
+See [Using Sniff with coding agents](docs/agents.md) for Claude plugin loading, complete Codex hook configuration, trust and timeout setup, and a pre-publication local smoke test. MCP and the supplied hooks require POSIX budget supervision: use Linux or macOS, including WSL, rather than native Windows. Review agent configuration and project code before enabling them; they execute local tooling, and `@1` can resolve to newer 1.x releases.
+
 ## GitHub Action
 
-The Action runs the packaged CLI against the pull request's head and base commits. Install the project's test dependencies and mutation engine before invoking it; Sniff does not install them. The following example uses the Namespace runner configured for this repository. Replace the runner and Action ref with those available to your project; a `v1` release tag has not yet been published.
+The Action runs the packaged CLI against the pull request's head and base commits. Install the project's test dependencies and mutation engine before invoking it; Sniff does not install them. The example uses the Namespace runner configured for this repository and assumes the project has a lockfile with Stryker and its runner already installed. Replace the runner with one available to your project. `FayequeP/sniff@v1` will work once the public `v1` tag is published; for production, consider pinning the reviewed Action to a full commit SHA.
+
+This example is for **trusted PR code only**: it requests `checks: write` and runs project code on a Namespace runner. The same-repository condition excludes forks but does not establish trust. Use it only where all matching PR authors and changes are trusted, and protect the workflow and runner configuration; otherwise do not run this job. Never give untrusted PR code privileged credentials or access to a persistent or sensitive self-hosted runner.
 
 ```yaml
 on: pull_request
@@ -53,6 +152,7 @@ permissions:
 
 jobs:
   sniff:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: namespace-profile-sniff-linux
     timeout-minutes: 15
     steps:
@@ -61,18 +161,22 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24.11.0"
+          package-manager-cache: false
       - run: npm ci
-      - uses: FayequeP/sniff@<pinned-ref>
+      - uses: FayequeP/sniff@v1
         id: sniff
         with:
           threshold: "0.8"
 ```
 
-For Python, install the project's dependencies and `mutmut==3.8.*` in the Python environment instead. Use `working-directory` for one package in a monorepo; run the Action separately for each package. The optional `base` input overrides the PR base and is required outside a PR. The other inputs are `fail-on-weakening` (default `true`), `mode` (`gate` or `advisory`), `max-minutes` (default `10`), `concurrency` (an optional positive integer applied to both engines), and `token` (default `${{ github.token }}`).
+For Python, replace `npm ci` with steps that set up the project's Python environment and install its dependencies, pytest, and `mutmut==3.8.*`. Use `working-directory` for one package in a monorepo; run the Action separately for each package. The optional `base` input overrides the PR base and is required outside a PR. The other inputs are `fail-on-weakening` (default `true`), `mode` (`gate` or `advisory`), `max-minutes` (default `10`), `concurrency` (an optional positive integer applied to both engines), and `token` (default `${{ github.token }}`).
 
 The Action creates a **Sniff** check on the PR head. A passing verdict succeeds, a skipped verdict is neutral, and a failure fails the check and step. Advisory mode makes an ordinary failure neutral; errors and budget expiry still fail. The outputs are `status`, `kill-rate` (empty when unavailable), `verdict-path` (the complete masked JSON in the runner's temporary directory), and `check-run-id`. Upload the verdict file during the same job if it is needed afterward.
 
-Fork pull requests normally have a read-only job token, so the Action falls back to the job summary and workflow annotations if GitHub denies check creation. In that case `check-run-id` is empty and the job result is the gate; workflow annotations are limited to ten warnings and ten errors. Check-run annotations are limited to 200. Findings whose location exists only in the base, including deleted tests, remain in the summary rather than being attached to a misleading head line.
+Fork pull requests normally have a read-only job token, so the Action falls back to the job summary and workflow annotations if GitHub returns HTTP 403 when creating a check. The example above deliberately excludes forks. If running untrusted forks in a separate workflow, use an isolated ephemeral runner, no secrets, and a read-only token; confirm repository settings do not grant fork workflows write tokens or secrets. In the fallback case `check-run-id` is empty and the job result is the gate; workflow annotations are limited to ten warnings and ten errors. Check-run annotations are limited to 200. Findings whose location exists only in the base, including deleted tests, remain in the summary rather than being attached to a misleading head line.
 
 Sniff executes the checked-out project's test and mutation tooling. Do not run it on untrusted PR code with privileged credentials or use `pull_request_target`; the Action rejects that event. The Action removes its token from the CLI subprocess environment and suppresses raw engine logs, but masking remains best effort and arbitrary project code can still access other credentials made available to the job.
 
@@ -86,3 +190,11 @@ pnpm build   # compiles packages/cli and bundles the Action into dist/ (commit d
 pnpm lint    # biome + type check
 pnpm test
 ```
+
+The Action build checks bundled dependency inputs against the reviewed `packages/action/third-party-inventory.json`. After changing dependencies, audit the changed inputs and embedded notices before updating that inventory and rebuilding `dist/`.
+
+## License
+
+Sniff is licensed under the [Functional Source License, Version 1.1, MIT Future License](LICENSE) (`FSL-1.1-MIT`), which restricts competing use. Each version also receives an MIT license effective on the second anniversary of the date that version was made available; there is no single repository-wide conversion date. See the license for the full terms.
+
+The bundled Action includes third-party code; its license notices are in [dist/THIRD_PARTY_NOTICES](dist/THIRD_PARTY_NOTICES).

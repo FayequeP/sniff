@@ -1,5 +1,8 @@
-name: Sniff
+name: Sniff Test Integrity
 description: Check changed code for surviving mutants and weakened tests
+branding:
+  icon: search
+  color: gray-dark
 inputs:
   threshold:
     description: Minimum mutation kill rate between 0 and 1

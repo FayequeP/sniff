@@ -1,29 +1,35 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
   jsWeakening,
-  parse,
-  parseExpression,
   scanCensusFacts
-} from "./chunk-YCNNWPKU.js";
+} from "./chunk-XU6PEG7S.js";
 import {
   GitError,
   computeDiff,
   git
-} from "./chunk-S4L7WZU3.js";
+} from "./chunk-USAXFH7X.js";
 import {
-  external_exports,
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-XYZAPKXT.js";
+} from "./chunk-BLDJT6XW.js";
+import {
+  external_exports
+} from "./chunk-EBUMQO4B.js";
 import {
   BudgetExceeded,
   DEFAULT_MAX_MINUTES,
   RunBudget,
-  __commonJS,
-  __toESM,
   spawnWithBudget
-} from "./chunk-OT4JGNBZ.js";
+} from "./chunk-2ISY3QXT.js";
+import {
+  parse,
+  parseExpression
+} from "./chunk-L7PAYJ54.js";
+import {
+  __commonJS,
+  __toESM
+} from "./chunk-WX5NAWU6.js";
 
 // ../../node_modules/.pnpm/picomatch@4.0.7/node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
@@ -1825,7 +1831,7 @@ function redactEnvironment(value) {
 }
 
 // ../cli/src/version.ts
-var VERSION = "0.1.0";
+var VERSION = "1.0.0";
 
 // ../cli/src/presentation.ts
 function safeText() {

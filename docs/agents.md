@@ -2,7 +2,7 @@
 
 Sniff exposes `sniff_check` as a local MCP tool and provides Stop hooks for Claude Code and Codex. Run the agent from the Git working tree you want to check. Sniff uses the project's test and mutation tooling; install the relevant dependencies in that project before running mutation checks.
 
-**Publication status:** `@sniffci/cli` is not yet published. Publication is planned for M10, so the `npx` commands below will work only after that release. To try the current checkout first, use the [local build smoke test](#local-build-smoke-test). The CLI requires Node `^22.18.0 || >=24.11.0`.
+The `npx` commands below require `@sniffci/cli@1` to be published. To try a checkout before publication, use the [local build smoke test](#local-build-smoke-test). The CLI requires Node `^22.18.0 || >=24.11.0`.
 
 ## Claude Code
 
@@ -22,7 +22,7 @@ Add the MCP server to `~/.codex/config.toml`, or to `.codex/config.toml` in a tr
 ```toml
 [mcp_servers.sniff]
 command = "npx"
-args = ["-y", "@sniffci/cli@0", "mcp"]
+args = ["-y", "@sniffci/cli@1", "mcp"]
 startup_timeout_sec = 120
 tool_timeout_sec = 900
 ```
@@ -39,7 +39,7 @@ To run Sniff when Codex stops, add the following to `.codex/hooks.json` in the p
         "hooks": [
           {
             "type": "command",
-            "command": "npx -y @sniffci/cli@0 hook codex --max-minutes 1",
+            "command": "npx -y @sniffci/cli@1 hook codex --max-minutes 1",
             "timeout": 120
           }
         ]
@@ -63,7 +63,7 @@ A failing check asks the agent to continue with a fix prompt. When the client re
 
 Explicit run budgets rely on POSIX process-group supervision and are not supported on native Windows. MCP always supplies a budget, so `sniff_check` returns an error there. The packaged hooks also set a budget and will allow stopping with safe guidance rather than performing a check. Run the agent and Sniff on Linux or macOS, including a Linux environment such as WSL, for MCP and these hooks. On budget expiry Sniff attempts to clean up descendants, but processes that deliberately detach can escape cleanup.
 
-Review the plugin and hooks before enabling them: they execute local project tooling, and `@sniffci/cli@0` can resolve to a newer 0.x release over time. Don't run untrusted project code with privileged credentials. Output masking is best effort; review results before sharing them.
+Review the plugin and hooks before enabling them: they execute local project tooling, and `@sniffci/cli@1` can resolve to a newer 1.x release over time. Don't run untrusted project code with privileged credentials. Output masking is best effort; review results before sharing them.
 
 ## Local build smoke test
 
