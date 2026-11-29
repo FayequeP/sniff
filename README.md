@@ -191,6 +191,8 @@ pnpm lint    # biome + type check
 pnpm test
 ```
 
+The Action build checks bundled dependency inputs against the reviewed `packages/action/third-party-inventory.json`. After changing dependencies, audit the changed inputs and embedded notices before updating that inventory and rebuilding `dist/`.
+
 ## License
 
 Sniff is licensed under the [Functional Source License, Version 1.1, MIT Future License](LICENSE) (`FSL-1.1-MIT`), which restricts competing use. Each version also receives an MIT license effective on the second anniversary of the date that version was made available; there is no single repository-wide conversion date. See the license for the full terms.
