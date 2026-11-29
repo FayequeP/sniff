@@ -1,8 +1,13 @@
 {
   "name": "@sniffci/cli",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Diff-scoped mutation testing and test-weakening checks for pull requests",
   "license": "FSL-1.1-MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FayequeP/sniff.git",
+    "directory": "packages/cli"
+  },
   "type": "module",
   "bin": {
     "sniff": "./dist/main.js"
