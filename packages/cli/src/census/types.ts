@@ -1,30 +1,36 @@
 import type { RunBudget } from "../budget.js";
 
-export interface CensusCase {
+export type CensusRunner = "vitest" | "jest" | "mocha" | "pytest";
+type WireRunner = Exclude<CensusRunner, "mocha">;
+
+export interface CensusCase<Runner extends CensusRunner = WireRunner> {
   file: string;
   name: string;
   identity?: string;
-  runner?: "vitest" | "jest" | "pytest";
+  runner?: Runner;
   status: "passed" | "failed" | "skipped" | "todo";
   assertions: number | null;
   line: number | null;
 }
 
-export interface FocusedCase {
+export interface FocusedCase<Runner extends CensusRunner = WireRunner> {
   file: string;
   name: string | null;
   identity?: string;
-  runner?: "vitest" | "jest" | "pytest";
+  runner?: Runner;
   line: number | null;
 }
 
-export interface CensusRun {
-  tests: CensusCase[];
-  focused: FocusedCase[];
+export interface CensusRun<Runner extends CensusRunner = WireRunner> {
+  tests: CensusCase<Runner>[];
+  focused: FocusedCase<Runner>[];
   state: "ok" | "failed" | "unverified";
   reason: string | null;
   unverified?: string[];
 }
+
+export type AnyCensusCase = CensusCase<CensusRunner>;
+export type AnyCensusRun = CensusRun<CensusRunner>;
 
 export interface CensusRequest {
   root: string;

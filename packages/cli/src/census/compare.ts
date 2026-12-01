@@ -1,11 +1,15 @@
 import type { ChangedFile } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof } from "../weakening/assertion-loss.js";
-import type { CensusCase, CensusRun } from "./types.js";
+import type { AnyCensusCase as CensusCase, AnyCensusRun as CensusRun } from "./types.js";
 
 const identity = (test: { name: string | null; identity?: string }) => test.identity ?? test.name;
 const sameRunner = (a: { file: string; runner?: string }, b: { file: string; runner?: string }) =>
-  a.runner && b.runner ? a.runner === b.runner : a.file.endsWith(".py") === b.file.endsWith(".py");
+  a.runner === "mocha" || b.runner === "mocha"
+    ? a.runner === b.runner
+    : a.runner && b.runner
+      ? a.runner === b.runner
+      : a.file.endsWith(".py") === b.file.endsWith(".py");
 
 export function matchCensus(base: CensusRun, head: CensusRun, files: readonly ChangedFile[]) {
   const renamed = new Map(
