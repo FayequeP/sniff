@@ -1518,6 +1518,7 @@ Input: @sniffci/cli@1.0.0/src/census/index.ts
 Input: @sniffci/cli@1.0.0/src/census/jest-transform.ts
 Input: @sniffci/cli@1.0.0/src/census/js-attribution.ts
 Input: @sniffci/cli@1.0.0/src/census/js.ts
+Input: @sniffci/cli@1.0.0/src/census/mocha.ts
 Input: @sniffci/cli@1.0.0/src/census/pytest.ts
 Input: @sniffci/cli@1.0.0/src/check.ts
 Input: @sniffci/cli@1.0.0/src/classify.ts
