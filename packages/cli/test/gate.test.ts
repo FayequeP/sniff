@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -100,6 +101,36 @@ describe("static gate guard", () => {
     expect(runGate({ ...external, candidate: "f".repeat(40) }).status).toBe("error");
     expect(runGate({ ...external, base: "main" }).status).toBe("error");
     expect(runGate({ ...external, pullRequest: undefined }).status).toBe("error");
+    const wrongFormat = runGate({ ...external, base: `${base}${"0".repeat(24)}` });
+    expect(GateTamperEvidence.parse(wrongFormat.gateTamper).findings).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining("repository's Git object format"),
+      }),
+    );
+  });
+
+  it("rejects a 40-character abbreviation in a SHA-256 repository", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-sha256-"));
+    try {
+      const init = spawnSync("git", ["init", "--object-format=sha256", "-q", dir], {
+        encoding: "utf8",
+      });
+      expect(init.status, init.stderr).toBe(0);
+      const verdict = runGate({
+        cwd: dir,
+        base: "a".repeat(40),
+        head: "b".repeat(64),
+        candidate: "b".repeat(64),
+      });
+      expect(verdict.status).toBe("error");
+      expect(GateTamperEvidence.parse(verdict.gateTamper).findings).toContainEqual(
+        expect.objectContaining({
+          detail: expect.stringContaining("repository's Git object format"),
+        }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("never treats a candidate-only policy as enrolled", () => {

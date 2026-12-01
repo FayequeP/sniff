@@ -9540,6 +9540,13 @@ function runGate(options) {
     };
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const readText = (data) => decoder.decode(data);
+    const objectFormat = readText(runGit(["rev-parse", "--show-object-format"], 1024)).trim();
+    const objectIdLength = objectFormat === "sha1" ? 40 : objectFormat === "sha256" ? 64 : 0;
+    if (!objectIdLength || ![options.base, options.head, options.candidate].every((sha) => sha.length === objectIdLength)) {
+      throw new GuardError(
+        "Commit IDs must be full object IDs for the repository's Git object format."
+      );
+    }
     for (const sha of /* @__PURE__ */ new Set([options.base, options.head, options.candidate])) {
       if (readText(runGit(["cat-file", "-t", sha], 1024)).trim() !== "commit") {
         throw new GuardError("A supplied Git object is not a commit.");
