@@ -20,10 +20,11 @@ See [What happened to this skipped test?](../docs/guides/what-happened-to-this-s
 for the evidence.
 
 Both commands require Git, npm, Node 24.11 or later in the 24.x line, and access to the npm
-registry. They have been checked on Linux and need no account. The scripts create a temporary
-clone from `history.bundle`, verify its contents against the readable `base/` and `head/`
-snapshots, install the pinned dependencies with `npm ci`, run Sniff, and delete the temporary
-clone. The `head/` files replace matching paths in `base/`; other files are unchanged.
+registry. Sniff 1.0.0 also requires a working `/bin/ps` (`procps` on Debian and Ubuntu). The
+commands have been checked on Linux and need no account. The scripts create a temporary clone
+from `history.bundle`, verify its contents against the readable `base/` and `head/` snapshots,
+install the pinned dependencies with `npm ci`, run Sniff, and delete the temporary clone. The
+`head/` files replace matching paths in `base/`; other files are unchanged.
 
 Each command prints the actual JSON verdict to stdout and compares it with the recorded
 `expected.json`, including the commit IDs and findings. Only `durationMs` is allowed to vary,

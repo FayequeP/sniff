@@ -8,7 +8,8 @@ function. A direct Vitest run of that head exited successfully with one test pas
 ## Run the comparison
 
 From the root of a checkout of this repository, with Git, npm, Node 24.11 or later in the 24.x
-line, and access to the npm registry, run:
+line, a working `/bin/ps`, and access to the npm registry, run the command below. Sniff 1.0.0
+requires `/bin/ps`; on Debian and Ubuntu it is supplied by the `procps` package.
 
 ```sh
 node examples/skipped-test/run.mjs
@@ -86,8 +87,9 @@ shipping function. A null kill rate in these verdicts is not a mutation score. T
 not establish who changed the test or why.
 
 Sniff does not catch every weakened check. For example, a change only to a helper or source file
-does not reliably select unchanged tests that use it. Some assertion counts are unobservable, and
-an assertion loss without the required static and runtime evidence is a warning rather than a
-block. Loosening a matcher is not generally a blocking finding. See the [runtime census
+does not reliably select unchanged tests that use it. Some assertion counts are unobservable. A
+runtime count drop without the static proof, or a proven static loss without a corresponding
+runtime drop, produces a warning rather than a block. If neither identifies a loss, Sniff may not
+report it at all. Loosening a matcher is not generally a blocking finding. See the [runtime census
 limitations](../../README.md#runtime-test-census) in the [Sniff README](../../README.md) for the
 supported runners and the conditions behind these limits.
