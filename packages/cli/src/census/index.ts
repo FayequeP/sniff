@@ -42,6 +42,7 @@ export interface CensusOptions {
   classifyHead: Classifier;
   discoverJsBase: boolean;
   discoverJsHead: boolean;
+  mutation?: boolean;
   matchesUnknownBase?: (path: string) => boolean;
   matchesUnknownHead?: (path: string) => boolean;
   budget?: RunBudget;
@@ -223,6 +224,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         baseUnknown,
         baseExplicitUnknown,
         baseMochaSources,
+        options.mutation !== false,
         options.root,
         options.budget,
       );
@@ -239,9 +241,12 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         headUnknown,
         headExplicitUnknown,
         headMochaSources,
+        options.mutation !== false,
         options.root,
         options.budget,
       );
+      for (const file of baseMochaFiles) baseFiles.add(file);
+      for (const file of headMochaFiles) headFiles.add(file);
       const fixtureChanged = options.files.some((changed) =>
         [changed.oldPath ?? changed.path, changed.path].some(
           (path) => path.split("/").at(-1) === "conftest.py",
@@ -422,10 +427,14 @@ function embeddedRunnerConfigChanged(options: CensusOptions, file: ChangedFile):
         const hasRunner = entries.some(
           ([, value]) => typeof value === "string" && /\b(?:vitest|jest|mocha)\b/.test(value),
         );
+        const hasMocha =
+          pkg.mocha !== undefined ||
+          (typeof pkg.scripts?.test === "string" && /\bmocha\b/.test(pkg.scripts.test));
         const scripts = Object.fromEntries(
           entries.filter(
             ([name, value]) =>
               (name === "test" && hasRunner) ||
+              (hasMocha && (name === "pretest" || name === "posttest")) ||
               (typeof value === "string" && /\b(?:vitest|jest|mocha)\b/.test(value)),
           ),
         );
@@ -596,6 +605,7 @@ function runSide(
   unsupported: Set<string>,
   explicitUnsupported: Set<string>,
   mochaSources: string[],
+  mutation: boolean,
   originRoot: string,
   budget?: RunBudget,
 ): {
@@ -716,6 +726,7 @@ function runSide(
           originRoot,
         });
         if (
+          mutation &&
           (mochaSourceGroups.get(key) ?? []).some((file) => {
             const absolute = join(at.root, file);
             return (
@@ -724,6 +735,9 @@ function runSide(
             );
           })
         ) {
+          if (realpathSync(group.cwd) !== realpathSync(at.cwd)) {
+            throw new Error("Mocha census and Stryker use different project directories");
+          }
           verifyMochaMutationSelection({
             root: at.root,
             cwd: group.cwd,

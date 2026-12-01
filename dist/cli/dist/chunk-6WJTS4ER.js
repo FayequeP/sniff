@@ -4210,9 +4210,13 @@ function selection(root, cwd, budget, originRoot) {
   const manifestPath = join3(cwd, "package.json");
   const manifest = external_exports.object({
     mocha: external_exports.unknown().optional(),
-    scripts: external_exports.object({ test: external_exports.string().optional() }).optional()
+    scripts: external_exports.object({
+      test: external_exports.string().optional(),
+      pretest: external_exports.unknown().optional(),
+      posttest: external_exports.unknown().optional()
+    }).optional()
   }).parse(JSON.parse(readFileSync5(manifestPath, "utf8")));
-  if (manifest.mocha !== void 0 || manifest.scripts?.test?.trim() !== "mocha") {
+  if (manifest.mocha !== void 0 || manifest.scripts?.test?.trim() !== "mocha" || manifest.scripts?.pretest !== void 0 || manifest.scripts?.posttest !== void 0) {
     throw new Error("Mocha configuration or test script cannot be verified");
   }
   for (const start of [cwd, ...originRoot ? [dirname2(realpathSync4(originRoot))] : []]) {
@@ -4640,6 +4644,7 @@ function runCensus(options) {
         baseUnknown,
         baseExplicitUnknown,
         baseMochaSources,
+        options.mutation !== false,
         options.root,
         options.budget
       );
@@ -4656,9 +4661,12 @@ function runCensus(options) {
         headUnknown,
         headExplicitUnknown,
         headMochaSources,
+        options.mutation !== false,
         options.root,
         options.budget
       );
+      for (const file2 of baseMochaFiles) baseFiles.add(file2);
+      for (const file2 of headMochaFiles) headFiles.add(file2);
       const fixtureChanged = options.files.some(
         (changed) => [changed.oldPath ?? changed.path, changed.path].some(
           (path3) => path3.split("/").at(-1) === "conftest.py"
@@ -4809,9 +4817,10 @@ function embeddedRunnerConfigChanged(options, file) {
         const hasRunner = entries.some(
           ([, value]) => typeof value === "string" && /\b(?:vitest|jest|mocha)\b/.test(value)
         );
+        const hasMocha = pkg.mocha !== void 0 || typeof pkg.scripts?.test === "string" && /\bmocha\b/.test(pkg.scripts.test);
         const scripts = Object.fromEntries(
           entries.filter(
-            ([name, value]) => name === "test" && hasRunner || typeof value === "string" && /\b(?:vitest|jest|mocha)\b/.test(value)
+            ([name, value]) => name === "test" && hasRunner || hasMocha && (name === "pretest" || name === "posttest") || typeof value === "string" && /\b(?:vitest|jest|mocha)\b/.test(value)
           )
         );
         return { jest: pkg.jest ?? null, mocha: pkg.mocha ?? null, scripts };
@@ -4945,7 +4954,7 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
     return files;
   }
 }
-function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaSources, originRoot, budget) {
+function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaSources, mutation, originRoot, budget) {
   const result = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = /* @__PURE__ */ new Set();
   const runnerIdentity = /* @__PURE__ */ Object.create(null);
@@ -5052,10 +5061,13 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
           budget,
           originRoot
         });
-        if ((mochaSourceGroups.get(key) ?? []).some((file) => {
+        if (mutation && (mochaSourceGroups.get(key) ?? []).some((file) => {
           const absolute = join5(at.root, file);
           return !tests.includes(file) && !(dirname4(absolute) === join5(group.cwd, "test") && /\.(?:js|cjs|mjs)$/.test(file));
         })) {
+          if (realpathSync6(group.cwd) !== realpathSync6(at.cwd)) {
+            throw new Error("Mocha census and Stryker use different project directories");
+          }
           verifyMochaMutationSelection({
             root: at.root,
             cwd: group.cwd,
@@ -6230,6 +6242,7 @@ function runCheck(options) {
         classifyHead: classify,
         discoverJsBase: !baseGlobs,
         discoverJsHead: !headGlobs,
+        mutation: options.mutation,
         matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : void 0,
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : void 0,
         budget
