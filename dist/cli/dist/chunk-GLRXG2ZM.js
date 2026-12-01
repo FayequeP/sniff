@@ -2061,10 +2061,10 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
 }
 
 // ../cli/src/census/index.ts
-import { existsSync as existsSync5, mkdtempSync as mkdtempSync5, readdirSync as readdirSync4, readFileSync as readFileSync7, realpathSync as realpathSync6, rmSync as rmSync5 } from "node:fs";
-import { createRequire as createRequire4 } from "node:module";
-import { tmpdir as tmpdir5 } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join5, posix, relative as relative4, sep as sep4 } from "node:path";
+import { existsSync as existsSync6, mkdtempSync as mkdtempSync6, readdirSync as readdirSync4, readFileSync as readFileSync8, realpathSync as realpathSync6, rmSync as rmSync6 } from "node:fs";
+import { createRequire as createRequire5 } from "node:module";
+import { tmpdir as tmpdir6 } from "node:os";
+import { dirname as dirname5, isAbsolute as isAbsolute5, join as join6, posix, relative as relative5, sep as sep5 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // ../cli/src/classify.ts
@@ -2116,13 +2116,318 @@ function createClassifier(testGlobs = DEFAULT_TEST_GLOBS) {
   };
 }
 
+// ../cli/src/engines/stryker.ts
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+var CONFIG_FILES = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap(
+  (name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`)
+);
+var RUNNERS = ["vitest", "jest", "mocha"];
+var CORE = "@stryker-mutator/core";
+var VITEST_RUNNER = "@stryker-mutator/vitest-runner";
+var Position = external_exports.object({ line: external_exports.int().positive(), column: external_exports.int().positive() });
+var Report = external_exports.object({
+  files: external_exports.record(
+    external_exports.string(),
+    external_exports.object({
+      source: external_exports.string(),
+      mutants: external_exports.array(
+        external_exports.object({
+          mutatorName: external_exports.string(),
+          replacement: external_exports.string().optional(),
+          status: external_exports.enum([
+            "Killed",
+            "Survived",
+            "NoCoverage",
+            "Timeout",
+            "CompileError",
+            "RuntimeError",
+            "Ignored"
+          ]),
+          location: external_exports.object({ start: Position, end: Position }),
+          coveredBy: external_exports.array(external_exports.string()).optional(),
+          testsCompleted: external_exports.number().optional()
+        })
+      )
+    })
+  ),
+  testFiles: external_exports.record(
+    external_exports.string(),
+    external_exports.object({ tests: external_exports.array(external_exports.object({ id: external_exports.string(), name: external_exports.string() })) })
+  ).optional()
+});
+var PackageJson = external_exports.object({
+  dependencies: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+  devDependencies: external_exports.record(external_exports.string(), external_exports.string()).optional()
+});
+function strykerTargetPath(root, cwd, file) {
+  const local = relative(cwd, resolve(root, file.path));
+  if (local.startsWith("..") || isAbsolute(local) || file.ranges.length === 0) return void 0;
+  return local;
+}
+function runStryker({
+  root,
+  cwd,
+  files,
+  concurrency,
+  budget,
+  quiet
+}) {
+  budget?.check();
+  const counts = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
+  const fail = (code, message, version = null) => ({
+    version,
+    counts,
+    mutants: [],
+    skipped: [],
+    error: { code, message }
+  });
+  const rangesByPath = /* @__PURE__ */ new Map();
+  const mutate = [];
+  for (const file of files) {
+    const local = strykerTargetPath(root, cwd, file);
+    if (local === void 0) continue;
+    rangesByPath.set(resolve(root, file.path), file.ranges);
+    mutate.push(
+      local.split(sep).join("/").replace(/[*?[{(]/g, "[$&]")
+    );
+  }
+  if (mutate.length === 0) return { version: null, counts, mutants: [], skipped: [], error: null };
+  const configName = CONFIG_FILES.find((name) => existsSync(join(cwd, name)));
+  const runner = configName ? void 0 : RUNNERS.find((name) => name in readDependencies(cwd));
+  const require2 = createRequire(join(cwd, "package.json"));
+  const missing = [CORE, ...runner ? [`@stryker-mutator/${runner}-runner`] : []].filter(
+    (name) => !resolves(require2, `${name}/package.json`)
+  );
+  if (missing.length > 0) {
+    return fail(
+      "engine_missing",
+      `StrykerJS is not installed in this project; install it with: ${installCommand(root, cwd, missing)}${missing.includes(VITEST_RUNNER) ? ". The Vitest runner must be version 10.1.0 or newer and match @stryker-mutator/core." : ""}`
+    );
+  }
+  const corePath = require2.resolve(`${CORE}/package.json`);
+  const core = JSON.parse(readFileSync(corePath, "utf8"));
+  const scratch = mkdtempSync(join(tmpdir(), "sniff-stryker-"));
+  let report;
+  let failure;
+  try {
+    const reportFile = join(scratch, "mutation.json");
+    const configFile = join(scratch, "stryker.config.mjs");
+    const poolErrorFile = join(scratch, "vitest-pool-error");
+    const customPluginsFile = join(scratch, "vitest-custom-plugins");
+    let user = "const user = {};";
+    if (configName?.endsWith(".json")) {
+      try {
+        user = `const user = ${JSON.stringify(JSON.parse(readFileSync(join(cwd, configName), "utf8")))};`;
+      } catch (error) {
+        return fail(
+          "engine_failed",
+          `Cannot read ${configName}: ${error.message}`,
+          core.version
+        );
+      }
+    } else if (configName) {
+      user = `import user from ${JSON.stringify(pathToFileURL(join(cwd, configName)).href)};`;
+    }
+    const overrides = {
+      mutate,
+      reporters: ["json", "clear-text"],
+      jsonReporter: { fileName: reportFile },
+      incremental: false,
+      ...concurrency === void 0 ? {} : { concurrency },
+      ...runner ? { testRunner: runner } : {}
+    };
+    writeFileSync(
+      configFile,
+      [
+        'import { readFileSync as sniffRead, writeFileSync as sniffWrite } from "node:fs";',
+        'import { createRequire as sniffCreateRequire } from "node:module";',
+        user,
+        `const config = { ...user, ...${JSON.stringify(overrides)}, thresholds: { high: 80, low: 60, ...user.thresholds, break: null } };`,
+        String.raw`if (typeof config.testRunner === "string" && config.testRunner.toLowerCase() === "vitest") {
+  let version;
+  try {
+    const require = sniffCreateRequire(${JSON.stringify(join(cwd, "package.json"))});
+    const metadata = JSON.parse(sniffRead(require.resolve(${JSON.stringify(`${VITEST_RUNNER}/package.json`)}), "utf8"));
+    if (metadata.name === ${JSON.stringify(VITEST_RUNNER)}) version = metadata.version;
+  } catch {}
+  const match = typeof version === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  const parts = match && match.slice(1, 4).map(Number);
+  const supported = parts
+    && parts.every(Number.isSafeInteger)
+    && (!match[4] || match[4].split(".").every((part) => !/^0\d+$/.test(part)))
+    && (parts[0] > 10
+      || (parts[0] === 10 && (parts[1] > 1
+        || (parts[1] === 1 && (parts[2] > 0 || !match[4])))));
+  if (!supported) {
+    sniffWrite(${JSON.stringify(poolErrorFile)}, "unsupported");
+    throw new Error("Sniff could not verify a Vitest runner that supports pool selection");
+  }
+  if (config.vitest?.pool === undefined) {
+    process.stderr.write("Sniff: using Stryker vitest.pool=forks; this can differ from the normal Vitest pool. Set vitest.pool in the Stryker config to choose another pool.\n");
+  }
+  if (config.plugins !== undefined && config.plugins !== null) sniffWrite(${JSON.stringify(customPluginsFile)}, "1");
+  config.vitest = { ...config.vitest, pool: config.vitest?.pool === undefined ? "forks" : config.vitest.pool, related: false };
+}`,
+        'if (config.testRunner === "jest") config.jest = { ...config.jest, enableFindRelatedTests: false };',
+        "export default config;\n"
+      ].join("\n")
+    );
+    const run2 = spawnWithBudget(
+      process.execPath,
+      [join(dirname(corePath), core.bin.stryker), "run", configFile],
+      { cwd, stdio: quiet ? ["ignore", "ignore", "ignore"] : ["ignore", 2, 2], encoding: "utf8" },
+      budget
+    );
+    if (existsSync(poolErrorFile)) {
+      return fail(
+        "engine_failed",
+        `Cannot verify a Vitest runner that supports pool selection: ${VITEST_RUNNER} is missing, unidentifiable, or older than 10.1.0. Install matching @stryker-mutator/core and ${VITEST_RUNNER} versions 10.1.0 or newer, for example: ${installCommand(root, cwd, [`${CORE}@latest`, `${VITEST_RUNNER}@latest`])}`,
+        core.version
+      );
+    }
+    if (run2.status !== 0 || !existsSync(reportFile)) {
+      const reason = run2.error ? run2.error.message : `exit code ${run2.status ?? run2.signal}`;
+      return fail(
+        "engine_failed",
+        `Stryker ${core.version} failed (${reason}); ${quiet ? "run sniff check locally for details" : "see its output above"}.${existsSync(customPluginsFile) ? ` If Stryker loads a different Vitest runner via plugins, ensure it is ${VITEST_RUNNER} 10.1.0 or newer and matches @stryker-mutator/core.` : ""}`,
+        core.version
+      );
+    }
+    let raw;
+    try {
+      raw = JSON.parse(readFileSync(reportFile, "utf8"));
+    } catch (error) {
+      return fail(
+        "engine_failed",
+        `Cannot read the Stryker report: ${error.message}`,
+        core.version
+      );
+    }
+    const parsed = Report.safeParse(raw);
+    if (!parsed.success) {
+      return fail(
+        "engine_failed",
+        `Unrecognized Stryker report: ${external_exports.prettifyError(parsed.error)}`,
+        core.version
+      );
+    }
+    report = parsed.data;
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    removeScratch(scratch, failure);
+  }
+  const testNames = new Map(
+    Object.entries(report.testFiles ?? {}).flatMap(
+      ([file, { tests }]) => tests.map((test) => [test.id, file ? `${file} \u203A ${test.name}` : test.name])
+    )
+  );
+  const mutants = [];
+  const unreported = new Map(rangesByPath);
+  let untested = 0;
+  for (const [reportPath, { source, mutants: results }] of Object.entries(report.files)) {
+    const absolute = resolve(cwd, reportPath);
+    const ranges = rangesByPath.get(absolute);
+    if (!ranges) continue;
+    unreported.delete(absolute);
+    const lineStarts = [0];
+    for (let i = source.indexOf("\n"); i !== -1; i = source.indexOf("\n", i + 1)) {
+      lineStarts.push(i + 1);
+    }
+    const offset = ({ line, column }) => (lineStarts[line - 1] ?? source.length) + column - 1;
+    for (const result of results) {
+      const { start, end } = result.location;
+      if (!ranges.some((range) => start.line >= range.start && start.line <= range.end)) continue;
+      if (result.status === "Killed" || result.status === "Timeout") {
+        counts.killed++;
+        continue;
+      }
+      if (result.status !== "Survived" && result.status !== "NoCoverage") {
+        counts.excluded++;
+        continue;
+      }
+      const covered = result.coveredBy ?? [];
+      if (result.status === "Survived") {
+        counts.survived++;
+        if (covered.length > 0 && result.testsCompleted === 0) untested++;
+      } else {
+        counts.noCoverage++;
+      }
+      mutants.push({
+        file: relative(root, absolute).split(sep).join("/"),
+        line: start.line,
+        endLine: end.line,
+        status: result.status === "Survived" ? "survived" : "no_coverage",
+        mutator: result.mutatorName,
+        original: source.slice(offset(start), offset(end)),
+        replacement: result.replacement ?? "",
+        tests: covered.map((id) => testNames.get(id) ?? id)
+      });
+    }
+  }
+  if (untested > 0) {
+    return fail(
+      "engine_failed",
+      `Stryker ${core.version} reported ${untested} surviving mutant(s) that were covered by tests but ran none; the test runner selected no tests, so the result is not trusted.`,
+      core.version
+    );
+  }
+  mutants.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  const skipped = [...unreported].map(([absolute, ranges]) => ({
+    file: relative(root, absolute).split(sep).join("/"),
+    lines: ranges.flatMap(
+      ({ start, end }) => Array.from({ length: end - start + 1 }, (_, i) => start + i)
+    ),
+    reason: "stryker_no_mutants"
+  }));
+  return { version: core.version, counts, mutants, skipped, error: null };
+}
+function removeScratch(scratch, failure) {
+  try {
+    rmSync(scratch, { recursive: true, force: true });
+  } catch (error) {
+    if (failure instanceof BudgetExceeded) {
+      throw new BudgetExceeded(`${failure.message} Cleanup failed: ${error.message}`);
+    }
+    throw error;
+  }
+}
+function readDependencies(cwd) {
+  try {
+    const parsed = PackageJson.safeParse(
+      JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"))
+    );
+    return parsed.success ? { ...parsed.data.dependencies, ...parsed.data.devDependencies } : {};
+  } catch {
+    return {};
+  }
+}
+function resolves(require2, id) {
+  try {
+    require2.resolve(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function installCommand(root, cwd, packages) {
+  const has = (file) => existsSync(join(cwd, file)) || existsSync(join(root, file));
+  const prefix = has("pnpm-lock.yaml") ? "pnpm add -D" : has("yarn.lock") ? "yarn add -D" : has("bun.lock") || has("bun.lockb") ? "bun add -d" : "npm install --save-dev";
+  return `${prefix} ${packages.join(" ")}`;
+}
+
 // ../cli/src/weakening/py.ts
 var import_picomatch2 = __toESM(require_picomatch2(), 1);
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { readFileSync as readFileSync2 } from "node:fs";
+import { basename, join as join2 } from "node:path";
 import { fileURLToPath } from "node:url";
 var SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
-var CONFIG_FILES = /* @__PURE__ */ new Set([
+var CONFIG_FILES2 = /* @__PURE__ */ new Set([
   "pytest.ini",
   ".pytest.ini",
   "pytest.toml",
@@ -2158,7 +2463,7 @@ function hasPytestConfig(configs) {
 }
 function isPythonConfig(path3) {
   const name = basename(path3);
-  return CONFIG_FILES.has(name) || name in CONFIG_SECTIONS;
+  return CONFIG_FILES2.has(name) || name in CONFIG_SECTIONS;
 }
 function pythonWeakening({
   root,
@@ -2185,7 +2490,7 @@ function pythonWeakening({
     return Buffer.from(result2.stdout, "latin1");
   };
   const sources = [];
-  const read = (path3) => head ? show(head, path3) : readFileSync(join(root, path3), "utf8");
+  const read = (path3) => head ? show(head, path3) : readFileSync2(join2(root, path3), "utf8");
   const optional = (load) => (path3) => {
     try {
       return load(path3);
@@ -2269,7 +2574,7 @@ function pythonWeakening({
     if (unverified3 && !nowTest) continue;
     const movedOut = wasTest && !nowTest && file.status === "R";
     const before = wasTest ? showBytes(base, oldPath) : null;
-    const after = nowTest ? head ? showBytes(head, file.path) : readFileSync(join(root, file.path)) : null;
+    const after = nowTest ? head ? showBytes(head, file.path) : readFileSync2(join2(root, file.path)) : null;
     sources.push({
       kind: "test",
       path: movedOut ? oldPath : file.path,
@@ -2676,16 +2981,16 @@ import {
   copyFileSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
+  mkdtempSync as mkdtempSync2,
   readdirSync,
-  readFileSync as readFileSync2,
+  readFileSync as readFileSync3,
   readlinkSync,
   realpathSync,
-  rmSync,
+  rmSync as rmSync2,
   symlinkSync
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
+import { tmpdir as tmpdir2 } from "node:os";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 function withCensusWorkspace(root, cwd, head, workingTree, run2, budget) {
   return withWorkspace(
     root,
@@ -2697,8 +3002,8 @@ function withCensusWorkspace(root, cwd, head, workingTree, run2, budget) {
       for (const dir of modules) {
         budget?.check();
         for (const name of [".vite", ".vite-temp", ".vitest-cache", ".cache"]) {
-          const cache = join2(workspace.root, dir, name);
-          if (lstatSync(cache, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(cache);
+          const cache = join3(workspace.root, dir, name);
+          if (lstatSync(cache, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync2(cache);
         }
       }
       if (workingTree) overlayWorkingTree(root, workspace.root, head, budget);
@@ -2714,9 +3019,9 @@ function rejectInjectedDependencies(root, tree, modules, budget) {
   };
   for (const dir of modules) {
     budget?.check();
-    const metadata = join2(root, dir, ".modules.yaml");
+    const metadata = join3(root, dir, ".modules.yaml");
     if (!lstatSync(metadata, { throwIfNoEntry: false })) continue;
-    const contents = readFileSync2(metadata, "utf8");
+    const contents = readFileSync3(metadata, "utf8");
     let injected;
     try {
       injected = JSON.parse(contents).injectedDeps;
@@ -2728,8 +3033,8 @@ function rejectInjectedDependencies(root, tree, modules, budget) {
     if (!injected || typeof injected !== "object" || Array.isArray(injected)) continue;
     for (const source of Object.keys(injected)) {
       budget?.check();
-      const path3 = relative(root, resolve(root, dir, "..", source));
-      if (path3 !== ".." && !path3.startsWith(`..${sep}`) && !isAbsolute(path3)) fail();
+      const path3 = relative2(root, resolve2(root, dir, "..", source));
+      if (path3 !== ".." && !path3.startsWith(`..${sep2}`) && !isAbsolute2(path3)) fail();
     }
   }
   const manifests = new Set(
@@ -2753,7 +3058,7 @@ function rejectInjectedDependencies(root, tree, modules, budget) {
   const workspaceDirs = /* @__PURE__ */ new Set();
   for (const manifest of manifests) {
     budget?.check();
-    const path3 = join2(root, dirname(manifest));
+    const path3 = join3(root, dirname2(manifest));
     try {
       workspaceDirs.add(realpathSync(path3));
     } catch {
@@ -2764,7 +3069,7 @@ function rejectInjectedDependencies(root, tree, modules, budget) {
     for (const at of [root, tree]) {
       let pkg;
       try {
-        pkg = JSON.parse(readFileSync2(join2(at, manifest), "utf8"));
+        pkg = JSON.parse(readFileSync3(join3(at, manifest), "utf8"));
       } catch {
         continue;
       }
@@ -2776,9 +3081,9 @@ function rejectInjectedDependencies(root, tree, modules, budget) {
           if (typeof spec !== "string" || !spec.startsWith("workspace:")) continue;
           if (!/^(?:@[^/\\]+\/)?[^/\\]+$/.test(name) || name.split("/").some((part) => part === "." || part === ".."))
             continue;
-          let parent = join2(root, dirname(manifest));
+          let parent = join3(root, dirname2(manifest));
           while (true) {
-            const installed = join2(parent, "node_modules", name);
+            const installed = join3(parent, "node_modules", name);
             if (lstatSync(installed, { throwIfNoEntry: false })) {
               try {
                 if (!workspaceDirs.has(realpathSync(installed))) fail();
@@ -2788,9 +3093,9 @@ function rejectInjectedDependencies(root, tree, modules, budget) {
               break;
             }
             if (parent === root) break;
-            const next = dirname(parent);
-            const local = relative(root, next);
-            if (next === parent || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local))
+            const next = dirname2(parent);
+            const local = relative2(root, next);
+            if (next === parent || local === ".." || local.startsWith(`..${sep2}`) || isAbsolute2(local))
               break;
             parent = next;
           }
@@ -2835,13 +3140,13 @@ function overlayWorkingTree(root, tree, head, budget) {
       let parent = tree;
       for (const part of parts.slice(0, -1)) {
         if (!part || part === "." || part === "..") throw new Error(`Unsafe path: ${path3}`);
-        parent = join2(parent, part);
+        parent = join3(parent, part);
         const stat2 = lstatSync(parent, { throwIfNoEntry: false });
         if (!stat2) mkdirSync(parent);
         else if (!stat2.isDirectory()) throw new Error(`Unsafe parent in path: ${path3}`);
       }
-      const source = join2(root, path3);
-      const target = join2(tree, path3);
+      const source = join3(root, path3);
+      const target = join3(tree, path3);
       if (lstatSync(target, { throwIfNoEntry: false }))
         throw new Error(`Path already exists: ${path3}`);
       const stat = lstatSync(source);
@@ -2858,15 +3163,15 @@ function overlayWorkingTree(root, tree, head, budget) {
 }
 function withWorkspace(root, cwd, head, run2, budget) {
   budget?.check();
-  const local = relative(root, realpathSync(cwd));
-  if (!head) return run2({ root, cwd: join2(root, local) });
+  const local = relative2(root, realpathSync(cwd));
+  if (!head) return run2({ root, cwd: join3(root, local) });
   let scratch;
   try {
-    scratch = mkdtempSync(join2(tmpdir(), "sniff-head-"));
+    scratch = mkdtempSync2(join3(tmpdir2(), "sniff-head-"));
   } catch (error) {
     throw new GitError(`Cannot create a snapshot of ${head}: ${error.message}`);
   }
-  const tree = join2(scratch, "tree");
+  const tree = join3(scratch, "tree");
   try {
     git(root, ["worktree", "add", "--detach", "--quiet", tree, head], budget);
     for (const dir of liveNodeModules(root, budget)) mirror(root, tree, dir, budget);
@@ -2875,10 +3180,10 @@ function withWorkspace(root, cwd, head, run2, budget) {
       try {
         git(root, ["worktree", "remove", "--force", "--force", tree]);
       } catch {
-        rmSync(scratch, { recursive: true, force: true });
+        rmSync2(scratch, { recursive: true, force: true });
         git(root, ["worktree", "prune"]);
       }
-      rmSync(scratch, { recursive: true, force: true });
+      rmSync2(scratch, { recursive: true, force: true });
     } catch (cleanup) {
       if (error instanceof BudgetExceeded) {
         throw new BudgetExceeded(`${error.message} Cleanup failed: ${cleanup.message}`);
@@ -2891,14 +3196,14 @@ function withWorkspace(root, cwd, head, run2, budget) {
   const remove = () => {
     try {
       git(root, ["worktree", "remove", "--force", tree]);
-      rmSync(scratch, { recursive: true, force: true });
+      rmSync2(scratch, { recursive: true, force: true });
     } catch (error) {
       throw new GitError(`Cannot remove the snapshot at ${tree}: ${error.message}`);
     }
   };
   let result;
   try {
-    result = run2({ root: tree, cwd: join2(tree, local) });
+    result = run2({ root: tree, cwd: join3(tree, local) });
   } catch (error) {
     try {
       remove();
@@ -2923,57 +3228,57 @@ function mirror(root, tree, dir, budget) {
   let current = tree;
   for (const part of dir.split("/")) {
     budget?.check();
-    current = join2(current, part);
+    current = join3(current, part);
     const stat = lstatSync(current, { throwIfNoEntry: false });
     if (!stat) mkdirSync(current);
     else if (!stat.isDirectory()) {
-      throw new Error(`${relative(tree, current)} is not a directory in the snapshot`);
+      throw new Error(`${relative2(tree, current)} is not a directory in the snapshot`);
     }
   }
-  for (const name of readdirSync(join2(root, dir))) {
+  for (const name of readdirSync(join3(root, dir))) {
     budget?.check();
-    const entry = join2(dir, name);
-    const live = join2(root, entry);
+    const entry = join3(dir, name);
+    const live = join3(root, entry);
     if ((name.startsWith("@") || name === ".bin") && !lstatSync(live).isSymbolicLink()) {
       mirror(root, tree, entry, budget);
       continue;
     }
-    if (lstatSync(join2(tree, entry), { throwIfNoEntry: false })) continue;
+    if (lstatSync(join3(tree, entry), { throwIfNoEntry: false })) continue;
     const target = workspaceTarget(root, live);
-    symlinkSync(target === void 0 ? live : join2(tree, target), join2(tree, entry));
+    symlinkSync(target === void 0 ? live : join3(tree, target), join3(tree, entry));
   }
 }
 function workspaceTarget(root, live) {
   if (!lstatSync(live).isSymbolicLink()) return void 0;
   let resolved;
   try {
-    resolved = relative(root, realpathSync(live));
+    resolved = relative2(root, realpathSync(live));
   } catch {
     return void 0;
   }
-  const inRepo = resolved !== "" && !resolved.startsWith("..") && !isAbsolute(resolved);
-  return inRepo && !resolved.split(sep).includes("node_modules") ? resolved : void 0;
+  const inRepo = resolved !== "" && !resolved.startsWith("..") && !isAbsolute2(resolved);
+  return inRepo && !resolved.split(sep2).includes("node_modules") ? resolved : void 0;
 }
 
 // ../cli/src/census/js.ts
 import { createHash } from "node:crypto";
 import {
-  existsSync as existsSync2,
+  existsSync as existsSync3,
   lstatSync as lstatSync2,
-  mkdtempSync as mkdtempSync2,
-  readFileSync as readFileSync4,
+  mkdtempSync as mkdtempSync3,
+  readFileSync as readFileSync5,
   realpathSync as realpathSync3,
-  rmSync as rmSync2,
+  rmSync as rmSync3,
   statSync as statSync2
 } from "node:fs";
-import { createRequire as createRequire2 } from "node:module";
-import { tmpdir as tmpdir2 } from "node:os";
+import { createRequire as createRequire3 } from "node:module";
+import { tmpdir as tmpdir3 } from "node:os";
 import path2 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../cli/src/census/jest-transform.ts
-import { existsSync, readdirSync as readdirSync2, readFileSync as readFileSync3, realpathSync as realpathSync2, statSync } from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync } from "node:fs";
+import { createRequire as createRequire2 } from "node:module";
 import path from "node:path";
 var regexLiteral = /* @__PURE__ */ Symbol("babel-regex-literal");
 var jestConfigNames = ["js", "cjs", "mjs", "ts", "cts", "mts", "json"].map(
@@ -3018,7 +3323,7 @@ function literal(node, allowRegex = true) {
   return result;
 }
 function readConfig(file) {
-  const source = readFileSync3(file, "utf8");
+  const source = readFileSync4(file, "utf8");
   if (file.endsWith(".json") || path.basename(file) === ".babelrc") {
     return literal(parseExpression(source), false);
   }
@@ -3143,7 +3448,7 @@ function safeBabelFiles(cwd) {
       } else if (babelConfigNames.has(entry.name)) {
         if (!safeBabelConfig(readConfig(file))) return false;
       } else if (entry.name === "package.json") {
-        const manifest = JSON.parse(readFileSync3(file, "utf8"));
+        const manifest = JSON.parse(readFileSync4(file, "utf8"));
         if (!object(manifest)) return false;
         if (manifest.babel !== void 0 && !safeBabelConfig(manifest.babel)) return false;
       }
@@ -3193,13 +3498,13 @@ function safeBrowserslist(cwd, env) {
   if (env.BROWSERSLIST) return safeBrowserQueries(env.BROWSERSLIST);
   let directory = cwd;
   while (true) {
-    const configs = ["browserslist", ".browserslistrc"].map((name) => path.join(directory, name)).filter((file) => existsSync(file) && statSync(file).isFile());
-    if (configs.length > 1 || configs.some((file) => !safeBrowserRc(readFileSync3(file, "utf8"))))
+    const configs = ["browserslist", ".browserslistrc"].map((name) => path.join(directory, name)).filter((file) => existsSync2(file) && statSync(file).isFile());
+    if (configs.length > 1 || configs.some((file) => !safeBrowserRc(readFileSync4(file, "utf8"))))
       return false;
     const manifest = path.join(directory, "package.json");
     let hasManifestConfig = false;
-    if (existsSync(manifest)) {
-      const data = JSON.parse(readFileSync3(manifest, "utf8"));
+    if (existsSync2(manifest)) {
+      const data = JSON.parse(readFileSync4(manifest, "utf8"));
       if (!object(data) || data.browserlist !== void 0 && data.browserslist === void 0 || data.browserslist !== void 0 && (configs.length > 0 || !safeBrowserConfig(data.browserslist)))
         return false;
       hasManifestConfig = data.browserslist !== void 0;
@@ -3245,15 +3550,15 @@ function safeJestTransform({
     const relative7 = path.relative(cwd, realpathSync2(file));
     if (relative7 === ".." || relative7.startsWith(`..${path.sep}`) || path.isAbsolute(relative7))
       return false;
-    const manifest = JSON.parse(readFileSync3(path.join(cwd, "package.json"), "utf8"));
+    const manifest = JSON.parse(readFileSync4(path.join(cwd, "package.json"), "utf8"));
     if (!object(manifest)) return false;
-    const configs = jestConfigNames.map((name) => path.join(cwd, name)).filter(existsSync);
+    const configs = jestConfigNames.map((name) => path.join(cwd, name)).filter(existsSync2);
     if (configs.length > 1 || configs.length && manifest.jest !== void 0) return false;
     const raw = configs[0] ? readConfig(configs[0]) : manifest.jest ?? {};
     if (!safeJestOptions(raw) || !object(globals) || Object.keys(globals).length) return false;
     if (!Array.isArray(transform)) return false;
-    const jestRequire = createRequire(jestBinary);
-    const projectRequire = createRequire(path.join(cwd, "package.json"));
+    const jestRequire = createRequire2(jestBinary);
+    const projectRequire = createRequire2(path.join(cwd, "package.json"));
     const resolve4 = (name, project = false) => {
       try {
         return realpathSync2((project ? projectRequire : jestRequire).resolve(name));
@@ -3263,8 +3568,8 @@ function safeJestTransform({
     };
     let babelJest = resolve4("babel-jest");
     try {
-      const cliRequire = createRequire(jestRequire.resolve("jest-cli"));
-      const configRequire = createRequire(cliRequire.resolve("jest-config"));
+      const cliRequire = createRequire2(jestRequire.resolve("jest-cli"));
+      const configRequire = createRequire2(cliRequire.resolve("jest-config"));
       babelJest = realpathSync2(configRequire.resolve("babel-jest"));
     } catch {
     }
@@ -3416,9 +3721,9 @@ var jestConfig = external_exports.object({
 function unverified(reason) {
   return { tests: [], focused: [], state: "unverified", reason };
 }
-function removeScratch(directory, expired) {
+function removeScratch2(directory, expired) {
   try {
-    rmSync2(directory, { recursive: true, force: true });
+    rmSync3(directory, { recursive: true, force: true });
   } catch (error) {
     if (expired)
       throw new BudgetExceeded(`${expired.message} Cleanup failed: ${error.message}`);
@@ -3426,7 +3731,7 @@ function removeScratch(directory, expired) {
   }
 }
 function readJson(file) {
-  return JSON.parse(readFileSync4(file, "utf8"));
+  return JSON.parse(readFileSync5(file, "utf8"));
 }
 function run(command, args, cwd, budget, env = process.env) {
   return spawnWithBudget(
@@ -3449,7 +3754,7 @@ function within(root, file) {
 }
 function sourceUnchanged(file, source) {
   try {
-    return readFileSync4(file, "utf8") === source;
+    return readFileSync5(file, "utf8") === source;
   } catch {
     return false;
   }
@@ -3522,7 +3827,7 @@ function scanFacts(source, file, cwd, budget) {
   return parsed.success ? parsed.data : null;
 }
 function sourceEvidence(file, cwd, budget) {
-  const source = readFileSync4(file, "utf8");
+  const source = readFileSync5(file, "utf8");
   const fallback = scanFacts(source, file, cwd, budget);
   let writes = !fallback || fallback.sourceWrites === null ? null : [];
   for (const target of fallback?.sourceWrites ?? []) {
@@ -3539,7 +3844,7 @@ function mayWriteSource(evidence, file) {
   return Boolean(evidence && (evidence.writes === null || evidence.writes.includes(file)));
 }
 function runVitest(cwd, files, directory, budget) {
-  const require2 = createRequire2(path2.join(cwd, "package.json"));
+  const require2 = createRequire3(path2.join(cwd, "package.json"));
   const pkgPath = require2.resolve("vitest/package.json");
   const pkg = external_exports.object({ version: external_exports.string() }).parse(readJson(pkgPath));
   if (!/^5\./.test(pkg.version))
@@ -3547,7 +3852,7 @@ function runVitest(cwd, files, directory, budget) {
   const output = path2.join(directory, "vitest.json");
   const driver = helper("vitest-driver.mjs");
   const setup = helper("vitest-setup.mjs");
-  if (!existsSync2(driver) || !existsSync2(setup))
+  if (!existsSync3(driver) || !existsSync3(setup))
     return unverified("Vitest census helpers are missing");
   const evidence = new Map(
     [...files.keys()].map((file) => [file, sourceEvidence(file, cwd, budget)])
@@ -3561,7 +3866,7 @@ function runVitest(cwd, files, directory, budget) {
     }),
     SNIFF_CENSUS_VITEST_API: path2.join(path2.dirname(pkgPath), "dist/index.js")
   });
-  if (result.error || result.status !== 0 || !existsSync2(output)) {
+  if (result.error || result.status !== 0 || !existsSync3(output)) {
     return unverified("Vitest could not complete census collection");
   }
   const raw = readJson(output);
@@ -3631,9 +3936,9 @@ function runVitest(cwd, files, directory, budget) {
   };
 }
 function runJest(cwd, files, directory, budget) {
-  const require2 = createRequire2(path2.join(cwd, "package.json"));
+  const require2 = createRequire3(path2.join(cwd, "package.json"));
   const binary = require2.resolve("jest/bin/jest");
-  const jestRequire = createRequire2(binary);
+  const jestRequire = createRequire3(binary);
   let standardEnvironment;
   try {
     standardEnvironment = jestRequire.resolve("jest-environment-node");
@@ -3666,7 +3971,7 @@ function runJest(cwd, files, directory, budget) {
   const initialTransforms = new Map([...files.keys()].map((file) => [file, transformSafe(file)]));
   let assertionCountsSupported = false;
   try {
-    const circusRequire = createRequire2(project.testRunner);
+    const circusRequire = createRequire3(project.testRunner);
     const circus = external_exports.object({ version: external_exports.string() }).parse(readJson(circusRequire.resolve("jest-circus/package.json")));
     const version = /^(\d+)\.(\d+)\.(\d+)(?:$|[+-])/.exec(circus.version);
     if (version) {
@@ -3680,7 +3985,7 @@ function runJest(cwd, files, directory, budget) {
   const environment = helper("jest-environment.cjs");
   const setup = helper("jest-setup.cjs");
   const resolver = helper("jest-resolver.cjs");
-  if (!existsSync2(environment) || !existsSync2(setup) || !existsSync2(resolver))
+  if (!existsSync3(environment) || !existsSync3(setup) || !existsSync3(resolver))
     return unverified("Jest census helper is missing");
   const output = path2.join(directory, "jest.json");
   const result = run(
@@ -3708,7 +4013,7 @@ function runJest(cwd, files, directory, budget) {
       SNIFF_CENSUS_ACTIVE_FILE: void 0
     }
   );
-  if (result.error || !existsSync2(output))
+  if (result.error || !existsSync3(output))
     return unverified("Jest could not complete census collection");
   const report = jestReport.safeParse(readJson(output));
   if (!report.success || report.data.wasInterrupted) {
@@ -3725,7 +4030,7 @@ function runJest(cwd, files, directory, budget) {
   for (const file of report.data.testResults) {
     const key = createHash("sha256").update(file.name).digest("hex");
     const observationPath = path2.join(directory, `${key}.json`);
-    if (!existsSync2(observationPath))
+    if (!existsSync3(observationPath))
       return unverified("Jest Circus focus instrumentation did not run");
     const observation = jestObservation.safeParse(readJson(observationPath));
     if (!observation.success || observation.data.file !== file.name || observation.data.hasFocusedTests !== observation.data.focused.length > 0) {
@@ -3751,7 +4056,7 @@ function runJest(cwd, files, directory, budget) {
     const otherSourcesSafe = [...evidence.entries()].every(
       ([name, item]) => name === file.name || !mayWriteSource(item, fileEvidence.realFile) && initialTransforms.get(name) && transformSafe(name) && sourceUnchanged(name, item.source)
     );
-    const attributable = otherSourcesSafe && Array.isArray(project.setupFiles) && project.setupFiles.length === 0 && project.setupFilesAfterEnv.length === 0 && Array.isArray(project.moduleNameMapper) && project.moduleNameMapper.length === 0 && initialTransforms.get(file.name) && transformSafe(file.name) && sourceUnchanged(file.name, fileEvidence.source) && !mayWriteSource(fileEvidence, fileEvidence.realFile) && standardEnvironment !== void 0 && project.testEnvironment === standardEnvironment && (!observation.data.nativeAssertion || fallback?.collectionUnsupported === true) && !observation.data.concurrent && !project.resolver && !existsSync2(path2.join(directory, "unsupported-all")) && !existsSync2(path2.join(directory, `unsupported-${key}`));
+    const attributable = otherSourcesSafe && Array.isArray(project.setupFiles) && project.setupFiles.length === 0 && project.setupFilesAfterEnv.length === 0 && Array.isArray(project.moduleNameMapper) && project.moduleNameMapper.length === 0 && initialTransforms.get(file.name) && transformSafe(file.name) && sourceUnchanged(file.name, fileEvidence.source) && !mayWriteSource(fileEvidence, fileEvidence.realFile) && standardEnvironment !== void 0 && project.testEnvironment === standardEnvironment && (!observation.data.nativeAssertion || fallback?.collectionUnsupported === true) && !observation.data.concurrent && !project.resolver && !existsSync3(path2.join(directory, "unsupported-all")) && !existsSync3(path2.join(directory, `unsupported-${key}`));
     const masks = matchCensusFacts(
       fallback,
       file.assertionResults.map((test) => ({
@@ -3774,7 +4079,7 @@ function runJest(cwd, files, directory, budget) {
         status,
         assertions: assertionCountsSupported && observation.data.nativeInstrumentation && attributable && !masks.has(index) && !observation.data.nativeAssertionTests.includes(
           JSON.stringify([...test.ancestorTitles, test.title])
-        ) && !observation.data.concurrent && !observation.data.hookAssertionFailures.includes(test.fullName) && !project.resolver && !existsSync2(path2.join(directory, "unsupported-all")) && !existsSync2(path2.join(directory, `unsupported-${key}`)) && status === "passed" ? test.numPassingAsserts ?? null : null,
+        ) && !observation.data.concurrent && !observation.data.hookAssertionFailures.includes(test.fullName) && !project.resolver && !existsSync3(path2.join(directory, "unsupported-all")) && !existsSync3(path2.join(directory, `unsupported-${key}`)) && status === "passed" ? test.numPassingAsserts ?? null : null,
         line: test.location?.line ?? null
       });
     }
@@ -3813,7 +4118,7 @@ function runJsCensus(request) {
     if (!within(root, cwd) || !statSync2(cwd).isDirectory())
       return unverified("Project directory is outside the repository");
     const manifestPath = path2.join(cwd, "package.json");
-    if (existsSync2(manifestPath)) {
+    if (existsSync3(manifestPath)) {
       const manifest = external_exports.object({ scripts: external_exports.object({ test: external_exports.string().optional() }).optional() }).parse(readJson(manifestPath));
       const script = manifest.scripts?.test;
       if (script !== void 0 && !(request.runner === "vitest" ? /^vitest(?:\s+(?:run|--run))?$/ : /^jest(?:\s+--runInBand)?$/).test(script.trim())) {
@@ -3832,7 +4137,7 @@ function runJsCensus(request) {
       files.set(absolute, file);
     }
     if (!files.size) return { tests: [], focused: [], state: "ok", reason: null };
-    directory = mkdtempSync2(path2.join(tmpdir2(), "sniff-js-census-"));
+    directory = mkdtempSync3(path2.join(tmpdir3(), "sniff-js-census-"));
     const result = request.runner === "vitest" ? runVitest(cwd, files, directory, request.budget) : runJest(cwd, files, directory, request.budget);
     request.budget?.check();
     return result;
@@ -3843,23 +4148,23 @@ function runJsCensus(request) {
     }
     return unverified("Runner, configuration, files, or census evidence could not be accessed");
   } finally {
-    if (directory) removeScratch(directory, expired);
+    if (directory) removeScratch2(directory, expired);
   }
 }
 
 // ../cli/src/census/mocha.ts
 import {
-  existsSync as existsSync3,
+  existsSync as existsSync4,
   lstatSync as lstatSync3,
-  mkdtempSync as mkdtempSync3,
+  mkdtempSync as mkdtempSync4,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync5,
+  readFileSync as readFileSync6,
   realpathSync as realpathSync4,
-  rmSync as rmSync3
+  rmSync as rmSync4
 } from "node:fs";
-import { createRequire as createRequire3 } from "node:module";
-import { tmpdir as tmpdir3 } from "node:os";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join3, relative as relative2, sep as sep2 } from "node:path";
+import { createRequire as createRequire4 } from "node:module";
+import { tmpdir as tmpdir4 } from "node:os";
+import { dirname as dirname3, isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var mochaReport = external_exports.object({
   tests: external_exports.array(
@@ -3880,15 +4185,15 @@ var mochaReport = external_exports.object({
   reason: external_exports.string().nullable()
 });
 function inside(root, file) {
-  const local = relative2(root, file);
-  return local === "" || local !== ".." && !local.startsWith(`..${sep2}`) && !isAbsolute2(local);
+  const local = relative3(root, file);
+  return local === "" || local !== ".." && !local.startsWith(`..${sep3}`) && !isAbsolute3(local);
 }
 function present(file) {
   return lstatSync3(file, { throwIfNoEntry: false }) !== void 0;
 }
-function removeScratch2(directory, expired) {
+function removeScratch3(directory, expired) {
   try {
-    rmSync3(directory, { recursive: true, force: true });
+    rmSync4(directory, { recursive: true, force: true });
   } catch (error) {
     if (expired)
       throw new BudgetExceeded(`${expired.message} Cleanup failed: ${error.message}`);
@@ -3902,7 +4207,7 @@ function selection(root, cwd, budget, originRoot) {
   if (!inside(root, cwd)) throw new Error("Mocha project directory is outside the repository");
   if (process.env.MOCHA_OPTIONS?.trim())
     throw new Error("Mocha environment options cannot be verified");
-  const manifestPath = join3(cwd, "package.json");
+  const manifestPath = join4(cwd, "package.json");
   const manifest = external_exports.object({
     mocha: external_exports.unknown().optional(),
     scripts: external_exports.object({
@@ -3910,38 +4215,38 @@ function selection(root, cwd, budget, originRoot) {
       pretest: external_exports.unknown().optional(),
       posttest: external_exports.unknown().optional()
     }).optional()
-  }).parse(JSON.parse(readFileSync5(manifestPath, "utf8")));
+  }).parse(JSON.parse(readFileSync6(manifestPath, "utf8")));
   if (manifest.mocha !== void 0 || manifest.scripts?.test?.trim() !== "mocha" || manifest.scripts?.pretest !== void 0 || manifest.scripts?.posttest !== void 0) {
     throw new Error("Mocha configuration or test script cannot be verified");
   }
-  for (const start of [cwd, ...originRoot ? [dirname2(realpathSync4(originRoot))] : []]) {
-    for (let dir = start; ; dir = dirname2(dir)) {
+  for (const start of [cwd, ...originRoot ? [dirname3(realpathSync4(originRoot))] : []]) {
+    for (let dir = start; ; dir = dirname3(dir)) {
       budget?.check();
       if (["js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"].some(
-        (extension) => present(join3(dir, `.mocharc.${extension}`))
-      ) || present(join3(dir, "mocha.opts"))) {
+        (extension) => present(join4(dir, `.mocharc.${extension}`))
+      ) || present(join4(dir, "mocha.opts"))) {
         throw new Error("Mocha configuration cannot be verified");
       }
-      if (dir === dirname2(dir)) break;
+      if (dir === dirname3(dir)) break;
     }
   }
   let dependencyDir = cwd;
-  while (!existsSync3(join3(dependencyDir, "node_modules", "mocha", "package.json"))) {
+  while (!existsSync4(join4(dependencyDir, "node_modules", "mocha", "package.json"))) {
     if (dependencyDir === root || !inside(root, dependencyDir)) {
       throw new Error("The Mocha dependency is not installed in the repository");
     }
-    dependencyDir = dirname2(dependencyDir);
+    dependencyDir = dirname3(dependencyDir);
   }
-  const require2 = createRequire3(manifestPath);
-  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync5(require2.resolve("mocha/package.json"), "utf8")));
+  const require2 = createRequire4(manifestPath);
+  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(require2.resolve("mocha/package.json"), "utf8")));
   if (!/^11\./.test(metadata.version))
     throw new Error("Unsupported Mocha version; Mocha 11 is required");
-  const testDir = join3(cwd, "test");
+  const testDir = join4(cwd, "test");
   if (!lstatSync3(testDir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("Mocha default test directory could not be verified");
   }
   const files = readdirSync3(testDir, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && /\.(?:js|cjs|mjs)$/.test(entry.name)).map((entry) => {
-    const file = join3(testDir, entry.name);
+    const file = join4(testDir, entry.name);
     if (!entry.isFile() || realpathSync4(file) !== file)
       throw new Error("Mocha test files must be regular files inside the snapshot");
     return file;
@@ -3953,7 +4258,7 @@ function discoverMochaFiles(request) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
   const selected = new Set(files);
   return request.files.filter((file) => {
-    const absolute = join3(root, file);
+    const absolute = join4(root, file);
     if (!inside(root, absolute) || realpathSync4(absolute) !== absolute) {
       throw new Error("Affected files must resolve to their snapshot paths");
     }
@@ -3962,11 +4267,11 @@ function discoverMochaFiles(request) {
 }
 function listMochaFiles(request) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
-  return files.map((file) => relative2(root, file).split(sep2).join("/"));
+  return files.map((file) => relative3(root, file).split(sep3).join("/"));
 }
 function verifyMochaMutationSelection(request) {
   const { files } = selection(request.root, request.cwd, request.budget, request.originRoot);
-  const require2 = createRequire3(join3(request.cwd, "package.json"));
+  const require2 = createRequire4(join4(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
     let metadata;
     try {
@@ -3974,7 +4279,7 @@ function verifyMochaMutationSelection(request) {
     } catch {
       continue;
     }
-    const version = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync5(metadata, "utf8")));
+    const version = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(metadata, "utf8")));
     if (version.version !== "10.1.1") {
       throw new Error("Unsupported Stryker or Mocha runner version for verified selection");
     }
@@ -3982,9 +4287,9 @@ function verifyMochaMutationSelection(request) {
   const configNames = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"];
   if (configNames.some(
     (name) => ["json", "js", "mjs", "cjs"].some(
-      (extension) => present(join3(request.cwd, `${name}.${extension}`))
+      (extension) => present(join4(request.cwd, `${name}.${extension}`))
     )
-  ) || present(join3(request.cwd, "test", "mocha.opts"))) {
+  ) || present(join4(request.cwd, "test", "mocha.opts"))) {
     throw new Error("Stryker or Mocha options cannot be verified");
   }
   if (files.some((file) => !file.endsWith(".js"))) {
@@ -3994,7 +4299,7 @@ function verifyMochaMutationSelection(request) {
     request.budget?.check();
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue;
-      const file = join3(dir, entry.name);
+      const file = join4(dir, entry.name);
       if (entry.isSymbolicLink()) {
         throw new Error("Stryker test selection contains a symlink");
       }
@@ -4004,10 +4309,10 @@ function verifyMochaMutationSelection(request) {
       }
     }
   };
-  for (const entry of readdirSync3(join3(request.cwd, "test"), { withFileTypes: true })) {
+  for (const entry of readdirSync3(join4(request.cwd, "test"), { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     if (entry.isSymbolicLink()) throw new Error("Stryker test selection contains a symlink");
-    if (entry.isDirectory()) visit(join3(request.cwd, "test", entry.name));
+    if (entry.isDirectory()) visit(join4(request.cwd, "test", entry.name));
   }
 }
 function runMochaCensus(request) {
@@ -4024,17 +4329,17 @@ function runMochaCensus(request) {
     const selected = selection(request.root, request.cwd, request.budget, request.originRoot);
     const wanted = new Map(
       request.files.map((file) => {
-        if (!file || file.includes("\\") || isAbsolute2(file) || file.split("/").includes("..")) {
+        if (!file || file.includes("\\") || isAbsolute3(file) || file.split("/").includes("..")) {
           throw new Error("Mocha test paths must be repository-relative");
         }
-        return [join3(selected.root, file), file];
+        return [join4(selected.root, file), file];
       })
     );
     if (wanted.size !== request.files.length || [...wanted.keys()].some((file) => !selected.files.includes(file))) {
       return unverified3("Affected files are not uniquely selected by Mocha");
     }
-    directory = mkdtempSync3(join3(tmpdir3(), "sniff-mocha-census-"));
-    const output = join3(directory, "census.json");
+    directory = mkdtempSync4(join4(tmpdir4(), "sniff-mocha-census-"));
+    const output = join4(directory, "census.json");
     const driver = fileURLToPath3(new URL("../../census/mocha-driver.cjs", import.meta.url));
     const result = spawnWithBudget(
       process.execPath,
@@ -4057,10 +4362,10 @@ function runMochaCensus(request) {
       },
       request.budget
     );
-    if (result.error || result.status !== 0 || !existsSync3(output)) {
+    if (result.error || result.status !== 0 || !existsSync4(output)) {
       return unverified3("Mocha census did not complete");
     }
-    const report = mochaReport.safeParse(JSON.parse(readFileSync5(output, "utf8")));
+    const report = mochaReport.safeParse(JSON.parse(readFileSync6(output, "utf8")));
     if (!report.success) return unverified3("Mocha returned invalid census evidence");
     const allFiles = new Set(selected.files);
     if (report.data.tests.some((test) => !wanted.has(test.file)) || report.data.focused.some((focus) => !allFiles.has(focus.file))) {
@@ -4071,7 +4376,7 @@ function runMochaCensus(request) {
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
-        file: relative2(selected.root, focus.file).split(sep2).join("/")
+        file: relative3(selected.root, focus.file).split(sep3).join("/")
       }))
     };
   } catch (error) {
@@ -4081,22 +4386,22 @@ function runMochaCensus(request) {
     }
     return unverified3("Mocha runner, selection, or census evidence could not be verified");
   } finally {
-    if (directory) removeScratch2(directory, expired);
+    if (directory) removeScratch3(directory, expired);
   }
 }
 
 // ../cli/src/census/pytest.ts
 import {
-  existsSync as existsSync4,
+  existsSync as existsSync5,
   lstatSync as lstatSync4,
-  mkdtempSync as mkdtempSync4,
-  readFileSync as readFileSync6,
+  mkdtempSync as mkdtempSync5,
+  readFileSync as readFileSync7,
   realpathSync as realpathSync5,
-  rmSync as rmSync4,
+  rmSync as rmSync5,
   statSync as statSync3
 } from "node:fs";
-import { tmpdir as tmpdir4 } from "node:os";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join4, relative as relative3, resolve as resolve2, sep as sep3 } from "node:path";
+import { tmpdir as tmpdir5 } from "node:os";
+import { dirname as dirname4, isAbsolute as isAbsolute4, join as join5, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var HELPER = fileURLToPath4(new URL("../../py/sniff_census.py", import.meta.url));
 var reportSchema = external_exports.object({
@@ -4124,9 +4429,9 @@ var reportSchema = external_exports.object({
 function unverified2(reason) {
   return { tests: [], focused: [], state: "unverified", reason };
 }
-function removeScratch3(directory, expired) {
+function removeScratch4(directory, expired) {
   try {
-    rmSync4(directory, { recursive: true, force: true });
+    rmSync5(directory, { recursive: true, force: true });
   } catch (error) {
     if (expired)
       throw new BudgetExceeded(`${expired.message} Cleanup failed: ${error.message}`);
@@ -4134,8 +4439,8 @@ function removeScratch3(directory, expired) {
   }
 }
 function inside2(parent, child) {
-  const path3 = relative3(parent, child);
-  return path3 === "" || !isAbsolute3(path3) && path3 !== ".." && !path3.startsWith(`..${sep3}`);
+  const path3 = relative4(parent, child);
+  return path3 === "" || !isAbsolute4(path3) && path3 !== ".." && !path3.startsWith(`..${sep4}`);
 }
 function runPytestCensus(request) {
   request.budget?.check();
@@ -4155,10 +4460,10 @@ function runPytestCensus(request) {
       return unverified2("pytest selected files contain duplicates");
     }
     files = request.files.map((path3) => {
-      if (path3 === "" || path3.includes("\\") || path3.includes("\0") || path3.includes("::") || isAbsolute3(path3) || path3.split("/").some((part) => part === "" || part === "." || part === "..")) {
+      if (path3 === "" || path3.includes("\\") || path3.includes("\0") || path3.includes("::") || isAbsolute4(path3) || path3.split("/").some((part) => part === "" || part === "." || part === "..")) {
         throw new Error("invalid selected file");
       }
-      const absolute = resolve2(root, path3);
+      const absolute = resolve3(root, path3);
       const real = realpathSync5(absolute);
       if (!inside2(cwd, real) || !inside2(root, real) || !statSync3(real).isFile() || real !== absolute) {
         throw new Error("unsafe selected file");
@@ -4171,18 +4476,18 @@ function runPytestCensus(request) {
   let scratch;
   let expired;
   try {
-    scratch = mkdtempSync4(join4(tmpdir4(), "sniff-pytest-census-"));
-    const output = join4(scratch, "report.json");
+    scratch = mkdtempSync5(join5(tmpdir5(), "sniff-pytest-census-"));
+    const output = join5(scratch, "report.json");
     const venvExecutable = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
     const venvs = [];
-    for (let directory = cwd; inside2(root, directory); directory = dirname3(directory)) {
-      venvs.push(join4(originRoot, relative3(root, directory), ".venv"));
-      if (originRoot !== root) venvs.push(join4(directory, ".venv"));
+    for (let directory = cwd; inside2(root, directory); directory = dirname4(directory)) {
+      venvs.push(join5(originRoot, relative4(root, directory), ".venv"));
+      if (originRoot !== root) venvs.push(join5(directory, ".venv"));
       if (directory === root) break;
     }
     const venv = venvs.find((path3) => lstatSync4(path3, { throwIfNoEntry: false }));
-    const python = venv ? join4(venv, venvExecutable) : process.platform === "win32" ? "python" : "python3";
-    if (venv && !existsSync4(python)) {
+    const python = venv ? join5(venv, venvExecutable) : process.platform === "win32" ? "python" : "python3";
+    if (venv && !existsSync5(python)) {
       return unverified2("pytest virtual environment has no usable Python interpreter");
     }
     const result = spawnWithBudget(
@@ -4191,7 +4496,7 @@ function runPytestCensus(request) {
       {
         cwd,
         encoding: "utf8",
-        env: { ...process.env, PYTHONPYCACHEPREFIX: join4(scratch, "bytecode") },
+        env: { ...process.env, PYTHONPYCACHEPREFIX: join5(scratch, "bytecode") },
         timeout: 3e5,
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024 * 1024
@@ -4203,7 +4508,7 @@ function runPytestCensus(request) {
         "pytest could not start or complete; check the project's Python environment"
       );
     }
-    const parsed = reportSchema.safeParse(JSON.parse(readFileSync6(output, "utf8")));
+    const parsed = reportSchema.safeParse(JSON.parse(readFileSync7(output, "utf8")));
     request.budget?.check();
     if (!parsed.success) return unverified2("pytest returned an invalid census report");
     const report = parsed.data;
@@ -4219,7 +4524,7 @@ function runPytestCensus(request) {
     }
     return unverified2("pytest census report could not be read");
   } finally {
-    if (scratch) removeScratch3(scratch, expired);
+    if (scratch) removeScratch4(scratch, expired);
   }
 }
 
@@ -4326,13 +4631,7 @@ function runCensus(options) {
     options.base,
     false,
     (baseAt) => withSnapshot(options.head, options.workingTree, (headAt) => {
-      const {
-        evidence: base,
-        consideredFiles: baseConsidered,
-        discoveryUnverified: baseUnverified,
-        runnerIdentity: baseRunnerIdentity,
-        mochaFiles: baseMochaFiles
-      } = runSide(
+      const baseSide = runSide(
         baseAt,
         baseFiles,
         baseCandidates,
@@ -4343,13 +4642,7 @@ function runCensus(options) {
         options.root,
         options.budget
       );
-      const {
-        evidence: head,
-        consideredFiles: headConsidered,
-        discoveryUnverified: headUnverified,
-        runnerIdentity: headRunnerIdentity,
-        mochaFiles: headMochaFiles
-      } = runSide(
+      const headSide = runSide(
         headAt,
         headFiles,
         headCandidates,
@@ -4360,8 +4653,60 @@ function runCensus(options) {
         options.root,
         options.budget
       );
-      for (const file2 of baseMochaFiles) baseFiles.add(file2);
-      for (const file2 of headMochaFiles) headFiles.add(file2);
+      for (const file2 of baseSide.mochaFiles) baseFiles.add(file2);
+      for (const file2 of headSide.mochaFiles) headFiles.add(file2);
+      if (options.mutation !== false) {
+        const targets = options.files.filter((file2) => {
+          const classification = options.classifyHead(file2.path);
+          return classification?.role === "source" && classification.language !== "py" && !headFiles.has(file2.path) && strykerTargetPath(headAt.root, headAt.cwd, file2) !== void 0;
+        });
+        const verify = (at, side, paths) => {
+          for (const group of side.mochaMutationGroups) {
+            if (!group.sources.some((file2) => paths.has(file2))) continue;
+            let reason;
+            try {
+              if (realpathSync6(group.cwd) !== realpathSync6(at.cwd)) {
+                throw new Error("Mocha census and Stryker use different project directories");
+              }
+              verifyMochaMutationSelection({
+                root: at.root,
+                cwd: group.cwd,
+                files: group.files,
+                budget: options.budget,
+                originRoot: options.root
+              });
+              if (!group.mutationSafe) {
+                reason = "Mocha test titles cannot be distinguished by the Stryker runner.";
+              }
+            } catch (error2) {
+              if (error2 instanceof BudgetExceeded) throw error2;
+              reason = `mocha discovery: ${error2.message}`;
+            }
+            if (!reason) continue;
+            side.discoveryUnverified = true;
+            if (side.evidence.state === "ok") side.evidence.state = "unverified";
+            side.evidence.unverified ??= [];
+            side.evidence.unverified.push(reason);
+            side.evidence.reason = [side.evidence.reason, reason].filter(Boolean).join("; ");
+          }
+        };
+        verify(baseAt, baseSide, new Set(targets.map((file2) => file2.oldPath ?? file2.path)));
+        verify(headAt, headSide, new Set(targets.map((file2) => file2.path)));
+      }
+      const {
+        evidence: base,
+        consideredFiles: baseConsidered,
+        discoveryUnverified: baseUnverified,
+        runnerIdentity: baseRunnerIdentity,
+        mochaFiles: baseMochaFiles
+      } = baseSide;
+      const {
+        evidence: head,
+        consideredFiles: headConsidered,
+        discoveryUnverified: headUnverified,
+        runnerIdentity: headRunnerIdentity,
+        mochaFiles: headMochaFiles
+      } = headSide;
       const fixtureChanged = options.files.some(
         (changed) => [changed.oldPath ?? changed.path, changed.path].some(
           (path3) => path3.split("/").at(-1) === "conftest.py"
@@ -4499,7 +4844,7 @@ function embeddedRunnerConfigChanged(options, file) {
   }
   try {
     const before = file.status === "A" ? "" : git(options.root, ["show", `${options.base}:${beforePath}`], options.budget);
-    const after = file.status === "D" ? "" : options.workingTree ? readFileSync7(join5(options.root, file.path), "utf8") : git(options.root, ["show", `${options.head}:${file.path}`], options.budget);
+    const after = file.status === "D" ? "" : options.workingTree ? readFileSync8(join6(options.root, file.path), "utf8") : git(options.root, ["show", `${options.head}:${file.path}`], options.budget);
     if (beforeName === "package.json" || afterName === "package.json") {
       const select = (text) => {
         if (!text) return { jest: null, mocha: null, scripts: {} };
@@ -4614,14 +4959,14 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
       if (isDefaultJsTest(file)) return true;
       for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
         if (!cache.has(dir)) {
-          const names = workingTree ? existsSync5(join5(root, dir)) ? readdirSync4(join5(root, dir)) : [] : tracked.get(dir) ?? [];
+          const names = workingTree ? existsSync6(join6(root, dir)) ? readdirSync4(join6(root, dir)) : [] : tracked.get(dir) ?? [];
           let uncertain = names.some(
             (name) => isTestRunnerConfig(name) && !/^\.?pytest\.(?:ini|toml)$/.test(name)
           );
           if (names.includes("package.json")) {
             try {
               const packagePath = posix.join(dir, "package.json");
-              const text = workingTree ? readFileSync7(join5(root, packagePath), "utf8") : git(root, ["show", `${revision}:${packagePath}`], budget);
+              const text = workingTree ? readFileSync8(join6(root, packagePath), "utf8") : git(root, ["show", `${revision}:${packagePath}`], budget);
               const pkg = external_exports.object({
                 jest: external_exports.unknown().optional(),
                 mocha: external_exports.unknown().optional(),
@@ -4689,10 +5034,10 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     const group = discoveries.get(key) ?? { runner, cwd: project.cwd, files: [] };
     group.files.push(file);
     discoveries.set(key, group);
-    if (inside3(at.cwd, join5(at.root, file))) {
+    if (inside3(at.cwd, join6(at.root, file))) {
       const invocation = findProject(
         at,
-        posix.join(relative4(at.root, at.cwd).split(sep4).join("/"), "__sniff_discovery__.js")
+        posix.join(relative5(at.root, at.cwd).split(sep5).join("/"), "__sniff_discovery__.js")
       );
       if (typeof invocation === "string") {
         if (!invocation.startsWith("Cannot identify a Vitest or Jest project")) {
@@ -4733,7 +5078,7 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     }
   }
   const mochaSuites = /* @__PURE__ */ new Map();
-  const mochaMutationGroups = /* @__PURE__ */ new Set();
+  const mochaMutationGroups = /* @__PURE__ */ new Map();
   for (const group of discoveries.values()) {
     try {
       const key = `${group.runner}\0${group.cwd}`;
@@ -4756,24 +5101,16 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
           budget,
           originRoot
         });
-        if (mutation && (mochaSourceGroups.get(key) ?? []).some((file) => {
-          const absolute = join5(at.root, file);
-          return !tests.includes(file) && !(dirname4(absolute) === join5(group.cwd, "test") && /\.(?:js|cjs|mjs)$/.test(file));
-        })) {
-          if (realpathSync6(group.cwd) !== realpathSync6(at.cwd)) {
-            throw new Error("Mocha census and Stryker use different project directories");
-          }
-          verifyMochaMutationSelection({
-            root: at.root,
-            cwd: group.cwd,
-            files: tests,
-            budget,
-            originRoot
-          });
-          mochaMutationGroups.add(key);
-        }
         if (mochaSourceGroups.has(key) || discovered.length) {
           mochaSuites.set(key, { runner: "mocha", cwd: group.cwd, files: tests });
+          if (mutation && mochaSourceGroups.has(key)) {
+            mochaMutationGroups.set(key, {
+              cwd: group.cwd,
+              files: tests,
+              sources: mochaSourceGroups.get(key) ?? [],
+              mutationSafe: true
+            });
+          }
         }
       }
       for (const file of discovered) {
@@ -4822,10 +5159,8 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
       if (group.runner === "mocha") {
         const mocha = runMochaCensus(request);
         run2 = mocha;
-        if (mocha.state === "ok" && !mocha.mutationSafe && mochaMutationGroups.has(`${group.runner}\0${group.cwd}`)) {
-          discoveryUnverified = true;
-          mark("unverified", "Mocha test titles cannot be distinguished by the Stryker runner.");
-        }
+        const mutationGroup = mochaMutationGroups.get(`${group.runner}\0${group.cwd}`);
+        if (mocha.state === "ok" && mutationGroup) mutationGroup.mutationSafe = mocha.mutationSafe;
       } else {
         run2 = group.runner === "pytest" ? runPytestCensus(request) : runJsCensus({ ...request, runner: group.runner });
       }
@@ -4856,7 +5191,14 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
   }
   budget?.check();
   result.reason = reasons.length ? reasons.join("; ") : null;
-  return { evidence: result, consideredFiles, discoveryUnverified, runnerIdentity, mochaFiles };
+  return {
+    evidence: result,
+    consideredFiles,
+    discoveryUnverified,
+    runnerIdentity,
+    mochaFiles,
+    mochaMutationGroups: [...mochaMutationGroups.values()]
+  };
 }
 var vitestDiscovery = `
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -4886,7 +5228,7 @@ try {
 }
 `;
 function withDiscoveryScratch(prefix, run2) {
-  const directory = mkdtempSync5(join5(tmpdir5(), prefix));
+  const directory = mkdtempSync6(join6(tmpdir6(), prefix));
   let expired;
   try {
     return run2(directory);
@@ -4894,12 +5236,12 @@ function withDiscoveryScratch(prefix, run2) {
     if (error instanceof BudgetExceeded) expired = error;
     throw error;
   } finally {
-    removeScratch4(directory, expired);
+    removeScratch5(directory, expired);
   }
 }
-function removeScratch4(directory, expired) {
+function removeScratch5(directory, expired) {
   try {
-    rmSync5(directory, { recursive: true, force: true });
+    rmSync6(directory, { recursive: true, force: true });
   } catch (error) {
     if (expired)
       throw new BudgetExceeded(`${expired.message} Cleanup failed: ${error.message}`);
@@ -4912,14 +5254,14 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
   try {
     const physicalRoot = realpathSync6(at.root);
     for (const file of files) {
-      const absolute2 = join5(at.root, file);
-      if (!inside3(at.root, absolute2) || realpathSync6(absolute2) !== join5(physicalRoot, file)) {
+      const absolute2 = join6(at.root, file);
+      if (!inside3(at.root, absolute2) || realpathSync6(absolute2) !== join6(physicalRoot, file)) {
         throw new Error("Affected files must resolve to their snapshot paths");
       }
     }
-    const packagePath = join5(cwd, "package.json");
-    if (existsSync5(packagePath)) {
-      const pkg2 = JSON.parse(readFileSync7(packagePath, "utf8"));
+    const packagePath = join6(cwd, "package.json");
+    if (existsSync6(packagePath)) {
+      const pkg2 = JSON.parse(readFileSync8(packagePath, "utf8"));
       const parsed2 = external_exports.object({ scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional() }).safeParse(pkg2);
       if (!parsed2.success) throw new Error("Cannot read the runner's package configuration");
       const script = parsed2.data.scripts?.test;
@@ -4928,24 +5270,24 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
         throw new Error("The test script's runner configuration cannot be determined safely");
       }
     }
-    const require2 = createRequire4(packagePath);
+    const require2 = createRequire5(packagePath);
     let dependencyDir = cwd;
-    while (!existsSync5(join5(dependencyDir, "node_modules", runner, "package.json"))) {
+    while (!existsSync6(join6(dependencyDir, "node_modules", runner, "package.json"))) {
       if (dependencyDir === at.root || !inside3(at.root, dependencyDir)) {
         throw new Error(`The ${runner} dependency is not installed in the repository`);
       }
-      dependencyDir = dirname4(dependencyDir);
+      dependencyDir = dirname5(dependencyDir);
     }
     const packageFile = require2.resolve(`${runner}/package.json`);
-    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(packageFile, "utf8")));
+    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync8(packageFile, "utf8")));
     if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
-    const absolute = new Map(files.map((file) => [join5(physicalRoot, file), file]));
+    const absolute = new Map(files.map((file) => [join6(physicalRoot, file), file]));
     let selected;
     if (runner === "vitest") {
       selected = withDiscoveryScratch("sniff-discovery-", (directory) => {
-        const output = join5(directory, "files.json");
+        const output = join6(directory, "files.json");
         const processResult = spawnWithBudget(
           process.execPath,
           ["--input-type=module", "-e", vitestDiscovery],
@@ -4965,10 +5307,10 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
           },
           budget
         );
-        if (processResult.error || processResult.status !== 0 || !existsSync5(output)) {
+        if (processResult.error || processResult.status !== 0 || !existsSync6(output)) {
           throw new Error("Vitest configuration or file discovery could not be verified");
         }
-        return JSON.parse(readFileSync7(output, "utf8"));
+        return JSON.parse(readFileSync8(output, "utf8"));
       });
     } else {
       const binary = require2.resolve("jest/bin/jest");
@@ -5021,7 +5363,7 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
       });
     }
     const parsed = external_exports.array(external_exports.string()).safeParse(selected);
-    if (!parsed.success || parsed.data.some((file) => !isAbsolute4(file))) {
+    if (!parsed.success || parsed.data.some((file) => !isAbsolute5(file))) {
       throw new Error("The runner returned invalid file discovery evidence");
     }
     budget?.check();
@@ -5040,36 +5382,36 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
   }
 }
 function findProject(at, file) {
-  const absolute = join5(at.root, file);
-  let dir = dirname4(absolute);
+  const absolute = join6(at.root, file);
+  let dir = dirname5(absolute);
   const isPython = file.endsWith(".py");
   let hasViteConfig = false;
   while (inside3(at.root, dir)) {
     if (isPython) {
       const configs = Object.fromEntries(
         PYTEST_CONFIGS.flatMap((name) => {
-          const path3 = join5(dir, name);
-          return existsSync5(path3) ? [[name, readFileSync7(path3, "utf8")]] : [];
+          const path3 = join6(dir, name);
+          return existsSync6(path3) ? [[name, readFileSync8(path3, "utf8")]] : [];
         })
       );
       if (hasPytestConfig(configs)) {
         return { runner: "pytest", cwd: dir };
       }
     } else {
-      const packagePath = join5(dir, "package.json");
+      const packagePath = join6(dir, "package.json");
       let pkg = {};
-      if (existsSync5(packagePath)) {
+      if (existsSync6(packagePath)) {
         try {
-          const value = JSON.parse(readFileSync7(packagePath, "utf8"));
+          const value = JSON.parse(readFileSync8(packagePath, "utf8"));
           if (!value || typeof value !== "object" || Array.isArray(value))
             throw new Error("not an object");
           pkg = value;
         } catch {
-          return `Cannot read ${relative4(at.root, packagePath)} to select a test runner.`;
+          return `Cannot read ${relative5(at.root, packagePath)} to select a test runner.`;
         }
       }
       const configs = (name) => ["js", "ts", "mjs", "cjs", "mts", "cts", "json"].some(
-        (ext) => existsSync5(join5(dir, `${name}.config.${ext}`))
+        (ext) => existsSync6(join6(dir, `${name}.config.${ext}`))
       );
       const hasVitestConfig = configs("vitest");
       const hasJestConfig = configs("jest") || Boolean(pkg.jest);
@@ -5083,7 +5425,7 @@ function findProject(at, file) {
       const hasVitest = hasVitestConfig || /\bvitest\b/.test(script) || "vitest" in deps;
       const hasJest = hasJestConfig || /\bjest\b/.test(script) || "jest" in deps;
       const hasMocha = pkg.mocha !== void 0 || ["js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"].some(
-        (extension) => existsSync5(join5(dir, `.mocharc.${extension}`))
+        (extension) => existsSync6(join6(dir, `.mocharc.${extension}`))
       ) || /\bmocha\b/.test(script) || "mocha" in deps;
       if (hasMocha && (hasVitest || hasJest)) {
         return `Cannot choose a test runner for ${file}; the project also declares Mocha.`;
@@ -5102,7 +5444,7 @@ function findProject(at, file) {
       }
     }
     if (dir === at.root) break;
-    dir = dirname4(dir);
+    dir = dirname5(dir);
   }
   if (isPython) return { runner: "pytest", cwd: inside3(at.cwd, absolute) ? at.cwd : at.root };
   if (hasViteConfig)
@@ -5110,14 +5452,14 @@ function findProject(at, file) {
   return `Cannot identify a Vitest or Jest project for ${file}.`;
 }
 function inside3(root, path3) {
-  const local = relative4(root, path3);
-  return local === "" || local !== ".." && !local.startsWith(`..${sep4}`) && !isAbsolute4(local);
+  const local = relative5(root, path3);
+  return local === "" || local !== ".." && !local.startsWith(`..${sep5}`) && !isAbsolute5(local);
 }
 
 // ../cli/src/engines/mutmut.ts
-import { lstatSync as lstatSync5, mkdirSync as mkdirSync2, realpathSync as realpathSync7, renameSync, rmSync as rmSync6 } from "node:fs";
+import { lstatSync as lstatSync5, mkdirSync as mkdirSync2, realpathSync as realpathSync7, renameSync, rmSync as rmSync7 } from "node:fs";
 import { availableParallelism } from "node:os";
-import { isAbsolute as isAbsolute5, join as join6, relative as relative5 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join7, relative as relative6 } from "node:path";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 var MUTMUT_INSTALL = 'pip install "mutmut==3.8.*"';
 var HELPER2 = fileURLToPath6(new URL("../../py/sniff_mutmut.py", import.meta.url));
@@ -5173,12 +5515,12 @@ function runMutmut(options) {
       `mutmut ${result.version} is not supported; sniff needs mutmut 3.8.x: ${MUTMUT_INSTALL}`
     );
   }
-  const toProject = (path3) => relative5(projectDir, join6(root, path3)).split("\\").join("/");
-  const toRoot = (path3) => relative5(root, join6(projectDir, path3)).split("\\").join("/");
+  const toProject = (path3) => relative6(projectDir, join7(root, path3)).split("\\").join("/");
+  const toRoot = (path3) => relative6(root, join7(projectDir, path3)).split("\\").join("/");
   const rangesByFile = /* @__PURE__ */ new Map();
   for (const file of options.files) {
     const path3 = toProject(file.path);
-    if (path3.startsWith("../") || isAbsolute5(path3)) {
+    if (path3.startsWith("../") || isAbsolute6(path3)) {
       result.skipped.push({
         file: file.path,
         lines: lineList(file.ranges),
@@ -5231,8 +5573,8 @@ ${tail(probe)}`);
   });
   if (functions.length === 0) return result;
   const globs = [...new Set(functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
-  const mutants = join6(projectDir, "mutants");
-  const backup = join6(projectDir, BACKUP);
+  const mutants = join7(projectDir, "mutants");
+  const backup = join7(projectDir, BACKUP);
   if (lstatSync5(backup, { throwIfNoEntry: false })) {
     return fail(
       "engine_failed",
@@ -5290,7 +5632,7 @@ ${tail(run2)}`);
     try {
       const current = lstatSync5(mutants, { throwIfNoEntry: false });
       if (current && owned && current.isDirectory() && current.dev === owned.dev && current.ino === owned.ino) {
-        rmSync6(mutants, { recursive: true, force: true });
+        rmSync7(mutants, { recursive: true, force: true });
       } else if (current && owned) {
         failure = `mutants/ changed during the run and was not removed${backedUp ? `; the original is at ${BACKUP}` : ""}`;
       }
@@ -5371,306 +5713,6 @@ function lineList(ranges) {
 }
 function tail(run2) {
   return `${run2.stdout ?? ""}${run2.stderr ?? ""}`.trim().split("\n").slice(-20).join("\n");
-}
-
-// ../cli/src/engines/stryker.ts
-import { existsSync as existsSync6, mkdtempSync as mkdtempSync6, readFileSync as readFileSync8, rmSync as rmSync7, writeFileSync } from "node:fs";
-import { createRequire as createRequire5 } from "node:module";
-import { tmpdir as tmpdir6 } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute6, join as join7, relative as relative6, resolve as resolve3, sep as sep5 } from "node:path";
-import { pathToFileURL } from "node:url";
-var CONFIG_FILES2 = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"].flatMap(
-  (name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`)
-);
-var RUNNERS = ["vitest", "jest", "mocha"];
-var CORE = "@stryker-mutator/core";
-var VITEST_RUNNER = "@stryker-mutator/vitest-runner";
-var Position = external_exports.object({ line: external_exports.int().positive(), column: external_exports.int().positive() });
-var Report = external_exports.object({
-  files: external_exports.record(
-    external_exports.string(),
-    external_exports.object({
-      source: external_exports.string(),
-      mutants: external_exports.array(
-        external_exports.object({
-          mutatorName: external_exports.string(),
-          replacement: external_exports.string().optional(),
-          status: external_exports.enum([
-            "Killed",
-            "Survived",
-            "NoCoverage",
-            "Timeout",
-            "CompileError",
-            "RuntimeError",
-            "Ignored"
-          ]),
-          location: external_exports.object({ start: Position, end: Position }),
-          coveredBy: external_exports.array(external_exports.string()).optional(),
-          testsCompleted: external_exports.number().optional()
-        })
-      )
-    })
-  ),
-  testFiles: external_exports.record(
-    external_exports.string(),
-    external_exports.object({ tests: external_exports.array(external_exports.object({ id: external_exports.string(), name: external_exports.string() })) })
-  ).optional()
-});
-var PackageJson = external_exports.object({
-  dependencies: external_exports.record(external_exports.string(), external_exports.string()).optional(),
-  devDependencies: external_exports.record(external_exports.string(), external_exports.string()).optional()
-});
-function runStryker({
-  root,
-  cwd,
-  files,
-  concurrency,
-  budget,
-  quiet
-}) {
-  budget?.check();
-  const counts = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
-  const fail = (code, message, version = null) => ({
-    version,
-    counts,
-    mutants: [],
-    skipped: [],
-    error: { code, message }
-  });
-  const rangesByPath = /* @__PURE__ */ new Map();
-  const mutate = [];
-  for (const file of files) {
-    const local = relative6(cwd, resolve3(root, file.path));
-    if (local.startsWith("..") || isAbsolute6(local) || file.ranges.length === 0) continue;
-    rangesByPath.set(resolve3(root, file.path), file.ranges);
-    mutate.push(
-      local.split(sep5).join("/").replace(/[*?[{(]/g, "[$&]")
-    );
-  }
-  if (mutate.length === 0) return { version: null, counts, mutants: [], skipped: [], error: null };
-  const configName = CONFIG_FILES2.find((name) => existsSync6(join7(cwd, name)));
-  const runner = configName ? void 0 : RUNNERS.find((name) => name in readDependencies(cwd));
-  const require2 = createRequire5(join7(cwd, "package.json"));
-  const missing = [CORE, ...runner ? [`@stryker-mutator/${runner}-runner`] : []].filter(
-    (name) => !resolves(require2, `${name}/package.json`)
-  );
-  if (missing.length > 0) {
-    return fail(
-      "engine_missing",
-      `StrykerJS is not installed in this project; install it with: ${installCommand(root, cwd, missing)}${missing.includes(VITEST_RUNNER) ? ". The Vitest runner must be version 10.1.0 or newer and match @stryker-mutator/core." : ""}`
-    );
-  }
-  const corePath = require2.resolve(`${CORE}/package.json`);
-  const core = JSON.parse(readFileSync8(corePath, "utf8"));
-  const scratch = mkdtempSync6(join7(tmpdir6(), "sniff-stryker-"));
-  let report;
-  let failure;
-  try {
-    const reportFile = join7(scratch, "mutation.json");
-    const configFile = join7(scratch, "stryker.config.mjs");
-    const poolErrorFile = join7(scratch, "vitest-pool-error");
-    const customPluginsFile = join7(scratch, "vitest-custom-plugins");
-    let user = "const user = {};";
-    if (configName?.endsWith(".json")) {
-      try {
-        user = `const user = ${JSON.stringify(JSON.parse(readFileSync8(join7(cwd, configName), "utf8")))};`;
-      } catch (error) {
-        return fail(
-          "engine_failed",
-          `Cannot read ${configName}: ${error.message}`,
-          core.version
-        );
-      }
-    } else if (configName) {
-      user = `import user from ${JSON.stringify(pathToFileURL(join7(cwd, configName)).href)};`;
-    }
-    const overrides = {
-      mutate,
-      reporters: ["json", "clear-text"],
-      jsonReporter: { fileName: reportFile },
-      incremental: false,
-      ...concurrency === void 0 ? {} : { concurrency },
-      ...runner ? { testRunner: runner } : {}
-    };
-    writeFileSync(
-      configFile,
-      [
-        'import { readFileSync as sniffRead, writeFileSync as sniffWrite } from "node:fs";',
-        'import { createRequire as sniffCreateRequire } from "node:module";',
-        user,
-        `const config = { ...user, ...${JSON.stringify(overrides)}, thresholds: { high: 80, low: 60, ...user.thresholds, break: null } };`,
-        String.raw`if (typeof config.testRunner === "string" && config.testRunner.toLowerCase() === "vitest") {
-  let version;
-  try {
-    const require = sniffCreateRequire(${JSON.stringify(join7(cwd, "package.json"))});
-    const metadata = JSON.parse(sniffRead(require.resolve(${JSON.stringify(`${VITEST_RUNNER}/package.json`)}), "utf8"));
-    if (metadata.name === ${JSON.stringify(VITEST_RUNNER)}) version = metadata.version;
-  } catch {}
-  const match = typeof version === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
-  const parts = match && match.slice(1, 4).map(Number);
-  const supported = parts
-    && parts.every(Number.isSafeInteger)
-    && (!match[4] || match[4].split(".").every((part) => !/^0\d+$/.test(part)))
-    && (parts[0] > 10
-      || (parts[0] === 10 && (parts[1] > 1
-        || (parts[1] === 1 && (parts[2] > 0 || !match[4])))));
-  if (!supported) {
-    sniffWrite(${JSON.stringify(poolErrorFile)}, "unsupported");
-    throw new Error("Sniff could not verify a Vitest runner that supports pool selection");
-  }
-  if (config.vitest?.pool === undefined) {
-    process.stderr.write("Sniff: using Stryker vitest.pool=forks; this can differ from the normal Vitest pool. Set vitest.pool in the Stryker config to choose another pool.\n");
-  }
-  if (config.plugins !== undefined && config.plugins !== null) sniffWrite(${JSON.stringify(customPluginsFile)}, "1");
-  config.vitest = { ...config.vitest, pool: config.vitest?.pool === undefined ? "forks" : config.vitest.pool, related: false };
-}`,
-        'if (config.testRunner === "jest") config.jest = { ...config.jest, enableFindRelatedTests: false };',
-        "export default config;\n"
-      ].join("\n")
-    );
-    const run2 = spawnWithBudget(
-      process.execPath,
-      [join7(dirname5(corePath), core.bin.stryker), "run", configFile],
-      { cwd, stdio: quiet ? ["ignore", "ignore", "ignore"] : ["ignore", 2, 2], encoding: "utf8" },
-      budget
-    );
-    if (existsSync6(poolErrorFile)) {
-      return fail(
-        "engine_failed",
-        `Cannot verify a Vitest runner that supports pool selection: ${VITEST_RUNNER} is missing, unidentifiable, or older than 10.1.0. Install matching @stryker-mutator/core and ${VITEST_RUNNER} versions 10.1.0 or newer, for example: ${installCommand(root, cwd, [`${CORE}@latest`, `${VITEST_RUNNER}@latest`])}`,
-        core.version
-      );
-    }
-    if (run2.status !== 0 || !existsSync6(reportFile)) {
-      const reason = run2.error ? run2.error.message : `exit code ${run2.status ?? run2.signal}`;
-      return fail(
-        "engine_failed",
-        `Stryker ${core.version} failed (${reason}); ${quiet ? "run sniff check locally for details" : "see its output above"}.${existsSync6(customPluginsFile) ? ` If Stryker loads a different Vitest runner via plugins, ensure it is ${VITEST_RUNNER} 10.1.0 or newer and matches @stryker-mutator/core.` : ""}`,
-        core.version
-      );
-    }
-    let raw;
-    try {
-      raw = JSON.parse(readFileSync8(reportFile, "utf8"));
-    } catch (error) {
-      return fail(
-        "engine_failed",
-        `Cannot read the Stryker report: ${error.message}`,
-        core.version
-      );
-    }
-    const parsed = Report.safeParse(raw);
-    if (!parsed.success) {
-      return fail(
-        "engine_failed",
-        `Unrecognized Stryker report: ${external_exports.prettifyError(parsed.error)}`,
-        core.version
-      );
-    }
-    report = parsed.data;
-  } catch (error) {
-    failure = error;
-    throw error;
-  } finally {
-    removeScratch5(scratch, failure);
-  }
-  const testNames = new Map(
-    Object.entries(report.testFiles ?? {}).flatMap(
-      ([file, { tests }]) => tests.map((test) => [test.id, file ? `${file} \u203A ${test.name}` : test.name])
-    )
-  );
-  const mutants = [];
-  const unreported = new Map(rangesByPath);
-  let untested = 0;
-  for (const [reportPath, { source, mutants: results }] of Object.entries(report.files)) {
-    const absolute = resolve3(cwd, reportPath);
-    const ranges = rangesByPath.get(absolute);
-    if (!ranges) continue;
-    unreported.delete(absolute);
-    const lineStarts = [0];
-    for (let i = source.indexOf("\n"); i !== -1; i = source.indexOf("\n", i + 1)) {
-      lineStarts.push(i + 1);
-    }
-    const offset = ({ line, column }) => (lineStarts[line - 1] ?? source.length) + column - 1;
-    for (const result of results) {
-      const { start, end } = result.location;
-      if (!ranges.some((range) => start.line >= range.start && start.line <= range.end)) continue;
-      if (result.status === "Killed" || result.status === "Timeout") {
-        counts.killed++;
-        continue;
-      }
-      if (result.status !== "Survived" && result.status !== "NoCoverage") {
-        counts.excluded++;
-        continue;
-      }
-      const covered = result.coveredBy ?? [];
-      if (result.status === "Survived") {
-        counts.survived++;
-        if (covered.length > 0 && result.testsCompleted === 0) untested++;
-      } else {
-        counts.noCoverage++;
-      }
-      mutants.push({
-        file: relative6(root, absolute).split(sep5).join("/"),
-        line: start.line,
-        endLine: end.line,
-        status: result.status === "Survived" ? "survived" : "no_coverage",
-        mutator: result.mutatorName,
-        original: source.slice(offset(start), offset(end)),
-        replacement: result.replacement ?? "",
-        tests: covered.map((id) => testNames.get(id) ?? id)
-      });
-    }
-  }
-  if (untested > 0) {
-    return fail(
-      "engine_failed",
-      `Stryker ${core.version} reported ${untested} surviving mutant(s) that were covered by tests but ran none; the test runner selected no tests, so the result is not trusted.`,
-      core.version
-    );
-  }
-  mutants.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-  const skipped = [...unreported].map(([absolute, ranges]) => ({
-    file: relative6(root, absolute).split(sep5).join("/"),
-    lines: ranges.flatMap(
-      ({ start, end }) => Array.from({ length: end - start + 1 }, (_, i) => start + i)
-    ),
-    reason: "stryker_no_mutants"
-  }));
-  return { version: core.version, counts, mutants, skipped, error: null };
-}
-function removeScratch5(scratch, failure) {
-  try {
-    rmSync7(scratch, { recursive: true, force: true });
-  } catch (error) {
-    if (failure instanceof BudgetExceeded) {
-      throw new BudgetExceeded(`${failure.message} Cleanup failed: ${error.message}`);
-    }
-    throw error;
-  }
-}
-function readDependencies(cwd) {
-  try {
-    const parsed = PackageJson.safeParse(
-      JSON.parse(readFileSync8(join7(cwd, "package.json"), "utf8"))
-    );
-    return parsed.success ? { ...parsed.data.dependencies, ...parsed.data.devDependencies } : {};
-  } catch {
-    return {};
-  }
-}
-function resolves(require2, id) {
-  try {
-    require2.resolve(id);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function installCommand(root, cwd, packages) {
-  const has = (file) => existsSync6(join7(cwd, file)) || existsSync6(join7(root, file));
-  const prefix = has("pnpm-lock.yaml") ? "pnpm add -D" : has("yarn.lock") ? "yarn add -D" : has("bun.lock") || has("bun.lockb") ? "bun add -d" : "npm install --save-dev";
-  return `${prefix} ${packages.join(" ")}`;
 }
 
 // ../cli/src/check.ts

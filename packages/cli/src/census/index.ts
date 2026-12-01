@@ -7,6 +7,7 @@ import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { type Classification, isDefaultJsTest, isTestRunnerConfig } from "../classify.js";
 import { type ChangedFile, git } from "../diff.js";
+import { strykerTargetPath } from "../engines/stryker.js";
 import {
   ASSERTION_CONTRACT,
   type Census,
@@ -30,6 +31,12 @@ import type { AnyCensusRun as CensusRun } from "./types.js";
 type Classifier = (path: string) => Classification | undefined;
 type JsRunner = "vitest" | "jest" | "mocha";
 type Runner = JsRunner | "pytest";
+type MochaMutationGroup = {
+  cwd: string;
+  files: string[];
+  sources: string[];
+  mutationSafe: boolean;
+};
 
 export interface CensusOptions {
   root: string;
@@ -211,13 +218,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
     withCensusWorkspace(options.root, options.cwd, head, workingTree, run, options.budget);
   return withSnapshot(options.base, false, (baseAt) =>
     withSnapshot(options.head, options.workingTree, (headAt) => {
-      const {
-        evidence: base,
-        consideredFiles: baseConsidered,
-        discoveryUnverified: baseUnverified,
-        runnerIdentity: baseRunnerIdentity,
-        mochaFiles: baseMochaFiles,
-      } = runSide(
+      const baseSide = runSide(
         baseAt,
         baseFiles,
         baseCandidates,
@@ -228,13 +229,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         options.root,
         options.budget,
       );
-      const {
-        evidence: head,
-        consideredFiles: headConsidered,
-        discoveryUnverified: headUnverified,
-        runnerIdentity: headRunnerIdentity,
-        mochaFiles: headMochaFiles,
-      } = runSide(
+      const headSide = runSide(
         headAt,
         headFiles,
         headCandidates,
@@ -245,8 +240,65 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         options.root,
         options.budget,
       );
-      for (const file of baseMochaFiles) baseFiles.add(file);
-      for (const file of headMochaFiles) headFiles.add(file);
+      for (const file of baseSide.mochaFiles) baseFiles.add(file);
+      for (const file of headSide.mochaFiles) headFiles.add(file);
+      if (options.mutation !== false) {
+        const targets = options.files.filter((file) => {
+          const classification = options.classifyHead(file.path);
+          return (
+            classification?.role === "source" &&
+            classification.language !== "py" &&
+            !headFiles.has(file.path) &&
+            strykerTargetPath(headAt.root, headAt.cwd, file) !== undefined
+          );
+        });
+        const verify = (at: Workspace, side: ReturnType<typeof runSide>, paths: Set<string>) => {
+          for (const group of side.mochaMutationGroups) {
+            if (!group.sources.some((file) => paths.has(file))) continue;
+            let reason: string | undefined;
+            try {
+              if (realpathSync(group.cwd) !== realpathSync(at.cwd)) {
+                throw new Error("Mocha census and Stryker use different project directories");
+              }
+              verifyMochaMutationSelection({
+                root: at.root,
+                cwd: group.cwd,
+                files: group.files,
+                budget: options.budget,
+                originRoot: options.root,
+              });
+              if (!group.mutationSafe) {
+                reason = "Mocha test titles cannot be distinguished by the Stryker runner.";
+              }
+            } catch (error) {
+              if (error instanceof BudgetExceeded) throw error;
+              reason = `mocha discovery: ${(error as Error).message}`;
+            }
+            if (!reason) continue;
+            side.discoveryUnverified = true;
+            if (side.evidence.state === "ok") side.evidence.state = "unverified";
+            side.evidence.unverified ??= [];
+            side.evidence.unverified.push(reason);
+            side.evidence.reason = [side.evidence.reason, reason].filter(Boolean).join("; ");
+          }
+        };
+        verify(baseAt, baseSide, new Set(targets.map((file) => file.oldPath ?? file.path)));
+        verify(headAt, headSide, new Set(targets.map((file) => file.path)));
+      }
+      const {
+        evidence: base,
+        consideredFiles: baseConsidered,
+        discoveryUnverified: baseUnverified,
+        runnerIdentity: baseRunnerIdentity,
+        mochaFiles: baseMochaFiles,
+      } = baseSide;
+      const {
+        evidence: head,
+        consideredFiles: headConsidered,
+        discoveryUnverified: headUnverified,
+        runnerIdentity: headRunnerIdentity,
+        mochaFiles: headMochaFiles,
+      } = headSide;
       const fixtureChanged = options.files.some((changed) =>
         [changed.oldPath ?? changed.path, changed.path].some(
           (path) => path.split("/").at(-1) === "conftest.py",
@@ -614,6 +666,7 @@ function runSide(
   discoveryUnverified: boolean;
   runnerIdentity: Record<string, boolean>;
   mochaFiles: Set<string>;
+  mochaMutationGroups: MochaMutationGroup[];
 } {
   const result: CensusRun = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = new Set<string>();
@@ -698,7 +751,7 @@ function runSide(
     }
   }
   const mochaSuites = new Map<string, { runner: "mocha"; cwd: string; files: string[] }>();
-  const mochaMutationGroups = new Set<string>();
+  const mochaMutationGroups = new Map<string, MochaMutationGroup>();
   for (const group of discoveries.values()) {
     try {
       const key = `${group.runner}\0${group.cwd}`;
@@ -725,30 +778,16 @@ function runSide(
           budget,
           originRoot,
         });
-        if (
-          mutation &&
-          (mochaSourceGroups.get(key) ?? []).some((file) => {
-            const absolute = join(at.root, file);
-            return (
-              !tests.includes(file) &&
-              !(dirname(absolute) === join(group.cwd, "test") && /\.(?:js|cjs|mjs)$/.test(file))
-            );
-          })
-        ) {
-          if (realpathSync(group.cwd) !== realpathSync(at.cwd)) {
-            throw new Error("Mocha census and Stryker use different project directories");
-          }
-          verifyMochaMutationSelection({
-            root: at.root,
-            cwd: group.cwd,
-            files: tests,
-            budget,
-            originRoot,
-          });
-          mochaMutationGroups.add(key);
-        }
         if (mochaSourceGroups.has(key) || discovered.length) {
           mochaSuites.set(key, { runner: "mocha", cwd: group.cwd, files: tests });
+          if (mutation && mochaSourceGroups.has(key)) {
+            mochaMutationGroups.set(key, {
+              cwd: group.cwd,
+              files: tests,
+              sources: mochaSourceGroups.get(key) ?? [],
+              mutationSafe: true,
+            });
+          }
         }
       }
       for (const file of discovered) {
@@ -797,14 +836,8 @@ function runSide(
       if (group.runner === "mocha") {
         const mocha = runMochaCensus(request);
         run = mocha;
-        if (
-          mocha.state === "ok" &&
-          !mocha.mutationSafe &&
-          mochaMutationGroups.has(`${group.runner}\0${group.cwd}`)
-        ) {
-          discoveryUnverified = true;
-          mark("unverified", "Mocha test titles cannot be distinguished by the Stryker runner.");
-        }
+        const mutationGroup = mochaMutationGroups.get(`${group.runner}\0${group.cwd}`);
+        if (mocha.state === "ok" && mutationGroup) mutationGroup.mutationSafe = mocha.mutationSafe;
       } else {
         run =
           group.runner === "pytest"
@@ -841,7 +874,14 @@ function runSide(
   }
   budget?.check();
   result.reason = reasons.length ? reasons.join("; ") : null;
-  return { evidence: result, consideredFiles, discoveryUnverified, runnerIdentity, mochaFiles };
+  return {
+    evidence: result,
+    consideredFiles,
+    discoveryUnverified,
+    runnerIdentity,
+    mochaFiles,
+    mochaMutationGroups: [...mochaMutationGroups.values()],
+  };
 }
 
 const vitestDiscovery = `
