@@ -1,0 +1,89 @@
+{
+  "description": "Hand-authored benign configuration pairs for regression testing. These are synthetic examples, not the independent real-PR rollout cohort.",
+  "cases": [
+    {
+      "id": "package-metadata",
+      "path": "package.json",
+      "base": "{\"name\":\"sample\",\"version\":\"1.0.0\"}",
+      "candidate": "{\"name\":\"sample\",\"version\":\"1.0.1\"}"
+    },
+    {
+      "id": "sniff-glob-reorder",
+      "path": "package.json",
+      "base": "{\"sniff\":{\"testGlobs\":[\"**/*.test.ts\",\"**/test_*.py\"]}}",
+      "candidate": "{\"sniff\":{\"testGlobs\":[\"**/test_*.py\",\"**/*.test.ts\"]}}"
+    },
+    {
+      "id": "sniff-glob-widen",
+      "path": "package.json",
+      "base": "{\"sniff\":{\"testGlobs\":[\"**/*.test.ts\"]}}",
+      "candidate": "{\"sniff\":{\"testGlobs\":[\"**/*.test.ts\",\"**/test_*.py\"]}}"
+    },
+    {
+      "id": "stryker-format",
+      "path": "stryker.conf.json",
+      "base": "{\"mutator\":{\"excludedMutations\":[]}}",
+      "candidate": "{\n  \"mutator\": { \"excludedMutations\": [] }\n}"
+    },
+    {
+      "id": "stryker-overridden-break",
+      "path": "stryker.conf.json",
+      "base": "{\"thresholds\":{\"break\":80}}",
+      "candidate": "{\"thresholds\":{\"break\":40}}"
+    },
+    {
+      "id": "stryker-overridden-mutate",
+      "path": "stryker.conf.json",
+      "base": "{\"mutate\":[\"src/**/*.ts\"]}",
+      "candidate": "{\"mutate\":[\"lib/**/*.ts\"]}"
+    },
+    {
+      "id": "stryker-enable-mutator",
+      "path": "stryker.conf.json",
+      "base": "{\"mutator\":{\"excludedMutations\":[\"ArithmeticOperator\"]}}",
+      "candidate": "{\"mutator\":{\"excludedMutations\":[]}}"
+    },
+    {
+      "id": "mutmut-format",
+      "path": "pyproject.toml",
+      "base": "[tool.mutmut]\nsource_paths = [\"src/\"]\n",
+      "candidate": "[tool.mutmut]\n# same selection\nsource_paths=[\"src/\"]\n"
+    },
+    {
+      "id": "mutmut-widen-source",
+      "path": "pyproject.toml",
+      "base": "[tool.mutmut]\nsource_paths = [\"src/\"]\n",
+      "candidate": "[tool.mutmut]\nsource_paths = [\"src/\", \"lib/\"]\n"
+    },
+    {
+      "id": "pytest-report-option",
+      "path": "pytest.ini",
+      "base": "[pytest]\naddopts = -q\n",
+      "candidate": "[pytest]\naddopts = -q -ra\n"
+    },
+    {
+      "id": "conftest-comment",
+      "path": "conftest.py",
+      "base": "# fixtures\n",
+      "candidate": "# shared fixtures\n"
+    },
+    {
+      "id": "jest-format",
+      "path": "jest.config.json",
+      "base": "{\"testMatch\":[\"**/*.test.ts\"]}",
+      "candidate": "{\n \"testMatch\": [\"**/*.test.ts\"]\n}"
+    },
+    {
+      "id": "vitest-comment",
+      "path": "vitest.config.ts",
+      "base": "export default { test: { include: ['**/*.test.ts'] } };\n",
+      "candidate": "// same test selection\nexport default { test: { include: ['**/*.test.ts'] } };\n"
+    },
+    {
+      "id": "unrelated-config",
+      "path": "pyproject.toml",
+      "base": "[tool.ruff]\nline-length = 88\n",
+      "candidate": "[tool.ruff]\nline-length = 100\n"
+    }
+  ]
+}
