@@ -15,6 +15,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { runMochaCensus } from "../src/census/mocha.js";
 import { runCheck } from "../src/check.js";
+import { computeDiff } from "../src/diff.js";
 import { Verdict } from "../src/verdict.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
@@ -95,6 +96,12 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     const head = repo.commit("head");
     symlinkSync(join(project, "node_modules"), join(repo.dir, "project/node_modules"), "dir");
     return { repo, base, head };
+  }
+
+  function addRootMochaSuite(repo: Repo) {
+    repo.write(".gitignore", "node_modules\n");
+    repo.write("package.json", readFileSync(join(repo.dir, "project/package.json")));
+    repo.write("test/root.js", 'it("root suite", function () {});\n');
   }
 
   function check(
@@ -314,6 +321,103 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     const verdict = check(fixture, { root: true, mutation: true });
     expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
     expect(verdict.tool.engines.stryker).toBeUndefined();
+  });
+
+  it("does not mutate an unobserved child helper against the root suite", () => {
+    const helper = "project/test/.helper.js";
+    const fixture = makeRepo({
+      before: (repo) => {
+        addRootMochaSuite(repo);
+        repo.write(helper, "exports.add = (left, right) => left + right;\n");
+        edit(repo, testPath, 'require("../src/add")', 'require("./.helper")');
+      },
+      after: (repo) => edit(repo, helper, "left + right;", "left + right + 0;"),
+    });
+    symlinkSync(join(project, "node_modules"), join(fixture.repo.dir, "node_modules"), "dir");
+
+    const root = check(fixture, { root: true, mutation: true });
+    expect(root).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    expect(root.tool.engines.stryker).toBeUndefined();
+
+    const child = check(fixture, { mutation: true });
+    expect(child).toMatchObject({
+      status: "pass",
+      error: null,
+      tool: { engines: { stryker: "10.1.1" } },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(child.mutants.length).toBeGreaterThan(0);
+    expect(child.mutants.every((mutant) => mutant.file === helper)).toBe(true);
+  });
+
+  it("excludes an observed child test from root mutation targets", () => {
+    const fixture = makeRepo({
+      before: addRootMochaSuite,
+      after: (repo) =>
+        edit(repo, testPath, "assert.equal(add(2, 3), 5);", "assert.equal(add(3, 3), 6);"),
+    });
+    symlinkSync(join(project, "node_modules"), join(fixture.repo.dir, "node_modules"), "dir");
+    const verdict = check(fixture, { root: true, mutation: true });
+    expect(verdict).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+      score: { killRate: null },
+    });
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+    expect(caseIn(verdict, "head", "adds positive numbers")).toMatchObject({ status: "passed" });
+  });
+
+  it("does not reject deletion-only child changes with no mutation ranges", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        addRootMochaSuite(repo);
+        repo.write(
+          sourcePath,
+          `const unused = 1;\n${readFileSync(join(repo.dir, sourcePath), "utf8")}`,
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "const unused = 1;\n", ""),
+    });
+    symlinkSync(join(project, "node_modules"), join(fixture.repo.dir, "node_modules"), "dir");
+    const diff = computeDiff({ cwd: fixture.repo.dir, base: fixture.base, head: fixture.head });
+    expect(diff.files.find((file) => file.path === sourcePath)?.ranges).toEqual([]);
+    const verdict = check(fixture, { root: true, mutation: true });
+    expect(verdict.error).toBeNull();
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+  });
+
+  it("ignores sibling mutation targets for a package-local run", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(".gitignore", "node_modules\n");
+        cpSync(baseDir, join(repo.dir, "sibling"), { recursive: true });
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    symlinkSync(
+      join(project, "node_modules"),
+      join(fixture.repo.dir, "sibling/node_modules"),
+      "dir",
+    );
+    const alone = check(fixture, { mutation: true });
+    expect(alone).toMatchObject({
+      status: "pass",
+      error: null,
+      tool: { engines: { stryker: "10.1.1" } },
+    });
+    expect(alone.mutants.length).toBeGreaterThan(0);
+
+    edit(fixture.repo, "sibling/src/add.js", "return left + right;", "return left + right + 0;");
+    const head = fixture.repo.commit("sibling source");
+    const together = check({ ...fixture, head }, { mutation: true });
+    expect(together, JSON.stringify(together, null, 2)).toMatchObject({
+      status: alone.status,
+      error: null,
+      tool: { engines: alone.tool.engines },
+      score: alone.score,
+    });
+    expect(together.mutants).toEqual(alone.mutants);
   });
 
   it("does not mutate an observed Mocha test excluded by custom test globs", () => {
