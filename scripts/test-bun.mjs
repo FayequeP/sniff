@@ -170,11 +170,21 @@ try {
   const manifestPath = join(clone, "package.json");
   const originalManifest = readFileSync(manifestPath, "utf8");
   const manifest = JSON.parse(originalManifest);
-  manifest.devDependencies[fixture === "vitest" ? "vitest" : "jest"] = "0.0.0";
+  const runner = fixture === "vitest" ? "vitest" : "jest";
+  const originalVersion = manifest.devDependencies[runner];
+  const alternativeVersion = { vitest: "5.1.1", "jest-29": "29.6.4", "jest-30": "30.0.0" }[fixture];
+  manifest.devDependencies[runner] = alternativeVersion;
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const mismatch = await run("bun", ["install", "--frozen-lockfile"], clone);
   assert.notEqual(mismatch.status, 0, "A mismatched manifest must reject a frozen install");
+  assert.match(mismatch.stderr, /lockfile had changes, but lockfile is frozen/i);
+  await ok("bun", ["install", "--no-save"], clone);
+  const installedManifest = join(clone, "node_modules", runner, "package.json");
+  assert.equal(JSON.parse(readFileSync(installedManifest, "utf8")).version, alternativeVersion);
+  assert.equal(digest(lock), lockHash);
   writeFileSync(manifestPath, originalManifest);
+  await ok("bun", ["install", "--frozen-lockfile"], clone);
+  assert.equal(JSON.parse(readFileSync(installedManifest, "utf8")).version, originalVersion);
   assert.equal(digest(lock), lockHash);
 
   const result = await run(
