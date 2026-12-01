@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 import {
   buildVerdict,
   computeScore,
   decideStatus,
+  GateTamperEvidence,
   serializeVerdict,
   Verdict,
   verdictJsonSchema,
@@ -78,6 +80,25 @@ describe("decideStatus", () => {
         ...base,
         score: score(0, 5),
         error: { code: "engine_failed", message: "boom" },
+      }),
+    ).toBe("error");
+  });
+
+  it("fails a mandatory policy violation independently of weakening settings", () => {
+    expect(
+      decideStatus({
+        ...base,
+        score: score(0, 0),
+        failOnWeakening: false,
+        mandatoryGateViolation: true,
+      }),
+    ).toBe("fail");
+    expect(
+      decideStatus({
+        ...base,
+        score: score(0, 0),
+        error: { code: "census_unverified", message: "incomplete" },
+        mandatoryGateViolation: true,
       }),
     ).toBe("error");
   });
@@ -237,5 +258,56 @@ describe("schema/verdict.v1.json", () => {
 
   it("allows additive fields so v1 consumers keep validating", () => {
     expect(JSON.stringify(verdictJsonSchema())).not.toContain('"additionalProperties":false');
+  });
+
+  it("preserves old verdicts and old-valid arbitrary gateTamper values in both v1 schemas", () => {
+    const oldSchema = JSON.parse(
+      readFileSync(new URL("./fixtures/schema/verdict-v1.0.0.json", import.meta.url), "utf8"),
+    );
+    const oldValid = new Ajv2020().compile(oldSchema);
+    const newValid = new Ajv2020().compile(verdictJsonSchema());
+    const verdict = buildVerdict({ base: "a", head: "b", durationMs: 1 });
+    for (const gateTamper of [null, false, 3, "third party", [1, "x"], { other: true }]) {
+      const oldVerdict = { ...verdict, gateTamper };
+      expect(oldValid(oldVerdict)).toBe(true);
+      expect(newValid(oldVerdict)).toBe(true);
+      expect(Verdict.parse(oldVerdict).gateTamper).toEqual(gateTamper);
+      expect(GateTamperEvidence.safeParse(gateTamper).success).toBe(false);
+    }
+    expect(oldValid(verdict)).toBe(true);
+    expect(newValid(verdict)).toBe(true);
+    expect(Verdict.parse(verdict)).toEqual(verdict);
+  });
+
+  it("emits structured evidence without deriving status from untrusted evidence", () => {
+    const evidence = {
+      version: 1,
+      anchor: "local",
+      repository: null,
+      pullRequest: null,
+      baseSha: "base",
+      headSha: "head",
+      candidateSha: "head",
+      policy: "enrolled",
+      coverage: "incomplete",
+      findings: [
+        { kind: "violation", surface: "policy", path: ".sniff-policy.json", detail: "lower floor" },
+      ],
+    } as const;
+    const parsed = GateTamperEvidence.parse(evidence);
+    const input = { base: "base", head: "head", durationMs: 1, gateTamper: parsed };
+    const advisory = buildVerdict(input);
+    const enforced = buildVerdict({
+      ...input,
+      failOnWeakening: false,
+      mandatoryGateViolation: true,
+    });
+    const oldSchema = JSON.parse(
+      readFileSync(new URL("./fixtures/schema/verdict-v1.0.0.json", import.meta.url), "utf8"),
+    );
+    expect(new Ajv2020().compile(oldSchema)(enforced)).toBe(true);
+    expect(advisory.status).toBe("skipped");
+    expect(enforced.status).toBe("fail");
+    expect(GateTamperEvidence.parse(Verdict.parse(enforced).gateTamper)).toEqual(evidence);
   });
 });
