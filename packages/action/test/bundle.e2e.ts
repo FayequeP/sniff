@@ -51,6 +51,9 @@ async function execute(
     eventName?: "pull_request" | "push";
     omitAsset?: string;
     errorMarker?: string;
+    reporting?: "checks" | "summary";
+    emptyToken?: boolean;
+    overridePrBase?: boolean;
   } = {},
 ) {
   let fixture: Pick<FixtureRepo, "repo" | "base" | "head">;
@@ -191,15 +194,18 @@ async function execute(
       GITHUB_SHA: workflowSha,
       GITHUB_STEP_SUMMARY: summary,
       GITHUB_WORKSPACE: fixture.repo.dir,
-      INPUT_TOKEN: token,
+      INPUT_TOKEN: options.emptyToken ? "" : token,
       INPUT_MODE: mode,
-      INPUT_BASE: eventName === "push" ? fixture.base : "",
+      INPUT_REPORTING: options.reporting ?? "checks",
+      INPUT_BASE: eventName === "push" ? fixture.base : options.overridePrBase ? fixture.head : "",
       GITHUB_TOKEN: token,
       GH_TOKEN: token,
       CUSTOM_TOKEN: token,
       ACTIONS_RUNTIME_TOKEN: token,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: token,
       RUNNER_TEMP: dir,
+      GITHUB_RUN_ID: "12345",
+      GITHUB_RUN_ATTEMPT: "2",
       ...(options.errorMarker ? { SNIFF_TEST_SYNTHETIC_VALUE: options.errorMarker } : {}),
     },
   });
@@ -392,6 +398,53 @@ describe("isolated Action bundle integration", () => {
     expect(result.log).not.toContain(result.token);
     expect(output(result.outputs, "status")).toBe("fail");
     expect(output(result.outputs, "check-run-id")).toBe("");
+  });
+
+  it.each([false, true])(
+    "uses summary-only reporting without a Checks API call for fork=%s",
+    { timeout: 30_000 },
+    async (fork) => {
+      const result = await execute(fork, "synthetic-120", "gate", false, false, {
+        reporting: "summary",
+      });
+      expect(result.exit).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(output(result.outputs, "status")).toBe("fail");
+      expect(output(result.outputs, "check-run-id")).toBe("");
+      expect(result.summary).toContain("src/example.ts");
+      const report = JSON.parse(readFileSync(output(result.outputs, "comment-path"), "utf8"));
+      expect(report).toMatchObject({
+        schema: "sniff.comment/v1",
+        runId: "12345",
+        attempt: "2",
+        base: result.fixture.base,
+        head: result.fixture.head,
+        verdict: { status: "fail", head: result.fixture.head },
+      });
+      expect(JSON.stringify(report)).not.toContain(result.token);
+    },
+  );
+
+  it("allows summary-only analysis without a token", { timeout: 30_000 }, async () => {
+    const result = await execute(false, "synthetic-120", "gate", false, false, {
+      reporting: "summary",
+      emptyToken: true,
+    });
+    expect(result.exit).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.summary).toContain("src/example.ts");
+    expect(output(result.outputs, "status")).toBe("fail");
+  });
+
+  it("does not create a comment envelope for a different PR base", {
+    timeout: 30_000,
+  }, async () => {
+    const result = await execute(false, "synthetic-120", "gate", false, false, {
+      reporting: "summary",
+      overridePrBase: true,
+    });
+    expect(result.calls).toEqual([]);
+    expect(output(result.outputs, "comment-path")).toBe("");
   });
 
   it("marks ordinary failures neutral in advisory mode", { timeout: 30_000 }, async () => {
