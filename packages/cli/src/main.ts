@@ -27,7 +27,7 @@ export async function run(argv: string[]): Promise<number> {
   if (argv[0] === "hook") {
     try {
       const { runHook } = await import("./hook.js");
-      return runHook(argv.slice(1));
+      return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
         `${JSON.stringify({ systemMessage: "Sniff could not complete the Stop hook; run sniff check manually." })}\n`,

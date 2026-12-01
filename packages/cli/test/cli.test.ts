@@ -67,6 +67,36 @@ describe("sniff argument validation", () => {
   });
 });
 
+describe("sniff hook startup", () => {
+  it("returns from an active hook without loading the check engine", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-hook-startup-"));
+    try {
+      copyFileSync(bin, join(dir, "main.js"));
+      for (const name of ["version.js", "hook.js"]) {
+        copyFileSync(fileURLToPath(new URL(`../dist/${name}`, import.meta.url)), join(dir, name));
+      }
+      writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+      const hook = (active: boolean) =>
+        spawnSync(process.execPath, [join(dir, "main.js"), "hook", "claude"], {
+          input: JSON.stringify({ stop_hook_active: active }),
+          encoding: "utf8",
+        });
+      const active = hook(true);
+      expect(active.status).toBe(0);
+      expect(active.stdout).toBe("");
+      expect(active.stderr).toBe("");
+      const missingEngine = hook(false);
+      expect(missingEngine.status).toBe(0);
+      expect(JSON.parse(missingEngine.stdout)).toEqual({
+        systemMessage: "Sniff could not complete the Stop hook; run sniff check manually.",
+      });
+      expect(missingEngine.stderr).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("sniff check", () => {
   let repo: Repo;
   let base: string;

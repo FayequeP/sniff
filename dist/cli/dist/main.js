@@ -29,8 +29,8 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-MSQGMRQR.js");
-      return runHook(argv.slice(1));
+      const { runHook } = await import("./chunk-VIVZKWYD.js");
+      return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
         `${JSON.stringify({ systemMessage: "Sniff could not complete the Stop hook; run sniff check manually." })}
