@@ -65,10 +65,21 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
   const manifest = z
     .object({
       mocha: z.unknown().optional(),
-      scripts: z.object({ test: z.string().optional() }).optional(),
+      scripts: z
+        .object({
+          test: z.string().optional(),
+          pretest: z.unknown().optional(),
+          posttest: z.unknown().optional(),
+        })
+        .optional(),
     })
     .parse(JSON.parse(readFileSync(manifestPath, "utf8")));
-  if (manifest.mocha !== undefined || manifest.scripts?.test?.trim() !== "mocha") {
+  if (
+    manifest.mocha !== undefined ||
+    manifest.scripts?.test?.trim() !== "mocha" ||
+    manifest.scripts?.pretest !== undefined ||
+    manifest.scripts?.posttest !== undefined
+  ) {
     throw new Error("Mocha configuration or test script cannot be verified");
   }
   for (const start of [cwd, ...(originRoot ? [dirname(realpathSync(originRoot))] : [])]) {

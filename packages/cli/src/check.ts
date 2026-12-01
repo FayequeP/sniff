@@ -233,6 +233,7 @@ export function runCheck(options: CheckOptions): Verdict {
         classifyHead: classify,
         discoverJsBase: !baseGlobs,
         discoverJsHead: !headGlobs,
+        mutation: options.mutation,
         matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : undefined,
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
         budget,

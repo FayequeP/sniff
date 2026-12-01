@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   mkdirSync,
@@ -99,7 +99,12 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
 
   function check(
     fixture: ReturnType<typeof makeRepo>,
-    options: { mutation?: boolean; mochaOptions?: string; testGlobs?: string[] } = {},
+    options: {
+      mutation?: boolean;
+      mochaOptions?: string;
+      testGlobs?: string[];
+      root?: boolean;
+    } = {},
   ) {
     const { repo, base, head } = fixture;
     const status = repo.git("status", "--porcelain", "--untracked-files=all");
@@ -114,7 +119,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     else process.env.MOCHA_OPTIONS = options.mochaOptions;
     try {
       const verdict = runCheck({
-        cwd: join(repo.dir, "project"),
+        cwd: options.root ? repo.dir : join(repo.dir, "project"),
         base,
         head,
         mutation: options.mutation ?? false,
@@ -214,6 +219,158 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     });
     expect(unsupported).toMatchObject({ status: "error", error: { code: "census_unverified" } });
     expect(unsupported.tool.engines.stryker).toBeUndefined();
+  });
+
+  it("fails closed when pretest generates a failing test", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        const script =
+          'require("node:fs").writeFileSync("test/generated.js", \'it("generated failure", () => { throw new Error("generated failure"); });\\n\')';
+        manifest.scripts.pretest = `node -e ${JSON.stringify(script)}`;
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const native = spawnSync("npm", ["test"], {
+      cwd: join(fixture.repo.dir, "project"),
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(native.status, native.stderr).toBe(1);
+    expect(native.stdout).toContain("generated failure");
+    for (const mutation of [false, true]) {
+      const verdict = check(fixture, { mutation });
+      expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+      expect(verdict.tool.engines.stryker).toBeUndefined();
+    }
+  });
+
+  it("fails closed when an unchanged posttest fails", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.scripts.posttest = 'node -e "process.exit(1)"';
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const native = spawnSync("npm", ["test"], {
+      cwd: join(fixture.repo.dir, "project"),
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(native.status, native.stderr).toBe(1);
+    expect(native.stdout).toContain("2 passing");
+    for (const mutation of [false, true]) {
+      const verdict = check(fixture, { mutation });
+      expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+      expect(verdict.tool.engines.stryker).toBeUndefined();
+    }
+  });
+
+  it.each(["pretest", "posttest"] as const)(
+    "treats a changed %s lifecycle script as runner configuration",
+    (script) => {
+      const fixture = makeRepo({
+        after: (repo) => {
+          const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+          manifest.scripts[script] = 'node -e "process.exit(0)"';
+          repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+        },
+      });
+      const verdict = check(fixture, { mutation: true });
+      expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+      expect(verdict.tool.engines.stryker).toBeUndefined();
+    },
+  );
+
+  it("does not mutate against a different workspace suite", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(".gitignore", "node_modules/\n");
+        repo.write(
+          "package.json",
+          JSON.stringify({
+            scripts: { test: "mocha" },
+            devDependencies: {
+              mocha: "11.7.5",
+              "@stryker-mutator/core": "10.1.1",
+              "@stryker-mutator/mocha-runner": "10.1.1",
+            },
+          }),
+        );
+        repo.write("test/root.js", 'it("root suite", function () {});\n');
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    symlinkSync(join(project, "node_modules"), join(fixture.repo.dir, "node_modules"), "dir");
+    const census = check(fixture, { root: true });
+    expect(census).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    const verdict = check(fixture, { root: true, mutation: true });
+    expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+  });
+
+  it("does not mutate an observed Mocha test excluded by custom test globs", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.sniff = { testGlobs: ["**/*.test.js"] };
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) =>
+        edit(repo, testPath, "assert.equal(add(2, 3), 5);", "assert.equal(add(3, 3), 6);"),
+    });
+    const verdict = check(fixture, { mutation: true });
+    expect(verdict).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+      score: { killRate: null },
+    });
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+    expect(caseIn(verdict, "head", "adds positive numbers")).toMatchObject({ status: "passed" });
+  });
+
+  it("mutates only source for mixed changes with custom test globs", () => {
+    const fixture = makeRepo({
+      after: (repo) => {
+        edit(repo, testPath, "assert.equal(add(2, 3), 5);", "assert.equal(add(3, 3), 6);");
+        edit(repo, sourcePath, "return left + right;", "return left + right + 0;");
+      },
+    });
+    const verdict = check(fixture, { mutation: true, testGlobs: ["**/*.test.js"] });
+    expect(verdict).toMatchObject({
+      status: "pass",
+      error: null,
+      tool: { engines: { stryker: "10.1.1" } },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(verdict.score.killRate).not.toBeNull();
+    expect(verdict.mutants.every((mutant) => mutant.file === sourcePath)).toBe(true);
+  });
+
+  it.each(["cjs", "mjs"])("allows census-only source changes with a .%s test", (extension) => {
+    const fixture = makeRepo({
+      before: (repo) =>
+        repo.write(`project/test/extra.${extension}`, 'it("extra test", function () {});\n'),
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const census = check(fixture);
+    expect(census).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(caseIn(census, "head", "extra test")).toMatchObject({ status: "passed" });
+    const mutation = check(fixture, { mutation: true });
+    expect(mutation).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    expect(mutation.tool.engines.stryker).toBeUndefined();
   });
 
   it("does not run an unrelated Mocha suite for a documentation-only diff", () => {
