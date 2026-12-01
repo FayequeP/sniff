@@ -1,0 +1,13 @@
+{
+  "name": "sniff-bun-vitest-fixture",
+  "private": true,
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
+    "vitest": "5.1.2"
+  }
+}
