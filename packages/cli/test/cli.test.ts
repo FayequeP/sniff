@@ -1,7 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -29,6 +38,32 @@ describe("sniff --version", () => {
     expect(execFileSync(process.execPath, [bin, "--version"], { encoding: "utf8" })).toBe(
       `${VERSION}\n`,
     );
+  });
+});
+
+describe("sniff argument validation", () => {
+  it("rejects invalid arguments before loading the check engine", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-usage-"));
+    try {
+      copyFileSync(bin, join(dir, "main.js"));
+      copyFileSync(
+        fileURLToPath(new URL("../dist/version.js", import.meta.url)),
+        join(dir, "version.js"),
+      );
+      writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+      const result = spawnSync(
+        process.execPath,
+        [join(dir, "main.js"), "check", "--concurrency=0"],
+        {
+          encoding: "utf8",
+        },
+      );
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("--concurrency must be a positive integer");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
