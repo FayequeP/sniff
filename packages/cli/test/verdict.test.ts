@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 import { GateTamperEvidence as OutputGateTamperEvidence } from "../src/output.js";
+import { renderMarkdown, renderText } from "../src/render.js";
 import {
   buildVerdict,
   computeScore,
@@ -316,5 +317,17 @@ describe("schema/verdict.v1.json", () => {
     expect(advisory.status).toBe("skipped");
     expect(enforced.status).toBe("fail");
     expect(GateTamperEvidence.parse(Verdict.parse(enforced).gateTamper)).toEqual(evidence);
+  });
+
+  it("keeps existing renderers compatible with old and extended v1 verdicts", () => {
+    const old = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/schema/verdict-v1.0.0.skipped.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const extended = { ...old, gateTamper: { arbitrary: ["old-valid", 42] } };
+    expect(renderText(Verdict.parse(extended))).toBe(renderText(Verdict.parse(old)));
+    expect(renderMarkdown(Verdict.parse(extended))).toBe(renderMarkdown(Verdict.parse(old)));
   });
 });

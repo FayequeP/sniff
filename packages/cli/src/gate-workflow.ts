@@ -504,7 +504,9 @@ function compareSelected(
   }
   const candidateText = comparison.candidate.files.get(path);
   const otherWorkflowChanged = [...comparison.changed].some(
-    (changed) => changed !== path && /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(changed),
+    (changed) =>
+      changed !== path &&
+      (path.startsWith(`${changed}/`) || /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(changed)),
   );
   if (candidateText === undefined) {
     if (

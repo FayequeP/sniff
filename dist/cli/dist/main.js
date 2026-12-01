@@ -2,6 +2,7 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
   DEFAULT_TEST_GLOBS,
+  DEFAULT_THRESHOLD,
   TRUNCATED,
   VERSION,
   buildVerdict,
@@ -20,7 +21,7 @@ import {
   skippedEntries,
   survivors,
   truncateBytes
-} from "./chunk-BKGDTIOF.js";
+} from "./chunk-DJBJWRGT.js";
 import "./chunk-XU6PEG7S.js";
 import "./chunk-USAXFH7X.js";
 import "./chunk-BLDJT6XW.js";
@@ -9273,7 +9274,7 @@ function compareSelected(comparison, policy, selected2) {
   }
   const candidateText = comparison.candidate.files.get(path);
   const otherWorkflowChanged = [...comparison.changed].some(
-    (changed) => changed !== path && /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(changed)
+    (changed) => changed !== path && (path.startsWith(`${changed}/`) || /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(changed))
   );
   if (candidateText === void 0) {
     if (comparison.candidate.paths.has(path) || !comparison.changed.has(path) || otherWorkflowChanged) {
@@ -9468,6 +9469,7 @@ function comparePolicy(base, candidate) {
 }
 function runGate(options) {
   const started = performance.now();
+  let threshold = DEFAULT_THRESHOLD;
   const external = options.repository !== void 0 || options.pullRequest !== void 0;
   const evidence = {
     version: 1,
@@ -9500,6 +9502,7 @@ function runGate(options) {
     return buildVerdict({
       base: evidence.baseSha,
       head: evidence.headSha,
+      threshold,
       gateTamper: evidence,
       error: error ? { code: "git", message: error } : null,
       durationMs: performance.now() - started
@@ -9659,6 +9662,7 @@ function runGate(options) {
     }
     if (policy) {
       evidence.policy = "enrolled";
+      threshold = policy.minimumThreshold;
       const candidatePolicyText = comparison.candidate.files.get(POLICY_PATH);
       if (!comparison.candidate.paths.has(POLICY_PATH)) {
         evidence.findings.push({
@@ -9850,7 +9854,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-JQH2BSLT.js");
+      const { runHook } = await import("./chunk-5HZBOZBC.js");
       return runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -9863,7 +9867,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-NUV6WCHU.js");
+      const { serveMcp } = await import("./chunk-YTISMVIJ.js");
       await serveMcp();
       return 0;
     } catch {

@@ -132,6 +132,18 @@ describe("static workflow gate comparison", () => {
     expect(compareWorkflows(moved, policy)).toEqual([
       expect.objectContaining({ kind: "advisory" }),
     ]);
+    const ancestorReplaced = {
+      ...deleted,
+      changed: new Set([path, ".github/workflows"]),
+      candidate: {
+        files: new Map(),
+        paths: new Set([".github/workflows"]),
+        unreadable: new Set([".github/workflows"]),
+      },
+    };
+    expect(compareWorkflows(ancestorReplaced, policy)).toEqual([
+      expect.objectContaining({ kind: "advisory" }),
+    ]);
     const localAction = base.replace(
       "    steps:\n",
       "    steps:\n      - uses: ./.github/actions/wrapper\n",
