@@ -559,11 +559,39 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
     (deadline, resolver) => {
       const { base, head } = resolverFixture();
       const preload = join(scratch, "resolver-preload.cjs");
+      const analyzerDeadline = join(scratch, "analyzer-deadline");
+      const resolverDeadline = join(scratch, "resolver-deadline");
       writeFileSync(
         preload,
-        `if (process.execArgv.includes('--experimental-import-meta-resolve') && process.argv[1] === 'example-package') {
+        `const fs = require('node:fs');
+if (${deadline === "global"} && process.execArgv.some((arg) => arg.includes('const { jsWeakening } = await import'))) {
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = (...args) => {
+    const data = readFileSync(...args);
+    if (args[0] === 0) {
+      const input = JSON.parse(data);
+      fs.writeFileSync(${JSON.stringify(analyzerDeadline)}, input.deadline);
+      const remaining = Number((BigInt(input.deadline) - process.hrtime.bigint()) / 1000000n);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, remaining - 4000));
+    }
+    return data;
+  };
+  require('node:module').syncBuiltinESMExports();
+}
+if (${deadline === "global"} && process.execArgv.some((arg) => arg.includes('config.groupLeader !== process.ppid'))) {
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = (...args) => {
+    const data = readFileSync(...args);
+    if (args[0] === 0) {
+      const input = JSON.parse(data);
+      if (input.args.includes('example-package')) fs.writeFileSync(${JSON.stringify(resolverDeadline)}, input.deadline);
+    }
+    return data;
+  };
+}
+if (process.execArgv.includes('--experimental-import-meta-resolve') && process.argv[1] === 'example-package') {
   const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
-  require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, child.pid]));
+  fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, child.pid]));
   ${resolver === "exited" ? "process.exit(0);" : "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);"}
 }\n`,
       );
@@ -578,7 +606,7 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
           head,
           "--no-mutation",
           "--max-minutes",
-          deadline === "local" ? "0.5" : "0.083",
+          deadline === "local" ? "0.5" : "0.25",
         ],
         {
           cwd: repo.dir,
@@ -607,6 +635,7 @@ describe.skipIf(!posix)("--max-minutes CLI", () => {
           status: "budget_exceeded",
           error: { code: "budget_exceeded" },
         });
+        expect(readFileSync(resolverDeadline, "utf8")).toBe(readFileSync(analyzerDeadline, "utf8"));
       }
       expectDead(processes());
     },

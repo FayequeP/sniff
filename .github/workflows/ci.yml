@@ -110,7 +110,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sniff-census-runners"
           cp fixtures/census-jest/base/package.json "$RUNNER_TEMP/sniff-census-runners/package.json"
           npm install --prefix "$RUNNER_TEMP/sniff-census-runners" --no-package-lock --no-audit --no-fund
-      - run: pnpm test
+      - run: pnpm test --maxWorkers=2
         if: *run_tests
         env:
           SNIFF_TEST_JEST: ${{ runner.temp }}/sniff-census-runners/node_modules/jest
