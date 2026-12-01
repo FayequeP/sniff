@@ -142,6 +142,26 @@ export const Census = z.object({
   head: CensusRun,
 });
 
+export const GateTamperEvidence = z.object({
+  version: z.literal(1),
+  anchor: z.enum(["local", "external"]),
+  repository: z.string().nullable(),
+  pullRequest: z.int().positive().nullable(),
+  baseSha: z.string().nullable(),
+  headSha: z.string().nullable(),
+  candidateSha: z.string().nullable(),
+  policy: z.enum(["enrolled", "not_enrolled", "unverified"]),
+  coverage: z.literal("incomplete"),
+  findings: z.array(
+    z.object({
+      kind: z.enum(["violation", "advisory"]),
+      surface: z.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
+      path: z.string(),
+      detail: z.string(),
+    }),
+  ),
+});
+
 export const Verdict = z.object({
   schema: z.literal("sniff.verdict/v1"),
   tool: z.object({
@@ -157,6 +177,7 @@ export const Verdict = z.object({
   mutants: z.array(Mutant),
   weakening: z.array(WeakeningFinding),
   census: Census.optional(),
+  gateTamper: z.unknown().optional(),
   skipped: z.array(Skipped),
   error: VerdictError.nullable(),
   durationMs: count,
@@ -168,6 +189,7 @@ export type WeakeningFinding = z.infer<typeof WeakeningFinding>;
 export type Skipped = z.infer<typeof Skipped>;
 export type VerdictError = z.infer<typeof VerdictError>;
 export type Census = z.infer<typeof Census>;
+export type GateTamperEvidence = z.infer<typeof GateTamperEvidence>;
 export type Verdict = z.infer<typeof Verdict>;
 export type Status = Verdict["status"];
 
@@ -192,6 +214,7 @@ export interface StatusInput {
   threshold: number;
   failOnWeakening: boolean;
   censusVerified?: boolean;
+  mandatoryGateViolation?: boolean;
 }
 
 export function decideStatus({
@@ -201,8 +224,10 @@ export function decideStatus({
   threshold,
   failOnWeakening,
   censusVerified,
+  mandatoryGateViolation,
 }: StatusInput): Status {
   if (error) return error.code === "budget_exceeded" ? "budget_exceeded" : "error";
+  if (mandatoryGateViolation) return "fail";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
   if (score.killRate === null) {
     return censusVerified || weakening.some((finding) => finding.severity !== "info")
@@ -222,6 +247,8 @@ export interface VerdictInput {
   mutants?: Mutant[];
   weakening?: WeakeningFinding[];
   census?: Census;
+  gateTamper?: GateTamperEvidence;
+  mandatoryGateViolation?: boolean;
   skipped?: Skipped[];
   error?: VerdictError | null;
   durationMs: number;
@@ -299,12 +326,14 @@ export function buildVerdict(
       threshold,
       failOnWeakening: input.failOnWeakening ?? true,
       censusVerified: input.census?.base.state === "ok" && input.census.head.state === "ok",
+      mandatoryGateViolation: input.mandatoryGateViolation,
     }),
     threshold,
     score,
     mutants: input.mutants ?? [],
     weakening,
     ...(input.census ? { census: input.census } : {}),
+    ...(input.gateTamper ? { gateTamper: input.gateTamper } : {}),
     skipped: input.skipped ?? [],
     error,
     durationMs: Math.max(0, Math.round(input.durationMs)),
