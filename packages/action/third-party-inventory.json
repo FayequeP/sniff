@@ -72,6 +72,7 @@
     "json-with-bigint@3.5.12/json-with-bigint.js": "594a1439c70bdbd1d51a21866a7d84f0c3992ed667500ddf64a78868c42f4fd6",
     "obug@3.0.0/dist/ansi.js": "fed96c7aacb6a294197429b1a7685a288cfd3f9f2b2f1135b176870861a817ce",
     "obug@3.0.0/dist/core.js": "43e917726d5a916b083b55ed498708f4b1df76575ed4288577ceb6a1662c16e5",
+    "pend@1.2.0/index.js": "4b991290680d9027dd786493c6e816900355956d88afb6ae4d97b5ac5a3ee0f5",
     "picomatch@4.0.7/index.js": "02ae26406508e28f9ba0865be16cf77f0b33de6c4d4d49c212c4176df1d5625a",
     "picomatch@4.0.7/lib/constants.js": "c28f952d2758261fe5428a121add485cc25b03e0193633f649de903dc0e5e222",
     "picomatch@4.0.7/lib/parse.js": "4e1e05447668aa1e94366c5516a2bcd8f5fff800cc92b1d0cd7d77703b8618c4",
@@ -177,6 +178,9 @@
     "undici@6.29.1/lib/web/websocket/util.js": "0a391dc293d65810a39c9c336904e98956fba902eb4402e55556e3dbe151ac46",
     "undici@6.29.1/lib/web/websocket/websocket.js": "9b3173f0a96feda58e36293002f2341ca3c1c3340e9e1e070f149a4dcfe28f8c",
     "universal-user-agent@7.0.3/index.js": "e0941c4eb18c96690c859afcbef482a128ea333cdbc4706c9f6399a6295bf21f",
+    "yauzl@3.4.0/crc32.js": "7bf6476c8e4984418943aa4eb6743c859d723d5e9a7278d61d34457d2554cec4",
+    "yauzl@3.4.0/fd-slicer.js": "fa8868a9879ce50db8cbec36d487424af112bd5b0c433831968441ec50d7616a",
+    "yauzl@3.4.0/index.js": "8cccdd25e8bb5516572c09072324876860c8de5898c0b8b7070f0e660b35a0ec",
     "zod@4.6.7/index.js": "32e7efd49a94a765f6d10a1a0a3c02c50c246def17c80c6f0225f85525d98505",
     "zod@4.6.7/v4/classic/checks.js": "7543391a9ad5e7df287bbfecaa79844d46af44c75c1de0d43a411d65795d9dd1",
     "zod@4.6.7/v4/classic/coerce.js": "fb2efe3b6eacc475c77cbb571b5fb8650d92a10f316dc869e49b722973d83c3c",
@@ -354,7 +358,9 @@
     "undici@6.29.1/lib/llhttp/utils.js": ["llhttp@8.1.0"],
     "undici@6.29.1/lib/web/fetch/body.js": ["formdata-polyfill@vendored"],
     "undici@6.29.1/lib/web/websocket/frame.js": ["ws@vendored"],
-    "undici@6.29.1/lib/web/websocket/receiver.js": ["ws@vendored"]
+    "undici@6.29.1/lib/web/websocket/receiver.js": ["ws@vendored"],
+    "yauzl@3.4.0/crc32.js": ["buffer-crc32@0.2.13"],
+    "yauzl@3.4.0/fd-slicer.js": ["fd-slicer@vendored"]
   },
   "components": {
     "@babel/helper-string-parser@8.1.3": {
@@ -387,6 +393,12 @@
       "source": "https://raw.githubusercontent.com/ajv-validator/ajv/v8.18.0/LICENSE",
       "sha256": "a05350a88e318e4f5f2c2a1ff1e2e88daa4dd38e6e78b71cccae422bdc762cc3"
     },
+    "buffer-crc32@0.2.13": {
+      "license": "MIT",
+      "file": "buffer-crc32.txt",
+      "source": "https://raw.githubusercontent.com/brianloveswords/buffer-crc32/v0.2.13/LICENSE",
+      "sha256": "16618f12b491898e2a40c5e860200cc2dd00389c06c56d5e24e720a0fad47bba"
+    },
     "content-type@1.0.5": {
       "license": "MIT",
       "file": "content-type-1.0.5.txt",
@@ -404,6 +416,12 @@
       "file": "fast-uri-3.1.8.txt",
       "source": "https://raw.githubusercontent.com/fastify/fast-uri/v3.1.8/LICENSE",
       "sha256": "b010b0dfdfdb23d7396e03b82cd4621fc9bb8f95d6b0aea70b9c24e12074c786"
+    },
+    "fd-slicer@vendored": {
+      "license": "MIT",
+      "file": "fd-slicer.txt",
+      "source": "https://raw.githubusercontent.com/andrewrk/node-fd-slicer/2583a9eaebe86ce5d9a70da0a02529e2f1719c47/LICENSE",
+      "sha256": "176d95320d565cb034d8323797b6cd6160238f625453687f98aad2085c46c3b3"
     },
     "fetch-blob@3.1.3": {
       "license": "MIT",
