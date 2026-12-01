@@ -21,3 +21,7 @@ Each fixture is a small real project described as two overlays:
 | `weakening-py-*` | One Python fixture per §5 static rule (`test-file-deleted`, `test-deleted`, `test-skipped`, `assertions-removed`, `assertion-loosened`, `no-assertions`, `test-config-changed`), plus `weakening-py-clean-refactor`: a moved test file, a renamed test and class with identical bodies, reordered tests, a comment edit and a non-pytest `pyproject.toml` change. The static check must fire nothing for the refactor, while the census flags renamed identities. A pytest configuration change also fails closed as `census_unverified` because it can affect unchanged tests. |
 
 Dependencies are pinned to exact versions in each fixture's `package.json` or `requirements-dev.txt`; install them inside the temp repo when an engine needs them.
+
+## Bun package-manager compatibility
+
+The `bun/` fixtures use a separate harness rather than `expected.json`. After `pnpm --filter @sniffci/cli build`, run `node scripts/test-bun.mjs vitest text`, or choose `jest-29` or `jest-30` with either `text` or `binary`. The Namespace CI matrix runs these with Bun 1.4.4 and Node 22.18.0 and 24.22.3. Each run installs a clean clone from its committed Bun lockfile, checks both census snapshots, and exercises real Stryker mutations. The Vitest case also characterizes missing locks, install scripts, native `bun:test`, and the unsupported Bun-hosted CLI.

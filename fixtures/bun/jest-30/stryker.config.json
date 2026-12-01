@@ -1,0 +1,5 @@
+{
+  "testRunner": "jest",
+  "coverageAnalysis": "perTest",
+  "reporters": ["json"]
+}

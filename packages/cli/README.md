@@ -9,4 +9,6 @@ npx sniff check --base origin/main
 
 Run Sniff from the project you want to check. Install the project's test dependencies and the relevant mutation engine yourself: StrykerJS for TypeScript and JavaScript, or mutmut for Python.
 
+Sniff runs on Node.js. Bun can install dependencies for supported Vitest and Jest projects, but native `bun:test` and running the CLI under Bun are unsupported.
+
 For setup, supported runners, the verdict contract, limits, the GitHub Action, and MCP and hook integrations, see the [Sniff documentation](https://github.com/FayequeP/sniff#readme).
