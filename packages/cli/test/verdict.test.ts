@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
+import { GateTamperEvidence as OutputGateTamperEvidence } from "../src/output.js";
 import {
   buildVerdict,
   computeScore,
@@ -262,11 +263,16 @@ describe("schema/verdict.v1.json", () => {
 
   it("preserves old verdicts and old-valid arbitrary gateTamper values in both v1 schemas", () => {
     const oldSchema = JSON.parse(
-      readFileSync(new URL("./fixtures/schema/verdict-v1.0.0.json", import.meta.url), "utf8"),
+      readFileSync(new URL("./fixtures/schema/verdict-v1.0.0.schema", import.meta.url), "utf8"),
     );
     const oldValid = new Ajv2020().compile(oldSchema);
     const newValid = new Ajv2020().compile(verdictJsonSchema());
-    const verdict = buildVerdict({ base: "a", head: "b", durationMs: 1 });
+    const verdict = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/schema/verdict-v1.0.0.skipped.json", import.meta.url),
+        "utf8",
+      ),
+    );
     for (const gateTamper of [null, false, 3, "third party", [1, "x"], { other: true }]) {
       const oldVerdict = { ...verdict, gateTamper };
       expect(oldValid(oldVerdict)).toBe(true);
@@ -295,6 +301,7 @@ describe("schema/verdict.v1.json", () => {
       ],
     } as const;
     const parsed = GateTamperEvidence.parse(evidence);
+    expect(OutputGateTamperEvidence.parse(evidence)).toEqual(parsed);
     const input = { base: "base", head: "head", durationMs: 1, gateTamper: parsed };
     const advisory = buildVerdict(input);
     const enforced = buildVerdict({
@@ -303,7 +310,7 @@ describe("schema/verdict.v1.json", () => {
       mandatoryGateViolation: true,
     });
     const oldSchema = JSON.parse(
-      readFileSync(new URL("./fixtures/schema/verdict-v1.0.0.json", import.meta.url), "utf8"),
+      readFileSync(new URL("./fixtures/schema/verdict-v1.0.0.schema", import.meta.url), "utf8"),
     );
     expect(new Ajv2020().compile(oldSchema)(enforced)).toBe(true);
     expect(advisory.status).toBe("skipped");

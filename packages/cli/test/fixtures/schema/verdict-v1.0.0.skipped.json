@@ -1,0 +1,24 @@
+{
+  "schema": "sniff.verdict/v1",
+  "tool": {
+    "name": "sniff",
+    "version": "1.0.0",
+    "engines": {}
+  },
+  "base": "d3d02eba6100724e3b9759d222c8fa896bb99895",
+  "head": "d3d02eba6100724e3b9759d222c8fa896bb99895",
+  "status": "skipped",
+  "threshold": 0.8,
+  "score": {
+    "killed": 0,
+    "survived": 0,
+    "noCoverage": 0,
+    "excluded": 0,
+    "killRate": null
+  },
+  "mutants": [],
+  "weakening": [],
+  "skipped": [],
+  "error": null,
+  "durationMs": 370
+}
