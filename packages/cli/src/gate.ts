@@ -6,7 +6,12 @@ import { compareEngines } from "./gate-engines.js";
 import { compareSelection } from "./gate-selection.js";
 import type { GateComparison, GateFinding, GatePolicy, GateSnapshot } from "./gate-types.js";
 import { compareWorkflows } from "./gate-workflow.js";
-import { buildVerdict, type GateTamperEvidence, type Verdict } from "./verdict.js";
+import {
+  buildVerdict,
+  DEFAULT_THRESHOLD,
+  type GateTamperEvidence,
+  type Verdict,
+} from "./verdict.js";
 
 const POLICY_PATH = ".sniff-policy.json";
 const MAX_TREE_BYTES = 8 * 1024 * 1024;
@@ -119,6 +124,7 @@ function comparePolicy(base: GatePolicy, candidate: GatePolicy): GateFinding[] {
 
 export function runGate(options: GateOptions): Verdict {
   const started = performance.now();
+  let threshold = DEFAULT_THRESHOLD;
   const external = options.repository !== undefined || options.pullRequest !== undefined;
   const evidence: GateTamperEvidence = {
     version: 1,
@@ -152,6 +158,7 @@ export function runGate(options: GateOptions): Verdict {
     return buildVerdict({
       base: evidence.baseSha,
       head: evidence.headSha,
+      threshold,
       gateTamper: evidence,
       error: error ? { code: "git", message: error } : null,
       durationMs: performance.now() - started,
@@ -339,6 +346,7 @@ export function runGate(options: GateOptions): Verdict {
     }
     if (policy) {
       evidence.policy = "enrolled";
+      threshold = policy.minimumThreshold;
       const candidatePolicyText = comparison.candidate.files.get(POLICY_PATH);
       if (!comparison.candidate.paths.has(POLICY_PATH)) {
         evidence.findings.push({

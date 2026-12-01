@@ -82,6 +82,7 @@ describe("static gate guard", () => {
         detail: expect.stringContaining("lowers"),
       }),
     );
+    expect(verdict.threshold).toBe(0.9);
     expect(verdict.status).toBe("skipped");
   });
 

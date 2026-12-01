@@ -6227,6 +6227,7 @@ export {
   skippedEntries,
   VERSION,
   Verdict,
+  DEFAULT_THRESHOLD,
   serializeVerdict,
   buildVerdict,
   displayTestNames,
