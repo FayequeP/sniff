@@ -20,3 +20,9 @@ it("keeps the public and package READMEs aligned with the released artifacts", (
   }
   expect(packaged).toContain("https://github.com/FayequeP/sniff#readme");
 });
+
+it("describes the agent smoke test as a local-build alternative", () => {
+  const guide = readFileSync(new URL("../../../docs/agents.md", import.meta.url), "utf8");
+  expect(guide).toContain("published `@sniffci/cli@1` package");
+  expect(guide).not.toMatch(/before publication|to be published|until M10 publishes/i);
+});
