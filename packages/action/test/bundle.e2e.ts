@@ -56,6 +56,7 @@ async function execute(
     overridePrBase?: boolean;
     fakeReport?: { bytes: number; fail: boolean };
     denyReportWrite?: boolean;
+    threshold?: string;
   } = {},
 ) {
   let fixture: Pick<FixtureRepo, "repo" | "base" | "head">;
@@ -72,6 +73,21 @@ async function execute(
     );
     const base = repo.commit("base");
     repo.write("math.test.js", 'test("adds", () => { expect(2 + 3).toBe(5); });\n');
+    const head = repo.commit("head");
+    fixture = { repo, base, head };
+  } else if (name === "synthetic-mocha") {
+    const repo = createRepo();
+    cpSync(
+      fileURLToPath(new URL("../../../fixtures/census-mocha/base/", import.meta.url)),
+      repo.dir,
+      {
+        recursive: true,
+      },
+    );
+    const base = repo.commit("base");
+    const source = readFileSync(join(repo.dir, "src/add.js"), "utf8");
+    if (!source.includes("return left + right;")) throw new Error("Unexpected Mocha fixture");
+    repo.write("src/add.js", source.replace("return left + right;", "return left + right + 0;"));
     const head = repo.commit("head");
     fixture = { repo, base, head };
   } else if (name === "synthetic-120") {
@@ -245,6 +261,7 @@ async function execute(
       INPUT_TOKEN: options.emptyToken ? "" : token,
       INPUT_MODE: mode,
       INPUT_REPORTING: options.reporting ?? "checks",
+      ...(options.threshold === undefined ? {} : { INPUT_THRESHOLD: options.threshold }),
       INPUT_BASE: eventName === "push" ? fixture.base : options.overridePrBase ? fixture.head : "",
       GITHUB_TOKEN: token,
       GH_TOKEN: token,
@@ -425,6 +442,32 @@ describe("isolated Action bundle integration", () => {
       );
     },
   );
+
+  it("runs a supervised Mocha census and mutation from the copied bundle", {
+    timeout: 180_000,
+  }, async () => {
+    const result = await execute(false, "synthetic-mocha", "gate", false, true, {
+      reporting: "summary",
+      threshold: "0",
+    });
+    expect(result.exit, result.log).toBe(0);
+    const verdict = JSON.parse(
+      readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+    ) as Verdict;
+    expect(verdict).toMatchObject({
+      status: "pass",
+      head: result.fixture.head,
+      tool: { engines: { stryker: "10.1.1" } },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(verdict.score.killed).toBeGreaterThan(0);
+    expect(verdict.census?.head.tests).toContainEqual(
+      expect.objectContaining({
+        name: expect.stringContaining("adds positive numbers"),
+        assertions: null,
+      }),
+    );
+  });
 
   it("fails closed if the bundled census worker is missing", {
     timeout: 180_000,
