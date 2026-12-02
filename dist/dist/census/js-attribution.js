@@ -3,9 +3,9 @@ import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "../../cli/dist/chunk-BLDJT6XW.js";
+} from "../../cli/dist/chunk-I7JYABWS.js";
 import "../../cli/dist/chunk-EBUMQO4B.js";
-import "../../cli/dist/chunk-2ISY3QXT.js";
+import "../../cli/dist/chunk-GDPUUGRM.js";
 import "../../cli/dist/chunk-WX5NAWU6.js";
 export {
   matchCensusFacts,
