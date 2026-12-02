@@ -5199,6 +5199,11 @@ ${tail(probe)}`);
       options.budget
     );
     if (run2.error) throw new Error(`could not start mutmut: ${run2.error.message}`);
+    const noMatch = run2.status === 1 && `${run2.stdout}${run2.stderr}`.includes(NO_MATCH);
+    if (run2.status !== 0 && !noMatch) {
+      throw new Error(`mutmut run exited with ${run2.status ?? run2.signal}:
+${tail(run2)}`);
+    }
     const mapRun = helper2(
       python,
       ["map", projectDir],
@@ -5213,8 +5218,7 @@ ${tail(probe)}`);
       throw new Error(`sniff could not read mutmut's results:
 ${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout);
-    const nothingMatched = run2.status === 1 && mapped.matched === 0 && `${run2.stdout}${run2.stderr}`.includes(NO_MATCH);
-    if (run2.status !== 0 && !nothingMatched) {
+    if (noMatch && mapped.matched !== 0) {
       throw new Error(`mutmut run exited with ${run2.status ?? run2.signal}:
 ${tail(run2)}`);
     }

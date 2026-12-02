@@ -115,6 +115,42 @@ esac
     expect(readFileSync(join(repo.dir, "mutants.sniff-bak/keep.txt"), "utf8")).toBe("original\n");
   });
 
+  it("reports a failed mutmut run before inspecting incomplete results", () => {
+    repo = createRepo();
+    repo.write("app/m.py", "def f():\n    return 1\n");
+    repo.write("mutants/keep.txt", "original\n");
+    bin = mkdtempSync(join(tmpdir(), "sniff-python-"));
+    const python = join(bin, "python");
+    writeFileSync(
+      python,
+      `#!/bin/sh
+if [ "$1" = "-I" ]; then exec python3 "$@"; fi
+case "$2" in
+  *importlib.metadata*) echo 3.8.1 ;;
+  *walk_mutatable_files*) echo '["app/m.py"]' ;;
+  *) mkdir -p mutants/app
+     cat > mutants/app/m.py <<'MUTANT'
+def x_f__mutmut_orig():
+    return 1
+def x_f__mutmut_1():
+    return 2
+MUTANT
+     echo '{"exit_code_by_key":{}}' > mutants/app/m.py.meta
+     echo 'synthetic baseline failed' >&2
+     exit 1 ;;
+esac
+`,
+    );
+    chmodSync(python, 0o755);
+    const result = runMutmut({ root: repo.dir, projectDir: repo.dir, files, python });
+    expect(result.error).toMatchObject({
+      code: "engine_failed",
+      message: expect.stringContaining("mutmut run exited with 1:\nsynthetic baseline failed"),
+    });
+    expect(result.skipped).toEqual([]);
+    expect(readFileSync(join(repo.dir, "mutants/keep.txt"), "utf8")).toBe("original\n");
+  });
+
   it.each([
     { name: "success without metadata", secondFile: false, code: undefined, noMatch: false },
     {

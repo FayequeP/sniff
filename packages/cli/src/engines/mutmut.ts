@@ -212,6 +212,10 @@ export function runMutmut(options: MutmutOptions): EngineResult {
       options.budget,
     );
     if (run.error) throw new Error(`could not start mutmut: ${run.error.message}`);
+    const noMatch = run.status === 1 && `${run.stdout}${run.stderr}`.includes(NO_MATCH);
+    if (run.status !== 0 && !noMatch) {
+      throw new Error(`mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`);
+    }
     const mapRun = helper(
       python,
       ["map", projectDir],
@@ -225,9 +229,7 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     if (mapRun.status !== 0)
       throw new Error(`sniff could not read mutmut's results:\n${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout) as MutantMap;
-    const nothingMatched =
-      run.status === 1 && mapped.matched === 0 && `${run.stdout}${run.stderr}`.includes(NO_MATCH);
-    if (run.status !== 0 && !nothingMatched) {
+    if (noMatch && mapped.matched !== 0) {
       throw new Error(`mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`);
     }
     if (mapped.meta_files !== selectedFiles.length) {
