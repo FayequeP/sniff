@@ -179,6 +179,55 @@ describe("static workflow gate comparison", () => {
     ]);
   });
 
+  it("does not compare mutation settings for other operations", () => {
+    for (const operation of ["gate-guard", "comment-guard", "comment-publish", "unknown"]) {
+      const base = workflow({ inputs: [`operation: ${operation}`, "threshold: 0.9"] });
+      const candidate = workflow({ inputs: [`operation: ${operation}`] });
+      expectAdvisory(base, candidate);
+      expectAdvisory(base, workflow({ inputs: ["threshold: 0.8"] }));
+      expectAdvisory(workflow({ inputs: ["threshold: 0.9"] }), candidate);
+      expectAdvisory(base, base);
+      expectAdvisory(base, null);
+      expectAdvisory(base, workflow({ inputs: [`operation: ${operation}`, "mode: advisory"] }));
+    }
+    expectAdvisory(
+      workflow({ inputs: ["threshold: 0.9"] }),
+      workflow({ inputs: ["operation: null", "threshold: 0.8"] }),
+    );
+    expectAdvisory(
+      workflow({ inputs: ["threshold: 0.9"] }),
+      workflow({ inputs: [`operation: \${{ inputs.operation }}`, "threshold: 0.8"] }),
+    );
+  });
+
+  it("compares mutation settings for default and explicit analysis operations", () => {
+    const analysisInputs = [
+      [],
+      ["operation: analysis"],
+      ["operation: ''"],
+      ["OPERATION: ' analysis '"],
+    ];
+    for (const baseInputs of analysisInputs) {
+      for (const headInputs of analysisInputs) {
+        expectViolation(
+          workflow({ inputs: [...baseInputs, "threshold: 0.9"] }),
+          workflow({ inputs: [...headInputs, "threshold: 0.8"] }),
+          "threshold decreased from 0.9 to 0.8",
+        );
+      }
+    }
+    expectViolation(
+      workflow({ inputs: ["operation: analysis"] }),
+      workflow({ inputs: ["operation: analysis", "fail-on-weakening: false"] }),
+      "fail-on-weakening changed from true to false",
+    );
+    expectViolation(
+      workflow({ inputs: ["operation: analysis"] }),
+      workflow({ inputs: ["operation: analysis", "mode: advisory"] }),
+      "mode changed from gate to advisory",
+    );
+  });
+
   it("proves gate downgrade, fail-on-weakening disablement, and literal skip settings", () => {
     const base = workflow();
     expectViolation(

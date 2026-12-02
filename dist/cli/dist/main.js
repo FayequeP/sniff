@@ -8956,7 +8956,7 @@ var SNIFF_ACTION = /^fayequep\/sniff@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/i;
 var REMOTE_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/;
 var REMOTE_STEP = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/;
 var WORKFLOW_PATH = /^\.github\/workflows\/[^/\0]+\.ya?ml$/;
-var INPUTS = /* @__PURE__ */ new Set(["threshold", "fail-on-weakening", "mode"]);
+var INPUTS = /* @__PURE__ */ new Set(["operation", "threshold", "fail-on-weakening", "mode"]);
 var EVENTS = /* @__PURE__ */ new Set([
   "push",
   "pull_request",
@@ -9180,6 +9180,8 @@ function continueOnError(value) {
 function settings(location) {
   const values = inputs(location.step);
   if (!values) return void 0;
+  const operation = inputText(values.get("operation"));
+  if (operation !== "" && operation !== "analysis") return void 0;
   const thresholdText = inputText(values.get("threshold"));
   const failText = inputText(values.get("fail-on-weakening"));
   const modeText = inputText(values.get("mode"));

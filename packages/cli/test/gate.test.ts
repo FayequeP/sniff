@@ -163,6 +163,41 @@ describe("static gate guard", () => {
     expect(verdict.status).toBe("skipped");
   });
 
+  it.each([
+    ["gate-guard", "advisory"],
+    [undefined, "violation"],
+    ["analysis", "violation"],
+  ] as const)("handles threshold edits for operation %s", (operation, kind) => {
+    const baseWorkflow = operation
+      ? workflow.replace(
+          "          threshold: 0.9",
+          `          operation: ${operation}\n          threshold: 0.9`,
+        )
+      : workflow;
+    const candidateWorkflow =
+      operation === "gate-guard"
+        ? baseWorkflow.replace("          threshold: 0.9\n", "")
+        : baseWorkflow.replace("threshold: 0.9", "threshold: 0.8");
+    repo.write(".sniff-policy.json", JSON.stringify(policy()));
+    repo.write(".github/workflows/sniff.yml", baseWorkflow);
+    const base = repo.commit("enrolled workflow");
+    repo.write(".github/workflows/sniff.yml", candidateWorkflow);
+    const head = repo.commit("edit threshold");
+
+    const verdict = run(base, head);
+    const evidence = GateTamperEvidence.parse(verdict.gateTamper);
+    expect(verdict.status).toBe("skipped");
+    expect(evidence.coverage).toBe("incomplete");
+    expect(evidence.findings.filter((finding) => finding.surface === "workflow")).toEqual([
+      expect.objectContaining({
+        kind,
+        detail: expect.stringContaining(
+          kind === "violation" ? "threshold decreased from 0.9 to 0.8" : "unsupported",
+        ),
+      }),
+    ]);
+  });
+
   it("reports malformed, duplicate-key, oversized and symlink policies as unverified", () => {
     repo.write(".sniff-policy.json", JSON.stringify(policy()));
     repo.write(".github/workflows/sniff.yml", workflow);
