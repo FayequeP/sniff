@@ -182,10 +182,16 @@ jobs:
       - run: pnpm build
       - name: Stress native macOS timeout supervision
         if: runner.os == 'macOS'
-        run: >-
-          pnpm exec vitest run packages/cli/test/budget.test.ts
-          -t 'kills the whole group and waits for descendants before returning'
-          --repeats=49
+        run: |
+          failures=0
+          for attempt in {1..100}; do
+            echo "macOS supervision attempt $attempt of 100"
+            if ! pnpm exec vitest run packages/cli/test/budget.test.ts -t 'rejects invalid budgets and preserves ordinary subprocess results|kills the whole group and waits for descendants before returning' --reporter=dot; then
+              failures=$((failures + 1))
+            fi
+          done
+          echo "macOS supervision failures: $failures"
+          test "$failures" -eq 0
       - name: Verify native macOS process supervision
         if: runner.os == 'macOS'
         run: >-

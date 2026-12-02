@@ -45,7 +45,7 @@ setInterval(() => {}, 1000);`
 const { spawn } = require('node:child_process');
 const child = spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore', detached: ${detached} });
 fs.writeFileSync(${JSON.stringify(path)}, JSON.stringify([process.pid, child.pid]));
-process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(`${path}.term`)}, 'SIGTERM'));
+process.on('SIGTERM', () => fs.mkdirSync(${JSON.stringify(`${path}.term`)}, { recursive: true }));
 setInterval(() => {}, 1000);`;
 }
 
@@ -314,9 +314,23 @@ describe.skipIf(!posix)("run budgets", () => {
     } catch (error) {
       failure = error;
     }
-    expect(failure, `spawnWithBudget returned ${inspect(result)}`).toBeInstanceOf(BudgetExceeded);
+    if (result) {
+      const descendants = processes().map((pid) => {
+        if (!Number.isInteger(pid) || pid <= 1) return { pid, state: "invalid" };
+        try {
+          process.kill(pid, 0);
+          return { pid, state: "present" };
+        } catch (error) {
+          return { pid, state: (error as NodeJS.ErrnoException).code };
+        }
+      });
+      expect.fail(
+        `spawnWithBudget returned ${inspect({ result, descendants, termSeen: existsSync(`${marker}.term`) }, { depth: 4 })}`,
+      );
+    }
+    expect(failure).toBeInstanceOf(BudgetExceeded);
     expect(performance.now() - start).toBeLessThan(10_000);
-    expect(readFileSync(`${marker}.term`, "utf8")).toBe("SIGTERM");
+    expect(existsSync(`${marker}.term`)).toBe(true);
     expectDead(processes(), 3);
   }, 15_000);
 
