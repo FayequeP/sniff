@@ -1,11 +1,9 @@
 import { readSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { runCheck } from "./check.js";
-import { renderFixPrompt } from "./prompt.js";
 
 const MAX_INPUT_BYTES = 1_048_576;
 
-export function runHook(argv: string[]): number {
+export async function runHook(argv: string[]): Promise<number> {
   const chunks: Buffer[] = [];
   let total = 0;
   while (true) {
@@ -41,6 +39,7 @@ export function runHook(argv: string[]): number {
   if (mode !== undefined && mode !== "fast" && mode !== "full") {
     throw new Error("Invalid hook mode");
   }
+  const { runCheck } = await import("./check.js");
   const verdict = runCheck({
     cwd: process.cwd(),
     base: values.base,
@@ -50,6 +49,7 @@ export function runHook(argv: string[]): number {
     quietEngineOutput: true,
   });
   if (verdict.status === "fail") {
+    const { renderFixPrompt } = await import("./prompt.js");
     process.stdout.write(
       `${JSON.stringify({ decision: "block", reason: renderFixPrompt(verdict) })}\n`,
     );
