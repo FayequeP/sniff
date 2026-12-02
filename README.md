@@ -32,13 +32,30 @@ python3 -m pip install "mutmut==3.8.*" "pytest>=7.2,!=7.3.2,<10"
 
 Ensure `python3` resolves to that environment and configure mutmut's source and test selection for the project where needed. On Python 3.10, install `tomli` in that environment: the isolated Python scanner cannot use a user-site-only installation. mutmut 3.8 requires a POSIX environment; use Linux or macOS, or Linux under WSL. Sniff selects touched functions and reports unsupported or unmappable changed lines as skipped; not every Python line can be mutated.
 
-After `@sniffci/cli@1.0.1` is published, run this from the project directory with an available base ref (replace `origin/main` if needed):
+Run the published CLI from the project directory with an available base ref (replace `origin/main` if needed):
 
 ```sh
 npx -y @sniffci/cli@1.0.1 check --base origin/main
 ```
 
-This checks the working tree, including uncommitted changes, against the merge base and prints JSON. Use `--head <ref>` to check a committed head instead. Run `git fetch` first if the chosen base is not available locally. Until publication, the [local build smoke test](docs/agents.md#local-build-smoke-test) uses a checkout instead of the registry.
+This checks the working tree, including uncommitted changes, against the merge base and prints JSON. Use `--head <ref>` to check a committed head instead. Run `git fetch` first if the chosen base is not available locally. The [local build smoke test](docs/agents.md#local-build-smoke-test) uses a checkout instead of the registry.
+
+### Bun package manager
+
+Bun can install dependencies for a Node-hosted Sniff project using a supported Vitest or Jest runner. For example, in a project already using Vitest:
+
+```sh
+bun add --dev @sniffci/cli@1.0.1 @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
+node ./node_modules/@sniffci/cli/dist/main.js check --base origin/main
+```
+
+Commit the project's `bun.lock` or legacy `bun.lockb` and check that it exists before a frozen install in CI; a frozen install alone does not reliably reject a missing lockfile:
+
+```sh
+(test -f bun.lock || test -f bun.lockb) && bun install --frozen-lockfile
+```
+
+Bun runs the project's install lifecycle scripts, so only install trusted project code without exposing sensitive credentials. Node must meet Sniff's version requirement above and the selected runner's own requirements. Do not force Sniff to run under Bun with `bun --bun`, `bunx --bun`, or Bun's `run.bun` setting: the Bun-hosted CLI is unsupported. Native `bun:test` is also unsupported; use a supported Vitest or Jest suite, not `bun test`. A skipped or otherwise successful result does not establish coverage for an unsupported runner.
 
 ### CLI options and exit codes
 
@@ -57,7 +74,7 @@ This checks the working tree, including uncommitted changes, against the merge b
 
 ## Verdict JSON v1
 
-The default output has `schema: "sniff.verdict/v1"`. The checked-in [JSON Schema](schema/verdict.v1.json) uses JSON Schema draft 2020-12. The proposed immutable schema URL for the first release is <https://raw.githubusercontent.com/FayequeP/sniff/v1.0.0/schema/verdict.v1.json>; it will be publicly retrievable once the repository is public and the immutable `v1.0.0` tag exists. A later changed schema needs a new immutable release URL.
+The default output has `schema: "sniff.verdict/v1"`. The checked-in [JSON Schema](schema/verdict.v1.json) uses JSON Schema draft 2020-12. The published 1.0.0 schema is available at <https://raw.githubusercontent.com/FayequeP/sniff/v1.0.0/schema/verdict.v1.json>. A later changed schema needs a new immutable release URL.
 
 The required top-level fields are `schema`, `tool` (name, version, and engine versions), `base`, `head`, `status`, `threshold`, `score`, `mutants`, `weakening`, `skipped`, `error`, and `durationMs`; `census` is optional. `base` and `head` can be null when a run cannot resolve them, and `error` is null when there is no error. The schema defines the field types and allowed values.
 
@@ -109,7 +126,7 @@ Stryker's pool setting overrides the normal Vitest `test.pool`, so a project tha
 
 ## MCP and Stop hooks
 
-`sniff mcp` serves the local `sniff_check` tool over stdio. For example, after the package is published, add this to `~/.codex/config.toml` or the config of a trusted project:
+`sniff mcp` serves the local `sniff_check` tool over stdio. For example, add this to `~/.codex/config.toml` or the config of a trusted project:
 
 ```toml
 [mcp_servers.sniff]
@@ -121,7 +138,7 @@ tool_timeout_sec = 900
 
 Run the agent in the Git working tree to check. `sniff_check` accepts `base`, `mutation`, and `maxMinutes` (an integer from 1 to 30); its defaults are `origin/HEAD`, mutation enabled, and a 10-minute budget. It returns the structured verdict and a fix prompt; incomplete or unverified analysis can set the MCP result's `isError` flag. A completed failing verdict is not itself a tool error.
 
-The supplied Claude Code plugin registers the MCP server and a Stop hook. To add a Codex Stop hook after publication, merge this into `.codex/hooks.json` in a trusted project and review it in `/hooks`:
+The supplied Claude Code plugin registers the MCP server and a Stop hook. To add a Codex Stop hook, merge this into `.codex/hooks.json` in a trusted project and review it in `/hooks`:
 
 ```json
 {
@@ -143,11 +160,11 @@ The supplied Claude Code plugin registers the MCP server and a Stop hook. To add
 
 The hook commands are `sniff hook claude` and `sniff hook codex`, with optional `--base` and `--max-minutes`. Hooks default to weakening checks only and a one-minute budget; set `SNIFF_HOOK_MODE=full` in the agent's environment to include mutation testing. A failure asks the agent to continue; a pass, skip, error, or budget expiry allows it to stop, and the active-hook guard prevents loops. The client timeout must allow for the run budget, startup, and cleanup; the example's 120 seconds may not suffice for a slow initial package download.
 
-See [Using Sniff with coding agents](docs/agents.md) for Claude plugin loading, complete Codex hook configuration, trust and timeout setup, and a pre-publication local smoke test. MCP and the supplied hooks require POSIX budget supervision: use Linux or macOS, including WSL, rather than native Windows. Review agent configuration and project code before enabling them; they execute local tooling, and `@1` can resolve to newer 1.x releases.
+See [Using Sniff with coding agents](docs/agents.md) for Claude plugin loading, complete Codex hook configuration, trust and timeout setup, and a local smoke test. MCP and the supplied hooks require POSIX budget supervision: use Linux or macOS, including WSL, rather than native Windows. Review agent configuration and project code before enabling them; they execute local tooling, and `@1` can resolve to newer 1.x releases.
 
 ## GitHub Action
 
-The Action runs the packaged CLI against the pull request's head and base commits. Install the project's test dependencies and mutation engine before invoking it; Sniff does not install them. The example uses the Namespace runner configured for this repository and assumes the project has a lockfile with Stryker and its runner already installed. Replace the runner with one available to your project. `FayequeP/sniff@v1` will work once the public `v1` tag is published; for production, consider pinning the reviewed Action to a full commit SHA.
+The [Sniff Test Integrity Action](https://github.com/marketplace/actions/sniff-test-integrity) runs the packaged CLI against the pull request's head and base commits. Install the project's test dependencies and mutation engine before invoking it; Sniff does not install them. The example uses the Namespace runner configured for this repository and assumes the project has a lockfile with Stryker and its runner already installed. Replace the runner with one available to your project. `FayequeP/sniff@v1` is available; for production, consider pinning the reviewed Action to a full commit SHA.
 
 This example is for **trusted PR code only**: it requests `checks: write` and runs project code on a Namespace runner. The same-repository condition excludes forks but does not establish trust. Use it only where all matching PR authors and changes are trusted, and protect the workflow and runner configuration; otherwise do not run this job. Never give untrusted PR code privileged credentials or access to a persistent or sensitive self-hosted runner.
 
@@ -203,6 +220,6 @@ The Action build checks bundled dependency inputs against the reviewed `packages
 
 ## License
 
-Sniff is licensed under the [Functional Source License, Version 1.1, MIT Future License](LICENSE) (`FSL-1.1-MIT`), which restricts competing use. Each version also receives an MIT license effective on the second anniversary of the date that version was made available; there is no single repository-wide conversion date. See the license for the full terms.
+Sniff uses the [Functional Source License, Version 1.1, MIT Future License](LICENSE) (`FSL-1.1-MIT`). It is free for internal use and other permitted purposes. The restriction is making Sniff available to others in a commercial product or service that substitutes for Sniff or another existing product we offer using it, or offers the same or substantially similar functionality, as defined in the license. Each version is also available under MIT two years after that version is made available. See the license for the full terms.
 
 The bundled Action includes third-party code; its license notices are in [dist/THIRD_PARTY_NOTICES](dist/THIRD_PARTY_NOTICES).
