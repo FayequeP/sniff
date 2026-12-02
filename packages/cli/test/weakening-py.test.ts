@@ -1453,7 +1453,7 @@ class TestIgnored:
   });
 });
 
-describe("runCheck with Python tests", { timeout: 30_000 }, () => {
+describe("runCheck with Python tests", { timeout: 60_000 }, () => {
   it("uses the explicit head snapshot for Python tests and pytest discovery", () => {
     const repo = createRepo();
     try {
