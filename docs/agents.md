@@ -2,7 +2,7 @@
 
 Sniff exposes `sniff_check` as a local MCP tool and provides Stop hooks for Claude Code and Codex. Run the agent from the Git working tree you want to check. Sniff uses the project's test and mutation tooling; install the relevant dependencies in that project before running mutation checks.
 
-The `npx` commands below require `@sniffci/cli@1` to be published. To try a checkout before publication, use the [local build smoke test](#local-build-smoke-test). The CLI requires Node `^22.18.0 || >=24.11.0`.
+The `npx` commands below use the published `@sniffci/cli@1` package. To try a checkout instead, use the [local build smoke test](#local-build-smoke-test). The CLI requires Node `^22.18.0 || >=24.11.0`.
 
 ## Claude Code
 
@@ -67,7 +67,7 @@ Review the plugin and hooks before enabling them: they execute local project too
 
 ## Local build smoke test
 
-Until M10 publishes the package, use a clean checkout containing the M9 CLI implementation. This builds only the CLI and creates a temporary plugin copy whose commands use that build instead of the registry:
+Use a clean checkout to test the local build instead of the published package. This builds only the CLI and creates a temporary plugin copy whose commands use that build instead of the registry:
 
 ```sh
 pnpm install --frozen-lockfile
