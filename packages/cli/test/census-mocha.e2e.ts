@@ -789,40 +789,118 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     expect([verdict.census?.base.state, verdict.census?.head.state]).toContain("unverified");
   });
 
-  it.each(["test/ignored.js", "test/output/ignored.js"])(
-    "rejects an unverified ignored working-tree JavaScript file: %s",
-    (path) => {
-      const fixture = makeRepo({
-        before: (repo) => {
-          repo.write(
-            "project/.gitignore",
-            `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}test/ignored.js\ntest/output/\n`,
-          );
-        },
-        after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
-      });
-      fixture.repo.write(
-        `project/${path}`,
-        'it("ignored sentinel", function () { throw new Error("ignored sentinel ran"); });\n',
-      );
-      const verdict = check(fixture, { mutation: true, workingTree: true });
-      expect(verdict).toMatchObject({
-        status: "error",
-        error: { code: "census_unverified" },
-        score: { killRate: null },
-      });
-      expect(verdict.tool.engines.stryker).toBeUndefined();
-      expect(existsSync(join(fixture.repo.dir, "project", path))).toBe(true);
-      const fixed = check(fixture, { mutation: true });
-      expect(fixed).toMatchObject({
-        status: "pass",
-        error: null,
-        tool: { engines: { stryker: "10.1.1" } },
-        score: { killed: 1, survived: 1, killRate: 0.5 },
-      });
-      expect(existsSync(join(fixture.repo.dir, "project", path))).toBe(true);
-    },
-  );
+  it("rejects a live-only ignored flat Mocha test before mutation", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/.gitignore",
+          `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}test/ignored.js\n`,
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const path = "project/test/ignored.js";
+    fixture.repo.write(
+      path,
+      'it("ignored sentinel", function () { throw new Error("ignored sentinel ran"); });\n',
+    );
+    const native = spawnSync(join(project, "node_modules/.bin/mocha"), ["--reporter", "json"], {
+      cwd: join(fixture.repo.dir, "project"),
+      env: { ...process.env, MOCHA_OPTIONS: "" },
+      encoding: "utf8",
+      timeout: 300_000,
+    });
+    expect(native.status).toBe(1);
+    const report = JSON.parse(native.stdout) as { failures: { title: string }[] };
+    expect(report.failures.some((test) => test.title === "ignored sentinel")).toBe(true);
+    const verdict = check(fixture, { mutation: true, workingTree: true });
+    expect(verdict).toMatchObject({
+      status: "error",
+      error: { code: "census_unverified" },
+      census: { head: { state: "unverified" } },
+      score: { killRate: null },
+    });
+    expect(verdict.census?.head.unverified).toContain(
+      "mocha discovery: Mocha census and working-tree mutation select different test files",
+    );
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+    expect(existsSync(join(fixture.repo.dir, path))).toBe(true);
+    const fixed = check(fixture, { mutation: true });
+    expect(fixed).toMatchObject({
+      status: "pass",
+      error: null,
+      tool: { engines: { stryker: "10.1.1" } },
+      score: { killed: 1, survived: 1, killRate: 0.5 },
+    });
+    expect(existsSync(join(fixture.repo.dir, path))).toBe(true);
+  });
+
+  it("allows ignored nested output left by a local Mocha run", () => {
+    const output =
+      'it("ignored sentinel", function () { throw new Error("ignored sentinel ran"); });\n';
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/.gitignore",
+          `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}test/output/\n`,
+        );
+        repo.write(
+          testPath,
+          `${readFileSync(join(repo.dir, testPath), "utf8")}\nafter(function () {\n  const fs = require("node:fs");\n  fs.mkdirSync("test/output", { recursive: true });\n  fs.writeFileSync("test/output/ignored.js", ${JSON.stringify(output)});\n});\n`,
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const path = join(fixture.repo.dir, "project/test/output/ignored.js");
+    invoke("npm", ["test"], join(fixture.repo.dir, "project"));
+    expect(readFileSync(path, "utf8")).toBe(output);
+
+    const verdict = check(fixture, { mutation: true, workingTree: true });
+    expect(verdict).toMatchObject({
+      status: "pass",
+      error: null,
+      tool: { engines: { stryker: "10.1.1" } },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+      score: { killed: 1, survived: 1, killRate: 0.5 },
+    });
+    expect(verdict.census?.head.tests.some((test) => test.name.includes("ignored sentinel"))).toBe(
+      false,
+    );
+    expect(readFileSync(path, "utf8")).toBe(output);
+
+    const fixed = check(fixture, { mutation: true });
+    expect(fixed).toMatchObject({
+      status: "pass",
+      error: null,
+      tool: { engines: { stryker: "10.1.1" } },
+      score: { killed: 1, survived: 1, killRate: 0.5 },
+    });
+    expect(verdict.mutants).toEqual(fixed.mutants);
+    expect(readFileSync(path, "utf8")).toBe(output);
+  });
+
+  it.each([
+    ["stryker.config.json", '{"testRunner":"mocha"}\n'],
+    ["test/mocha.opts", "--recursive\n"],
+  ])("rejects an ignored live-only runner configuration: %s", (path, content) => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/.gitignore",
+          `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}${path}\n`,
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    fixture.repo.write(`project/${path}`, content);
+    const verdict = check(fixture, { mutation: true, workingTree: true });
+    expect(verdict).toMatchObject({
+      status: "error",
+      error: { code: "census_unverified" },
+      score: { killRate: null },
+    });
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+  });
 
   it.each(["untracked test", "ignored text output"] as const)(
     "allows a verified working-tree suite with an %s",
