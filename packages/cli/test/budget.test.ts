@@ -342,6 +342,27 @@ describe.skipIf(!posix)("run budgets", () => {
     expectDead(processes());
   }, 15_000);
 
+  it("supervises ordinary commands and timeouts in a shared process group", () => {
+    const ordinary = runSharedSupervisor("process.stdout.write('shared')", process.env);
+    expect(ordinary.error).toBeUndefined();
+    expect(JSON.parse(ordinary.stdout)).toEqual({ status: 0, stdout: "shared" });
+
+    const timed = runSharedSupervisor(sleeper(marker, false, true), process.env);
+    expect(timed.error).toBeUndefined();
+    expect(JSON.parse(timed.stdout)).toEqual({
+      budget: true,
+      message: new BudgetExceeded().message,
+    });
+    expectDead(processes(), 3);
+  }, 15_000);
+
+  it("cleans descendants that detach from the analyzer process group", () => {
+    expect(() => runSharedSupervisor(sleeper(marker, true), process.env, 0.06)).toThrow(
+      BudgetExceeded,
+    );
+    expectDead(processes());
+  }, 15_000);
+
   it("cleans a running process group if output exceeds maxBuffer", () => {
     const script = `${sleeper(marker)}\nprocess.stdout.write('x'.repeat(100_000));`;
     const run = spawnWithBudget(

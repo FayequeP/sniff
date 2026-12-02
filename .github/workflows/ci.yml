@@ -180,6 +180,11 @@ jobs:
           echo "$RUNNER_TEMP/sniff-venv/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Verify native macOS process supervision
+        if: runner.os == 'macOS'
+        run: >-
+          pnpm exec vitest run packages/cli/test/budget.test.ts
+          -t 'run budgets.*(rejects invalid budgets|kills the whole group|still enforces the deadline|kills a detached descendant|tracks a detached descendant|supervises ordinary commands and timeouts in a shared process group|cleans descendants that detach from the analyzer process group)'
       - run: pnpm test --maxWorkers=2
       - run: pnpm test:fixtures
         env:
