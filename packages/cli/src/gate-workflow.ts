@@ -29,7 +29,7 @@ const REMOTE_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@([A-Za-z0-9_][A-Za-z0-9
 const REMOTE_STEP =
   /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[^/\0]+\.ya?ml$/;
-const INPUTS = new Set(["threshold", "fail-on-weakening", "mode"]);
+const INPUTS = new Set(["operation", "threshold", "fail-on-weakening", "mode"]);
 const EVENTS = new Set([
   "push",
   "pull_request",
@@ -371,6 +371,8 @@ function continueOnError(value: unknown): boolean | undefined {
 function settings(location: Located): Settings | undefined {
   const values = inputs(location.step);
   if (!values) return undefined;
+  const operation = inputText(values.get("operation"));
+  if (operation !== "" && operation !== "analysis") return undefined;
   const thresholdText = inputText(values.get("threshold"));
   const failText = inputText(values.get("fail-on-weakening"));
   const modeText = inputText(values.get("mode"));
