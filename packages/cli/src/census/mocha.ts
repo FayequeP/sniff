@@ -142,8 +142,8 @@ export function listMochaFiles(request: CensusRequest): string[] {
   return files.map((file) => relative(root, file).split(sep).join("/"));
 }
 
-export function verifyMochaMutationSelection(request: CensusRequest): void {
-  const { files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+export function verifyMochaMutationSelection(request: CensusRequest): string[] {
+  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
   const require = createRequire(join(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
     let metadata: string;
@@ -192,6 +192,7 @@ export function verifyMochaMutationSelection(request: CensusRequest): void {
     if (entry.isSymbolicLink()) throw new Error("Stryker test selection contains a symlink");
     if (entry.isDirectory()) visit(join(request.cwd, "test", entry.name));
   }
+  return files.map((file) => relative(root, file).split(sep).join("/"));
 }
 
 export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSafe: boolean } {
