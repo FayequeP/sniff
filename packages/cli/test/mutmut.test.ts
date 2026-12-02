@@ -115,6 +115,64 @@ esac
     expect(readFileSync(join(repo.dir, "mutants.sniff-bak/keep.txt"), "utf8")).toBe("original\n");
   });
 
+  it.each([
+    { name: "success without metadata", secondFile: false, code: undefined, noMatch: false },
+    {
+      name: "a no-match response without metadata",
+      secondFile: false,
+      code: undefined,
+      noMatch: true,
+    },
+    { name: "metadata for only one of two files", secondFile: true, code: 1, noMatch: false },
+    { name: "a matched mutant without a result", secondFile: false, code: null, noMatch: false },
+  ])("fails closed on $name", ({ secondFile, code, noMatch }) => {
+    repo = createRepo();
+    repo.write("app/m.py", "def f():\n    return 1\n");
+    repo.write("mutants/keep.txt", "original\n");
+    if (secondFile) repo.write("app/other.py", "def g():\n    return 2\n");
+    const paths = secondFile ? ["app/m.py", "app/other.py"] : ["app/m.py"];
+    bin = mkdtempSync(join(tmpdir(), "sniff-python-"));
+    const python = join(bin, "python");
+    const writeMetadata =
+      code === undefined
+        ? ""
+        : `mkdir -p mutants/app
+cat > mutants/app/m.py <<'MUTANT'
+def x_f__mutmut_orig():
+    return 1
+def x_f__mutmut_1():
+    return 2
+MUTANT
+echo '${JSON.stringify({ exit_code_by_key: { "app.m.x_f__mutmut_1": code } })}' > mutants/app/m.py.meta`;
+    writeFileSync(
+      python,
+      `#!/bin/sh
+if [ "$1" = "-I" ]; then exec python3 "$@"; fi
+case "$2" in
+  *importlib.metadata*) echo 3.8.1 ;;
+  *walk_mutatable_files*) echo '${JSON.stringify(paths)}' ;;
+  *) ${writeMetadata}
+     ${noMatch ? "echo 'Filtered for specific mutants, but nothing matches' >&2; exit 1" : "exit 0"} ;;
+esac
+`,
+    );
+    chmodSync(python, 0o755);
+    const result = runMutmut({
+      root: repo.dir,
+      projectDir: repo.dir,
+      files: paths.map((path) => ({ path, status: "M", ranges: [{ start: 1, end: 2 }] })),
+      python,
+    });
+    expect(result.error?.code).toBe("engine_failed");
+    expect(result.error?.message).toContain(code === null ? "selected mutant" : "selected file");
+    expect(result.skipped).toEqual([]);
+    expect(result.counts).toEqual({ killed: 0, survived: 0, noCoverage: 0, excluded: 0 });
+    expect(readFileSync(join(repo.dir, "mutants/keep.txt"), "utf8")).toBe("original\n");
+    expect(
+      lstatSync(join(repo.dir, "mutants.sniff-bak"), { throwIfNoEntry: false }),
+    ).toBeUndefined();
+  });
+
   it("keeps mapped mutants when another mutant has an ambiguous location", () => {
     repo = createRepo();
     repo.write("app/m.py", "def f():\n    yield 1\n    yield 1\n");

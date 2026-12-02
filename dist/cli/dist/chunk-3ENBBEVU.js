@@ -2,17 +2,17 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-XU6PEG7S.js";
+} from "./chunk-Q5AWEQJE.js";
 import {
   GitError,
   computeDiff,
   git
-} from "./chunk-USAXFH7X.js";
+} from "./chunk-XQ6A5YRK.js";
 import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-BLDJT6XW.js";
+} from "./chunk-I7JYABWS.js";
 import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
@@ -21,7 +21,7 @@ import {
   DEFAULT_MAX_MINUTES,
   RunBudget,
   spawnWithBudget
-} from "./chunk-2ISY3QXT.js";
+} from "./chunk-GDPUUGRM.js";
 import {
   parse,
   parseExpression
@@ -1831,7 +1831,7 @@ function redactEnvironment(value) {
 }
 
 // ../cli/src/version.ts
-var VERSION = "1.0.0";
+var VERSION = "1.0.1";
 
 // ../cli/src/presentation.ts
 function safeText() {
@@ -5162,6 +5162,7 @@ ${tail(probe)}`);
   });
   if (functions.length === 0) return result;
   const globs = [...new Set(functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
+  const selectedFiles = [...new Set(functions.map((fn) => fn.file))];
   const mutants = join5(projectDir, "mutants");
   const backup = join5(projectDir, BACKUP);
   if (lstatSync4(backup, { throwIfNoEntry: false })) {
@@ -5201,7 +5202,7 @@ ${tail(probe)}`);
     const mapRun = helper2(
       python,
       ["map", projectDir],
-      { files: [...new Set(functions.map((fn) => fn.file))], globs },
+      { files: selectedFiles, globs },
       options.budget
     );
     if (mapRun.status !== 0)
@@ -5212,6 +5213,14 @@ ${tail(mapRun)}`);
     if (run2.status !== 0 && !nothingMatched) {
       throw new Error(`mutmut run exited with ${run2.status ?? run2.signal}:
 ${tail(run2)}`);
+    }
+    if (mapped.meta_files !== selectedFiles.length) {
+      throw new Error(
+        `mutmut did not write metadata for every selected file (found ${mapped.meta_files} of ${selectedFiles.length}; selected: ${selectedFiles.join(", ")})`
+      );
+    }
+    if (mapped.matched !== mapped.mutants.length) {
+      throw new Error("mutmut did not report results for every selected mutant");
     }
     records = mapped.mutants;
   } catch (error) {
