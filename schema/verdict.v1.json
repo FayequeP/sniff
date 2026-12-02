@@ -564,6 +564,7 @@
         "head"
       ]
     },
+    "gateTamper": {},
     "skipped": {
       "type": "array",
       "items": {

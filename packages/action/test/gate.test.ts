@@ -35,33 +35,6 @@ vi.mock("@actions/github", () => ({
   getOctokit: () => ({ rest: { pulls: { get: mocks.get } } }),
 }));
 vi.mock("node:child_process", () => ({ spawnSync: mocks.spawn }));
-vi.mock("@sniffci/cli/output", async (original) => ({
-  ...(await original<typeof import("@sniffci/cli/output")>()),
-  GateTamperEvidence: {
-    safeParse(value: unknown) {
-      if (!value || typeof value !== "object") return { success: false };
-      const data = value as Record<string, unknown>;
-      if (
-        data.version !== 1 ||
-        !["local", "external"].includes(String(data.anchor)) ||
-        !["enrolled", "not_enrolled", "unverified"].includes(String(data.policy)) ||
-        data.coverage !== "incomplete" ||
-        !Array.isArray(data.findings) ||
-        !data.findings.every(
-          (item: Record<string, unknown>) =>
-            ["violation", "advisory"].includes(String(item.kind)) &&
-            ["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"].includes(
-              String(item.surface),
-            ) &&
-            typeof item.path === "string" &&
-            typeof item.detail === "string",
-        )
-      )
-        return { success: false };
-      return { success: true, data };
-    },
-  },
-}));
 
 import { parseTrustedEvidence, renderGate, runGate } from "../src/gate.js";
 

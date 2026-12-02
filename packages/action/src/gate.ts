@@ -17,7 +17,7 @@ type Evidence = Binding & {
 type Validator = { safeParse: (value: unknown) => { success: boolean; data?: unknown } };
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-const validator = Reflect.get(output, "GateTamperEvidence") as Validator | undefined;
+const validator = output.GateTamperEvidence;
 const SAFE_DETAILS = new Set([
   "The candidate policy lowers the minimum mutation threshold.",
   "The candidate policy stops requiring failures for test weakening.",
