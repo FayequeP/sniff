@@ -133,6 +133,25 @@ var Census = external_exports.object({
   base: CensusRun,
   head: CensusRun
 });
+var GateTamperEvidence = external_exports.object({
+  version: external_exports.literal(1),
+  anchor: external_exports.enum(["local", "external"]),
+  repository: external_exports.string().nullable(),
+  pullRequest: external_exports.int().positive().nullable(),
+  baseSha: external_exports.string().nullable(),
+  headSha: external_exports.string().nullable(),
+  candidateSha: external_exports.string().nullable(),
+  policy: external_exports.enum(["enrolled", "not_enrolled", "unverified"]),
+  coverage: external_exports.literal("incomplete"),
+  findings: external_exports.array(
+    external_exports.object({
+      kind: external_exports.enum(["violation", "advisory"]),
+      surface: external_exports.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
+      path: external_exports.string(),
+      detail: external_exports.string()
+    })
+  )
+});
 var Verdict = external_exports.object({
   schema: external_exports.literal("sniff.verdict/v1"),
   tool: external_exports.object({
@@ -148,6 +167,7 @@ var Verdict = external_exports.object({
   mutants: external_exports.array(Mutant),
   weakening: external_exports.array(WeakeningFinding),
   census: Census.optional(),
+  gateTamper: external_exports.unknown().optional(),
   skipped: external_exports.array(Skipped),
   error: VerdictError.nullable(),
   durationMs: count
@@ -163,9 +183,11 @@ function decideStatus({
   error,
   threshold,
   failOnWeakening,
-  censusVerified
+  censusVerified,
+  mandatoryGateViolation
 }) {
   if (error) return error.code === "budget_exceeded" ? "budget_exceeded" : "error";
+  if (mandatoryGateViolation) return "fail";
   if (failOnWeakening && weakening.some((finding) => finding.severity === "error")) return "fail";
   if (score.killRate === null) {
     return censusVerified || weakening.some((finding) => finding.severity !== "info") ? "pass" : "skipped";
@@ -223,13 +245,15 @@ function buildVerdict(input, onDiagnostic) {
       error,
       threshold,
       failOnWeakening: input.failOnWeakening ?? true,
-      censusVerified: input.census?.base.state === "ok" && input.census.head.state === "ok"
+      censusVerified: input.census?.base.state === "ok" && input.census.head.state === "ok",
+      mandatoryGateViolation: input.mandatoryGateViolation
     }),
     threshold,
     score,
     mutants: input.mutants ?? [],
     weakening,
     ...input.census ? { census: input.census } : {},
+    ...input.gateTamper ? { gateTamper: input.gateTamper } : {},
     skipped: input.skipped ?? [],
     error,
     durationMs: Math.max(0, Math.round(input.durationMs))
@@ -254,6 +278,7 @@ export {
   VerdictError,
   ASSERTION_CONTRACT,
   Census,
+  GateTamperEvidence,
   Verdict,
   DEFAULT_THRESHOLD,
   computeScore,
