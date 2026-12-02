@@ -196,6 +196,15 @@ describe("static gate guard", () => {
         ),
       }),
     ]);
+    const bin = fileURLToPath(new URL("../../../dist/cli/dist/main.js", import.meta.url));
+    const bundled = spawnSync(
+      process.execPath,
+      [bin, "guard", "--base", base, "--head", head, "--candidate", head, "--require-policy"],
+      { cwd: repo.dir, encoding: "utf8" },
+    );
+    expect(bundled.status).toBe(0);
+    expect(JSON.parse(bundled.stdout).status).toBe("skipped");
+    expect(GateTamperEvidence.parse(JSON.parse(bundled.stdout).gateTamper)).toEqual(evidence);
   });
 
   it("reports malformed, duplicate-key, oversized and symlink policies as unverified", () => {
