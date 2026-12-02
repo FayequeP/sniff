@@ -1,21 +1,11 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
-import {
-  renderFixPrompt,
-  runCheck
-} from "./chunk-2IFU755O.js";
-import "./chunk-Q5AWEQJE.js";
-import "./chunk-XQ6A5YRK.js";
-import "./chunk-I7JYABWS.js";
-import "./chunk-EBUMQO4B.js";
-import "./chunk-GDPUUGRM.js";
-import "./chunk-L7PAYJ54.js";
 import "./chunk-WX5NAWU6.js";
 
 // ../cli/src/hook.ts
 import { readSync } from "node:fs";
 import { parseArgs } from "node:util";
 var MAX_INPUT_BYTES = 1048576;
-function runHook(argv) {
+async function runHook(argv) {
   const chunks = [];
   let total = 0;
   while (true) {
@@ -50,6 +40,7 @@ function runHook(argv) {
   if (mode !== void 0 && mode !== "fast" && mode !== "full") {
     throw new Error("Invalid hook mode");
   }
+  const { runCheck } = await import("./chunk-TUUJJFC2.js");
   const verdict = runCheck({
     cwd: process.cwd(),
     base: values.base,
@@ -59,6 +50,7 @@ function runHook(argv) {
     quietEngineOutput: true
   });
   if (verdict.status === "fail") {
+    const { renderFixPrompt } = await import("./chunk-LLAAK7PV.js");
     process.stdout.write(
       `${JSON.stringify({ decision: "block", reason: renderFixPrompt(verdict) })}
 `

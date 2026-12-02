@@ -257,20 +257,29 @@ describe("static gate guard", () => {
     const base = repo.commit("base");
     repo.remove(".sniff-policy.json");
     const head = repo.commit("head");
-    const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
-    const command = (sha: string) =>
-      spawnSync(
-        process.execPath,
-        [bin, "guard", "--base", sha, "--head", head, "--candidate", head, "--require-policy"],
-        { cwd: repo.dir, encoding: "utf8" },
+    for (const entry of ["../dist/main.js", "../../../dist/cli/dist/main.js"]) {
+      const bin = fileURLToPath(new URL(entry, import.meta.url));
+      const command = (sha: string) =>
+        spawnSync(
+          process.execPath,
+          [bin, "guard", "--base", sha, "--head", head, "--candidate", head, "--require-policy"],
+          { cwd: repo.dir, encoding: "utf8" },
+        );
+      const advisory = command(base);
+      expect(advisory.status).toBe(0);
+      expect(GateTamperEvidence.parse(JSON.parse(advisory.stdout).gateTamper).coverage).toBe(
+        "incomplete",
       );
-    const advisory = command(base);
-    expect(advisory.status).toBe(0);
-    expect(GateTamperEvidence.parse(JSON.parse(advisory.stdout).gateTamper).coverage).toBe(
-      "incomplete",
-    );
-    const missing = command("f".repeat(40));
-    expect(missing.status).toBe(2);
-    expect(JSON.parse(missing.stdout).status).toBe("error");
+      const missing = command("f".repeat(40));
+      expect(missing.status).toBe(2);
+      expect(JSON.parse(missing.stdout).status).toBe("error");
+      const usage = spawnSync(process.execPath, [bin, "guard", "--base", base], {
+        cwd: repo.dir,
+        encoding: "utf8",
+      });
+      expect(usage.status).toBe(2);
+      expect(usage.stdout).toBe("");
+      expect(usage.stderr).toContain("guard requires --base, --head, and --candidate");
+    }
   });
 });

@@ -1,0 +1,12 @@
+{
+  "name": "census-mocha-fixture",
+  "private": true,
+  "scripts": {
+    "test": "mocha"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/mocha-runner": "10.1.1",
+    "mocha": "11.7.5"
+  }
+}
