@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import {
   BudgetExceeded,
   spawnWithBudget
-} from "./chunk-2ISY3QXT.js";
+} from "./chunk-GDPUUGRM.js";
 
 // ../cli/src/diff.ts
 import { execFileSync } from "node:child_process";

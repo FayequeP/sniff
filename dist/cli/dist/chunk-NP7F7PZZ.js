@@ -2,13 +2,13 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import {
   renderFixPrompt,
   runCheck
-} from "./chunk-MW2FSA6F.js";
-import "./chunk-BLDJT6XW.js";
+} from "./chunk-2V3AJFRQ.js";
+import "./chunk-I7JYABWS.js";
 import "./chunk-EBUMQO4B.js";
-import "./chunk-2WJG3PTD.js";
+import "./chunk-POALWQFB.js";
 import "./chunk-L7PAYJ54.js";
-import "./chunk-USAXFH7X.js";
-import "./chunk-2ISY3QXT.js";
+import "./chunk-XQ6A5YRK.js";
+import "./chunk-GDPUUGRM.js";
 import "./chunk-WX5NAWU6.js";
 
 // ../cli/src/hook.ts
