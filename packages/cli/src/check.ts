@@ -233,6 +233,7 @@ export function runCheck(options: CheckOptions): Verdict {
         classifyHead: classify,
         discoverJsBase: !baseGlobs,
         discoverJsHead: !headGlobs,
+        mutation: options.mutation,
         matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : undefined,
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
         budget,
@@ -379,7 +380,8 @@ export function runCheck(options: CheckOptions): Verdict {
   const staticFindings = [...(weakening?.findings ?? []), ...jsFindings].map((finding) => ({
     ...finding,
     severity:
-      finding.rule !== "assertion_loosened" && finding.severity === "error"
+      (finding.rule !== "assertion_loosened" || census?.mochaFiles.has(finding.file)) &&
+      finding.severity === "error"
         ? ("warning" as const)
         : finding.severity,
   }));
@@ -390,8 +392,8 @@ export function runCheck(options: CheckOptions): Verdict {
       ? [
           ...censusFindings.filter((finding) => finding.rule !== "assertions_removed"),
           ...compareCensus(
-            census.census.base,
-            census.census.head,
+            census.runs.base,
+            census.runs.head,
             diff.files,
             [...jsLosses, ...pyLosses],
             census.matches,

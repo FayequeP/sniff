@@ -1,7 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -29,6 +38,62 @@ describe("sniff --version", () => {
     expect(execFileSync(process.execPath, [bin, "--version"], { encoding: "utf8" })).toBe(
       `${VERSION}\n`,
     );
+  });
+});
+
+describe("sniff argument validation", () => {
+  it("rejects invalid arguments before loading the check engine", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-usage-"));
+    try {
+      copyFileSync(bin, join(dir, "main.js"));
+      copyFileSync(
+        fileURLToPath(new URL("../dist/version.js", import.meta.url)),
+        join(dir, "version.js"),
+      );
+      writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+      const result = spawnSync(
+        process.execPath,
+        [join(dir, "main.js"), "check", "--concurrency=0"],
+        {
+          encoding: "utf8",
+        },
+      );
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("--concurrency must be a positive integer");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sniff hook startup", () => {
+  it("returns from an active hook without loading the check engine", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-hook-startup-"));
+    try {
+      copyFileSync(bin, join(dir, "main.js"));
+      for (const name of ["version.js", "hook.js"]) {
+        copyFileSync(fileURLToPath(new URL(`../dist/${name}`, import.meta.url)), join(dir, name));
+      }
+      writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+      const hook = (active: boolean) =>
+        spawnSync(process.execPath, [join(dir, "main.js"), "hook", "claude"], {
+          input: JSON.stringify({ stop_hook_active: active }),
+          encoding: "utf8",
+        });
+      const active = hook(true);
+      expect(active.status).toBe(0);
+      expect(active.stdout).toBe("");
+      expect(active.stderr).toBe("");
+      const missingEngine = hook(false);
+      expect(missingEngine.status).toBe(0);
+      expect(JSON.parse(missingEngine.stdout)).toEqual({
+        systemMessage: "Sniff could not complete the Stop hook; run sniff check manually.",
+      });
+      expect(missingEngine.stderr).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

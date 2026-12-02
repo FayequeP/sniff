@@ -72,6 +72,16 @@ export interface StrykerResult {
   error: VerdictError | null;
 }
 
+export function strykerTargetPath(
+  root: string,
+  cwd: string,
+  file: ChangedFile,
+): string | undefined {
+  const local = relative(cwd, resolve(root, file.path));
+  if (local.startsWith("..") || isAbsolute(local) || file.ranges.length === 0) return undefined;
+  return local;
+}
+
 export function runStryker({
   root,
   cwd,
@@ -93,8 +103,8 @@ export function runStryker({
   const rangesByPath = new Map<string, readonly LineRange[]>();
   const mutate: string[] = [];
   for (const file of files) {
-    const local = relative(cwd, resolve(root, file.path));
-    if (local.startsWith("..") || isAbsolute(local) || file.ranges.length === 0) continue;
+    const local = strykerTargetPath(root, cwd, file);
+    if (local === undefined) continue;
     rangesByPath.set(resolve(root, file.path), file.ranges);
     mutate.push(
       local
