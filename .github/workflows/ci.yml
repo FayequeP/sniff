@@ -110,7 +110,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sniff-census-runners"
           cp fixtures/census-jest/base/package.json "$RUNNER_TEMP/sniff-census-runners/package.json"
           npm install --prefix "$RUNNER_TEMP/sniff-census-runners" --no-package-lock --no-audit --no-fund
-      - run: pnpm test
+      - run: pnpm test --maxWorkers=2
         if: *run_tests
         env:
           SNIFF_TEST_JEST: ${{ runner.temp }}/sniff-census-runners/node_modules/jest
@@ -185,10 +185,22 @@ jobs:
         run: >-
           pnpm exec vitest run packages/cli/test/budget.test.ts
           -t 'run budgets.*(rejects invalid budgets|kills the whole group|still enforces the deadline|kills a detached descendant|tracks a detached descendant|supervises ordinary commands and timeouts in a shared process group|cleans descendants that detach from the analyzer process group|verifies known descendants individually)'
+        env:
+          SNIFF_SUPERVISION_DIAGNOSTIC_PATH: ${{ runner.temp }}/sniff-supervision-diagnostic.txt
       - run: pnpm test --maxWorkers=2
+        env:
+          SNIFF_SUPERVISION_DIAGNOSTIC_PATH: ${{ runner.temp }}/sniff-supervision-diagnostic.txt
       - run: pnpm test:fixtures
         env:
           SNIFF_REQUIRE_MUTMUT: "1"
+      - name: Upload macOS supervision failure diagnostics
+        if: ${{ failure() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-supervision-diagnostic
+          path: ${{ runner.temp }}/sniff-supervision-diagnostic.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
   mutmut_313:
     name: mutmut on Python 3.13 (ubuntu-latest)
