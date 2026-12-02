@@ -1,11 +1,5 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { runCheck } from "./check.js";
-import { runGate } from "./gate.js";
-import { renderFixPrompt } from "./prompt.js";
-import { redactEnvironment, TRUNCATED } from "./redact.js";
-import { renderMarkdown, renderText } from "./render.js";
-import { serializeVerdict } from "./verdict.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `Usage:
@@ -38,7 +32,7 @@ export async function run(argv: string[]): Promise<number> {
   if (argv[0] === "hook") {
     try {
       const { runHook } = await import("./hook.js");
-      return runHook(argv.slice(1));
+      return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
         `${JSON.stringify({ systemMessage: "Sniff could not complete the Stop hook; run sniff check manually." })}\n`,
@@ -58,8 +52,8 @@ export async function run(argv: string[]): Promise<number> {
     }
   }
   try {
-    if (argv[0] === "guard") return guard(argv.slice(1));
-    return argv[0] === "check" ? check(argv.slice(1)) : top(argv);
+    if (argv[0] === "guard") return await guard(argv.slice(1));
+    return argv[0] === "check" ? await check(argv.slice(1)) : top(argv);
   } catch (error) {
     const code = String((error as { code?: unknown }).code ?? "");
     if (!(error instanceof UsageError) && !code.startsWith("ERR_PARSE_ARGS_")) throw error;
@@ -68,7 +62,7 @@ export async function run(argv: string[]): Promise<number> {
   }
 }
 
-function guard(argv: string[]): number {
+async function guard(argv: string[]): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -84,6 +78,10 @@ function guard(argv: string[]): number {
   if (!values.base || !values.head || !values.candidate) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
+  const [{ runGate }, { serializeVerdict }] = await Promise.all([
+    import("./gate.js"),
+    import("./verdict.js"),
+  ]);
   const verdict = runGate({
     cwd: process.cwd(),
     base: values.base,
@@ -107,7 +105,7 @@ function top(argv: string[]): number {
   return 0;
 }
 
-function check(argv: string[]): number {
+async function check(argv: string[]): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -154,6 +152,19 @@ function check(argv: string[]): number {
       `--format must be json, text, markdown, or prompt, got "${values.format}"`,
     );
   }
+  const [
+    { runCheck },
+    { renderFixPrompt },
+    { redactEnvironment, TRUNCATED },
+    { renderMarkdown, renderText },
+    { serializeVerdict },
+  ] = await Promise.all([
+    import("./check.js"),
+    import("./prompt.js"),
+    import("./redact.js"),
+    import("./render.js"),
+    import("./verdict.js"),
+  ]);
   const verdict = runCheck({
     cwd: process.cwd(),
     base: values.base,

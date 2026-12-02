@@ -35,6 +35,8 @@ export function isTestRunnerConfig(path: string): boolean {
   const name = path.split("/").at(-1) ?? "";
   return (
     /^\.?pytest\.(?:ini|toml)$/.test(name) ||
+    name === "mocha.opts" ||
+    /^\.mocharc\.(?:[cm]?js|jsonc?|ya?ml)$/.test(name) ||
     /^(?:(?:vitest|vite|jest|playwright)(?:\.[^.]+)*\.config(?:\.[^.]+)*|vitest\.(?:workspace|projects))\.(?:[cm]?[jt]sx?|json)$/.test(
       name,
     )
@@ -61,7 +63,12 @@ export function createClassifier(
     if (/\.d\.[mc]?ts$/.test(path)) return undefined;
     const language = LANGUAGES[path.slice(path.lastIndexOf(".") + 1)];
     if (!language || !path.includes(".")) return undefined;
-    if (isRunnerConfig(path) || isStrykerConfig(path)) return { language, role: "config" };
+    if (
+      isRunnerConfig(path) ||
+      isStrykerConfig(path) ||
+      /^\.mocharc\./.test(path.split("/").at(-1) ?? "")
+    )
+      return { language, role: "config" };
     return { language, role: isTest(path) ? "test" : "source" };
   };
 }
