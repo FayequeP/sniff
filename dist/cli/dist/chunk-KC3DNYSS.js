@@ -1,12 +1,21 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
-  VERSION,
+  runCheck
+} from "./chunk-ITLAABGB.js";
+import {
   Verdict,
   buildVerdict,
-  renderFixPrompt,
-  runCheck,
   serializeVerdict
-} from "./chunk-O7KX6T35.js";
+} from "./chunk-3KUE2SDK.js";
+import {
+  renderFixPrompt
+} from "./chunk-52SYWFFB.js";
+import "./chunk-3XQEVZTW.js";
+import "./chunk-IVGYVJ36.js";
+import "./chunk-YXJWSRQE.js";
+import {
+  VERSION
+} from "./chunk-PFXH6QJW.js";
 import "./chunk-Q5AWEQJE.js";
 import "./chunk-XQ6A5YRK.js";
 import "./chunk-I7JYABWS.js";
