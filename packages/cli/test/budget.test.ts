@@ -383,6 +383,21 @@ describe.skipIf(!posix)("run budgets", () => {
     expectDead(processes());
   }, 15_000);
 
+  it("verifies known descendants individually if the non-Linux ps listing fails", () => {
+    const script = `${sleeper(marker, true)}\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(`${marker}.inspection`)}, ''), 400);`;
+    const result = spawnWithBudget(
+      process.execPath,
+      ["-e", script],
+      { encoding: "utf8", env: inspectionEnvironment("legacy-failure") },
+      new RunBudget(0.1),
+    );
+    expect(result.error).toMatchObject({
+      code: "ESUPERVISOR",
+      message: expect.stringContaining("Process cleanup may be incomplete"),
+    });
+    expectDead(processes());
+  }, 15_000);
+
   it("cleans a running process group if output exceeds maxBuffer", () => {
     const script = `${sleeper(marker)}\nprocess.stdout.write('x'.repeat(100_000));`;
     const run = spawnWithBudget(
@@ -671,21 +686,6 @@ describe.skipIf(process.platform !== "linux")("Linux process inspection", () => 
       process.execPath,
       ["-e", script],
       { encoding: "utf8", env: inspectionEnvironment("late-failure") },
-      new RunBudget(0.1),
-    );
-    expect(result.error).toMatchObject({
-      code: "ESUPERVISOR",
-      message: expect.stringContaining("Process cleanup may be incomplete"),
-    });
-    expectDead(processes());
-  }, 15_000);
-
-  it("verifies known descendants individually if the non-Linux ps listing fails", () => {
-    const script = `${sleeper(marker, true)}\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(`${marker}.inspection`)}, ''), 400);`;
-    const result = spawnWithBudget(
-      process.execPath,
-      ["-e", script],
-      { encoding: "utf8", env: inspectionEnvironment("legacy-failure") },
       new RunBudget(0.1),
     );
     expect(result.error).toMatchObject({
