@@ -1,4 +1,4 @@
-import { buildVerdict } from "@sniffci/cli";
+import { ASSERTION_CONTRACT, buildVerdict } from "@sniffci/cli";
 import { describe, expect, it, vi } from "vitest";
 import {
   collectReports,
@@ -78,7 +78,7 @@ function api() {
     head_branch: "feature",
     repository: { full_name: "owner/repo" },
     head_repository: { full_name: "owner/repo" },
-    pull_requests: [],
+    pull_requests: [] as { number: number }[],
   };
   const pr = {
     number: 12,
@@ -86,7 +86,7 @@ function api() {
     head: { ref: "feature", sha: head, repo: { full_name: "owner/repo" } },
     base: { sha: base, repo: { full_name: "owner/repo" } },
   };
-  const event = { action: "completed", workflow_run: { ...run } };
+  const event = { action: "completed", workflow_run: { ...run, pull_requests: [{ number: 12 }] } };
   const listPulls = vi.fn();
   const listRuns = vi.fn();
   const listComments = vi.fn();
@@ -136,6 +136,44 @@ describe("read-only workflow guard", () => {
     await expect(
       resolveSnapshot(client, repo, "workflow_run", event, "sniff.yml"),
     ).resolves.toEqual(snapshot);
+  });
+
+  it.each([
+    { event: [12], run: [], allowed: true },
+    { event: [], run: [12], allowed: true },
+    { event: [12], run: [12], allowed: true },
+    { event: [], run: [], allowed: false },
+    { event: [12], run: [13], allowed: false },
+    { event: [13], run: [12], allowed: false },
+    { event: [13], run: [], allowed: false },
+    { event: [], run: [13], allowed: false },
+    { event: [12, 13], run: [], allowed: false },
+    { event: [], run: [12, 13], allowed: false },
+    { event: [0], run: [12], allowed: false },
+  ])(
+    "requires consistent trusted PR associations: $event / $run",
+    async ({ event, run, allowed }) => {
+      const a = api();
+      a.event.workflow_run.pull_requests = event.map((number) => ({ number }));
+      a.run.pull_requests = run.map((number) => ({ number }));
+      await expect(
+        resolveSnapshot(a.client, repo, "workflow_run", a.event, "sniff.yml"),
+      ).resolves.toEqual(allowed ? snapshot : null);
+    },
+  );
+
+  it("rejects missing or malformed associations without trusting a current branch match", async () => {
+    const a = api();
+    a.event.workflow_run.pull_requests = undefined as never;
+    a.run.pull_requests = undefined as never;
+    await expect(
+      resolveSnapshot(a.client, repo, "workflow_run", a.event, "sniff.yml"),
+    ).resolves.toBeNull();
+    a.event.workflow_run.pull_requests = "12" as never;
+    a.run.pull_requests = [{ number: 12 }];
+    await expect(
+      resolveSnapshot(a.client, repo, "workflow_run", a.event, "sniff.yml"),
+    ).resolves.toBeNull();
   });
 
   it("rejects non-PR, fork, stale, cancelled, ambiguous and newer-run events", async () => {
@@ -252,6 +290,33 @@ describe("untrusted report artifacts", () => {
 });
 
 describe("sticky comments", () => {
+  it("distinguishes a pass with no scored mutants from a fully killed run", () => {
+    const run = { tests: [], focused: [], state: "ok" as const, reason: null };
+    const census = { assertionContract: ASSERTION_CONTRACT, base: run, head: run };
+    const unscored = buildVerdict({ base, head, census, durationMs: 1 });
+    const killed = buildVerdict({
+      base,
+      head,
+      census,
+      counts: { killed: 5, survived: 0, noCoverage: 0, excluded: 0 },
+      durationMs: 1,
+    });
+    const zero = buildVerdict({
+      base,
+      head,
+      counts: { killed: 0, survived: 5, noCoverage: 0, excluded: 0 },
+      durationMs: 1,
+    });
+    expect([unscored.status, killed.status]).toEqual(["pass", "pass"]);
+    const noScore = renderComment(head, [{ scope: "default", verdict: unscored }], false);
+    const fullScore = renderComment(head, [{ scope: "default", verdict: killed }], false);
+    const zeroScore = renderComment(head, [{ scope: "default", verdict: zero }], false);
+    expect(noScore).toContain("No mutants scored");
+    expect(fullScore).toContain("Killed: 5");
+    expect(fullScore).not.toContain("No mutants scored");
+    expect(zeroScore).toContain("Killed: 0");
+  });
+
   it("escapes attacker-controlled text and omits source snippets and details by default", () => {
     const secret = `ghp_${"Z".repeat(36)}`;
     const unsafe = {

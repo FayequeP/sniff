@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { renderMarkdown, serializeVerdict, Verdict } from "@sniffci/cli/output";
+import { MAX_REPORT_BYTES } from "./report-limit.js";
 
 type Result = Verdict;
 type Octokit = ReturnType<typeof github.getOctokit>;
@@ -344,12 +345,20 @@ export async function run(): Promise<void> {
       /^[1-9]\d*$/.test(runId) &&
       /^[1-9]\d*$/.test(attempt)
     ) {
-      commentPath = join(outputDirectory, "report.json");
-      writeFileSync(
-        commentPath,
-        `${JSON.stringify({ schema: "sniff.comment/v1", runId, attempt, base: pr.base.sha, head, verdict })}\n`,
-        { mode: 0o600 },
-      );
+      try {
+        const report = `${JSON.stringify({ schema: "sniff.comment/v1", runId, attempt, base: pr.base.sha, head, verdict })}\n`;
+        if (Buffer.byteLength(report) > MAX_REPORT_BYTES) {
+          core.warning("Sniff's optional PR report is too large; this scope will be incomplete.");
+        } else {
+          const path = join(outputDirectory, "report.json");
+          writeFileSync(path, report, { mode: 0o600 });
+          commentPath = path;
+        }
+      } catch {
+        core.warning(
+          "Sniff could not create the optional PR report; this scope will be incomplete.",
+        );
+      }
     }
     core.setOutput("status", verdict.status);
     core.setOutput("kill-rate", verdict.score.killRate ?? "");

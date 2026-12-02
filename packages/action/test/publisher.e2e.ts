@@ -44,7 +44,7 @@ async function harness() {
     head_branch: "feature",
     repository: { full_name: "owner/repo" },
     head_repository: { full_name: "owner/repo" },
-    pull_requests: [],
+    pull_requests: [{ number: 12 }],
   };
   const pr = {
     number: 12,
@@ -251,6 +251,48 @@ describe("packaged comment publisher", () => {
     await h.execute("comment-publish");
     expect(h.state.calls.some((call) => ["POST", "PATCH"].includes(call.method))).toBe(false);
   });
+
+  it.each([
+    { event: [], run: [] },
+    { event: [{ number: 13 }], run: [] },
+    { event: [{ number: 13 }], run: [{ number: 12 }] },
+    { event: [{ number: 12 }], run: [{ number: 13 }] },
+  ])("never grants or writes when run associations are absent or conflicting", async (sources) => {
+    const h = await harness();
+    h.run.pull_requests = sources.run;
+    writeFileSync(
+      h.event,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: { ...h.run, pull_requests: sources.event },
+      }),
+    );
+    const guard = await h.execute("comment-guard");
+    expect(value(guard.outputs, "allowed")).toBe("false");
+    await h.execute("comment-publish");
+    expect(h.state.calls.some((call) => ["POST", "PATCH"].includes(call.method))).toBe(false);
+  });
+
+  it.each([
+    { event: [{ number: 12 }], run: [] },
+    { event: [], run: [{ number: 12 }] },
+  ])(
+    "publishes when either trusted source associates the run to the current PR",
+    async (sources) => {
+      const h = await harness();
+      h.run.pull_requests = sources.run;
+      writeFileSync(
+        h.event,
+        JSON.stringify({
+          action: "completed",
+          workflow_run: { ...h.run, pull_requests: sources.event },
+        }),
+      );
+      expect(value((await h.execute("comment-guard")).outputs, "allowed")).toBe("true");
+      await h.execute("comment-publish");
+      expect(h.state.comments).toHaveLength(1);
+    },
+  );
 
   it.each([403, 404, 429, 500])(
     "downgrades HTTP %s to a warning and job summary",
