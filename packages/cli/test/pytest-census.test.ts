@@ -690,7 +690,11 @@ def test_plain():
     expect(sourceSite.status, sourceSite.stderr).toBe(0);
     expect(targetSite.status, targetSite.stderr).toBe(0);
     for (const entry of readdirSync(sourceSite.stdout.trim())) {
-      if (/^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments)(?:$|-)|^py\.py$/.test(entry)) {
+      if (
+        /^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments|attr|attrs|tomli|exceptiongroup)(?:$|-)|^py\.py$/.test(
+          entry,
+        )
+      ) {
         cpSync(join(sourceSite.stdout.trim(), entry), join(targetSite.stdout.trim(), entry), {
           recursive: true,
         });

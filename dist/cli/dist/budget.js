@@ -4,7 +4,7 @@ import {
   DEFAULT_MAX_MINUTES,
   RunBudget,
   spawnWithBudget
-} from "./chunk-2ISY3QXT.js";
+} from "./chunk-GDPUUGRM.js";
 import "./chunk-WX5NAWU6.js";
 export {
   BudgetExceeded,

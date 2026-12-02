@@ -173,6 +173,118 @@ describe.skipIf(!hasMutmut)("mutmut engine", { timeout: 300_000 }, () => {
     expect(verdict.score.killRate).toBe(1);
   });
 
+  it("accepts genuine empty metadata for a sole no-op function", () => {
+    fixture = buildFixtureRepo("py-pytest-strong");
+    fixture.repo.write("app/noop.py", "def noop():\n    pass\n");
+    const result = runMutmut({
+      root: fixture.repo.dir,
+      projectDir: fixture.repo.dir,
+      files: [{ path: "app/noop.py", status: "M", ranges: [{ start: 1, end: 2 }] }],
+      concurrency: 1,
+    });
+    expect(result.error).toBeNull();
+    expect(result.skipped).toEqual([{ file: "app/noop.py", lines: [1, 2], reason: "no_mutants" }]);
+    expect(result.counts).toEqual({ killed: 0, survived: 0, noCoverage: 0, excluded: 0 });
+  });
+
+  it("accepts mixed selected, no-op, and excluded files", () => {
+    fixture = buildFixtureRepo("py-pytest-strong");
+    const pyproject = readFileSync(join(fixture.repo.dir, "pyproject.toml"), "utf8").replace(
+      'source_paths = ["app"]',
+      'source_paths = ["app"]\ndo_not_mutate = ["app/excluded.py"]',
+    );
+    fixture.repo.write("pyproject.toml", pyproject);
+    fixture.repo.write("app/noop.py", "def noop():\n    pass\n");
+    fixture.repo.write("app/excluded.py", "def double(x):\n    return x * 2\n");
+    const result = runMutmut({
+      root: fixture.repo.dir,
+      projectDir: fixture.repo.dir,
+      files: [
+        { path: "app/pricing.py", status: "M", ranges: [{ start: 8, end: 10 }] },
+        { path: "app/noop.py", status: "M", ranges: [{ start: 1, end: 2 }] },
+        { path: "app/excluded.py", status: "M", ranges: [{ start: 1, end: 2 }] },
+      ],
+      concurrency: 1,
+    });
+    expect(result.error).toBeNull();
+    expect(result.counts.killed).toBeGreaterThan(0);
+    expect(result.skipped).toContainEqual({
+      file: "app/noop.py",
+      lines: [1, 2],
+      reason: "no_mutants",
+    });
+    expect(result.skipped).toContainEqual({
+      file: "app/excluded.py",
+      lines: [1, 2],
+      reason: "no_mutants",
+    });
+  });
+
+  it.each([false, true])(
+    "returns an error verdict when mutmut exits successfully with missing metadata (partial: %s)",
+    (partial) => {
+      fixture = buildFixtureRepo("py-pytest-strong");
+      if (partial) fixture.repo.write("app/other.py", "def value():\n    return 1\n");
+      const head = partial ? fixture.repo.commit("add another selected file") : fixture.head;
+      const realPython = spawnSync("python3", ["-I", "-c", "import sys; print(sys.executable)"], {
+        encoding: "utf8",
+      }).stdout.trim();
+      const bin = mkdtempSync(join(tmpdir(), "sniff-fake-python-"));
+      const oldPath = process.env.PATH;
+      const oldPython = process.env.SNIFF_REAL_PYTHON;
+      const oldMarker = process.env.SNIFF_FAKE_MUTMUT_RAN;
+      const oldPartial = process.env.SNIFF_FAKE_MUTMUT_PARTIAL;
+      try {
+        const python = join(bin, "python3");
+        writeFileSync(
+          python,
+          `#!/bin/sh
+if [ "$1" = "-c" ]; then
+  case "$2" in
+    *"from mutmut.__main__ import cli"*)
+      echo ran > "$SNIFF_FAKE_MUTMUT_RAN"
+      if [ "$SNIFF_FAKE_MUTMUT_PARTIAL" = "1" ]; then
+        mkdir -p mutants/app
+        cat > mutants/app/other.py <<'MUTANT'
+def x_value__mutmut_orig():
+    return 1
+def x_value__mutmut_1():
+    return 2
+MUTANT
+        echo '{"exit_code_by_key":{"app.other.x_value__mutmut_1":1}}' > mutants/app/other.py.meta
+      fi
+      exit 0 ;;
+  esac
+fi
+exec "$SNIFF_REAL_PYTHON" "$@"
+`,
+        );
+        chmodSync(python, 0o755);
+        process.env.PATH = `${bin}${delimiter}${oldPath}`;
+        process.env.SNIFF_REAL_PYTHON = realPython;
+        process.env.SNIFF_FAKE_MUTMUT_RAN = join(bin, "ran");
+        process.env.SNIFF_FAKE_MUTMUT_PARTIAL = partial ? "1" : "0";
+        const run = runSniff(fixture.repo.dir, ["--base", fixture.base, "--head", head]);
+        expect(existsSync(join(bin, "ran"))).toBe(true);
+        expect(validate(run.verdict), JSON.stringify(validate.errors)).toBe(true);
+        const verdict = run.verdict as Verdict;
+        expect(run.exitCode).toBe(2);
+        expect(verdict.status).toBe("error");
+        expect(verdict.error?.code).toBe("engine_failed");
+        expect(verdict.skipped.some((entry) => entry.reason === "no_mutants")).toBe(false);
+      } finally {
+        process.env.PATH = oldPath;
+        if (oldPython === undefined) delete process.env.SNIFF_REAL_PYTHON;
+        else process.env.SNIFF_REAL_PYTHON = oldPython;
+        if (oldMarker === undefined) delete process.env.SNIFF_FAKE_MUTMUT_RAN;
+        else process.env.SNIFF_FAKE_MUTMUT_RAN = oldMarker;
+        if (oldPartial === undefined) delete process.env.SNIFF_FAKE_MUTMUT_PARTIAL;
+        else process.env.SNIFF_FAKE_MUTMUT_PARTIAL = oldPartial;
+        rmSync(bin, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("fails closed with engine_failed when the test suite is red", () => {
     const verdict = sniff("py-pytest-strong", {
       "tests/test_broken.py": "def test_broken():\n    assert False\n",
