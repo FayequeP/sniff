@@ -1,6 +1,7 @@
 import ast
 import builtins
 import dis
+import glob
 import inspect
 import json
 import multiprocessing.process
@@ -40,10 +41,19 @@ if pytest is None:
     write_report(sys.argv[1], [], "unverified", "pytest is not installed in the selected Python environment")
     sys.exit(0)
 
-version = re.match(r"^(\d+)\.(\d+)", pytest.__version__)
-if sys.version_info < (3, 8) or version is None or tuple(map(int, version.groups())) < (5, 3):
+version = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", pytest.__version__)
+if sys.version_info < (3, 8) or version is None or tuple(map(int, version.groups(default="0"))) < (5, 3, 0):
     write_report(sys.argv[1], [], "unverified", "Python 3.8 and pytest 5.3 or later are required for isolated assertion caches")
     sys.exit(0)
+
+pytest_version = tuple(map(int, version.groups(default="0")))
+if not (7, 2, 0) <= pytest_version < (10, 0, 0):
+    write_report(sys.argv[1], [], "unverified", "pytest discovery is verified only for pytest 7.2 through 9.x")
+    sys.exit(0)
+
+
+class UnverifiedDiscovery(Exception):
+    pass
 
 
 class Census:
@@ -169,6 +179,8 @@ class Census:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_load_initial_conftests(self, early_config):
+        if (7, 3, 2) <= pytest_version < (7, 4, 0) and early_config.getini("testpaths"):
+            raise UnverifiedDiscovery("pytest 7.3.2 can load unrelated conftests from testpaths; upgrade to pytest 7.4 or later, or downgrade to 7.3.1")
         probe_path = self.scratch / "sniff_census_probe.py"
         probe_path.write_text("def probe():\n    assert True\n", encoding="utf-8")
         sys.path.insert(0, str(self.scratch))
@@ -195,14 +207,22 @@ class Census:
         try:
             if namespace.pyargs:
                 raise ValueError("package-name selection")
-            paths, _ = early_config._decide_args(
-                args=original,
-                pyargs=namespace.pyargs,
-                testpaths=early_config.getini("testpaths"),
-                invocation_dir=early_config.invocation_params.dir,
-                rootpath=early_config.rootpath,
-                warn=False,
-            )
+            if pytest_version < (7, 4, 0):
+                paths = list(original)
+                if not paths and early_config.invocation_params.dir == early_config.rootpath:
+                    for path in early_config.getini("testpaths"):
+                        paths.extend(sorted(glob.iglob(path, recursive=True)))
+                if not paths:
+                    paths = [str(early_config.invocation_params.dir)]
+            else:
+                paths, _ = early_config._decide_args(
+                    args=original,
+                    pyargs=namespace.pyargs,
+                    testpaths=early_config.getini("testpaths"),
+                    invocation_dir=early_config.invocation_params.dir,
+                    rootpath=early_config.rootpath,
+                    warn=False,
+                )
             roots = [(self.cwd / path.partition("::")[0]).resolve() for path in paths]
             eligible = [path for path in self.selected if any(inside(path, root) for root in roots)]
             namespace.file_or_dir = list(map(str, eligible)) or [str(probe_path)]
@@ -243,7 +263,7 @@ class Census:
         elif not any(inside(selected, resolved) for selected in self.selected):
             outcome.force_result(True)
 
-    if tuple(map(int, version.groups())) >= (7, 0):
+    if pytest_version >= (7, 0, 0):
         @pytest.hookimpl(hookwrapper=True, tryfirst=True)
         def pytest_ignore_collect(self, collection_path):
             outcome = yield
@@ -556,5 +576,7 @@ try:
         census.set_profile(previous)
     tests, state, reason = census.result(int(result))
     write_report(report_path, tests, state, reason, census.focused, sorted(path.relative_to(root).as_posix() for path in census.collected_files), sorted(path.relative_to(root).as_posix() for path in census.considered_files))
+except UnverifiedDiscovery as error:
+    write_report(report_path, [], "unverified", str(error))
 except Exception:
     write_report(report_path, [], "unverified", "pytest census instrumentation failed")
