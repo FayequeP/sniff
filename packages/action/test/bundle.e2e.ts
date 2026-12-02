@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Verdict } from "../../cli/src/verdict.js";
+import { buildVerdict, type Verdict } from "../../cli/src/verdict.js";
 import {
   censusExpectations,
   unobservableFixtures,
@@ -51,6 +51,12 @@ async function execute(
     eventName?: "pull_request" | "push";
     omitAsset?: string;
     errorMarker?: string;
+    reporting?: "checks" | "summary";
+    emptyToken?: boolean;
+    overridePrBase?: boolean;
+    fakeReport?: { bytes: number; fail: boolean };
+    denyReportWrite?: boolean;
+    threshold?: string;
   } = {},
 ) {
   let fixture: Pick<FixtureRepo, "repo" | "base" | "head">;
@@ -67,6 +73,21 @@ async function execute(
     );
     const base = repo.commit("base");
     repo.write("math.test.js", 'test("adds", () => { expect(2 + 3).toBe(5); });\n');
+    const head = repo.commit("head");
+    fixture = { repo, base, head };
+  } else if (name === "synthetic-mocha") {
+    const repo = createRepo();
+    cpSync(
+      fileURLToPath(new URL("../../../fixtures/census-mocha/base/", import.meta.url)),
+      repo.dir,
+      {
+        recursive: true,
+      },
+    );
+    const base = repo.commit("base");
+    const source = readFileSync(join(repo.dir, "src/add.js"), "utf8");
+    if (!source.includes("return left + right;")) throw new Error("Unexpected Mocha fixture");
+    repo.write("src/add.js", source.replace("return left + right;", "return left + right + 0;"));
     const head = repo.commit("head");
     fixture = { repo, base, head };
   } else if (name === "synthetic-120") {
@@ -117,6 +138,52 @@ async function execute(
   cpSync(sourceDist, join(dir, "dist"), { recursive: true });
   if (options.omitAsset) rmSync(join(dir, "dist", options.omitAsset));
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  if (options.fakeReport) {
+    const fake = buildVerdict({
+      base: fixture.base,
+      head: fixture.head,
+      counts: {
+        killed: options.fakeReport.fail ? 0 : 5,
+        survived: options.fakeReport.fail ? 5 : 0,
+        noCoverage: 0,
+        excluded: 0,
+      },
+      durationMs: 1,
+    });
+    const envelope = {
+      schema: "sniff.comment/v1",
+      runId: "12345",
+      attempt: "2",
+      base: fixture.base,
+      head: fixture.head,
+      verdict: fake,
+    };
+    let remaining = options.fakeReport.bytes - Buffer.byteLength(`${JSON.stringify(envelope)}\n`);
+    while (remaining > 0) {
+      const item = { file: "src/example.ts", lines: [1], reason: "" };
+      const overhead = Buffer.byteLength(JSON.stringify(item)) + (fake.skipped.length ? 1 : 0);
+      const nextOverhead = Buffer.byteLength(JSON.stringify(item)) + 1;
+      let content = Math.min(2000, remaining - overhead);
+      const rest = remaining - overhead - content;
+      if (rest > 0 && rest < nextOverhead) content -= nextOverhead - rest;
+      if (content < 0) throw new Error("Invalid synthetic report size");
+      item.reason = "🐕".repeat(Math.floor(content / 4)) + "x".repeat(content % 4);
+      fake.skipped.push(item);
+      remaining -= overhead + content;
+    }
+    if (Buffer.byteLength(`${JSON.stringify(envelope)}\n`) !== options.fakeReport.bytes)
+      throw new Error("Synthetic report size mismatch");
+    writeFileSync(
+      join(dir, "dist/cli/dist/main.js"),
+      `process.stdout.write(${JSON.stringify(JSON.stringify(fake))}); process.exitCode = ${options.fakeReport.fail ? 1 : 0};`,
+    );
+  }
+  if (options.denyReportWrite) {
+    writeFileSync(
+      join(dir, "deny-report.cjs"),
+      `const fs = require('node:fs'); const write = fs.writeFileSync; fs.writeFileSync = function(path, ...args) { if (typeof path === 'string' && path.endsWith('/report.json')) throw new Error('simulated optional report write failure'); return write.call(this, path, ...args); }; require('node:module').syncBuiltinESMExports();`,
+    );
+  }
   const calls: { method: string; path: string; body: Record<string, unknown> }[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -191,15 +258,24 @@ async function execute(
       GITHUB_SHA: workflowSha,
       GITHUB_STEP_SUMMARY: summary,
       GITHUB_WORKSPACE: fixture.repo.dir,
-      INPUT_TOKEN: token,
+      INPUT_TOKEN: options.emptyToken ? "" : token,
       INPUT_MODE: mode,
-      INPUT_BASE: eventName === "push" ? fixture.base : "",
+      INPUT_REPORTING: options.reporting ?? "checks",
+      ...(options.threshold === undefined ? {} : { INPUT_THRESHOLD: options.threshold }),
+      INPUT_BASE: eventName === "push" ? fixture.base : options.overridePrBase ? fixture.head : "",
       GITHUB_TOKEN: token,
       GH_TOKEN: token,
       CUSTOM_TOKEN: token,
       ACTIONS_RUNTIME_TOKEN: token,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: token,
       RUNNER_TEMP: dir,
+      GITHUB_RUN_ID: "12345",
+      GITHUB_RUN_ATTEMPT: "2",
+      ...(options.denyReportWrite
+        ? {
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${join(dir, "deny-report.cjs")}`,
+          }
+        : {}),
       ...(options.errorMarker ? { SNIFF_TEST_SYNTHETIC_VALUE: options.errorMarker } : {}),
     },
   });
@@ -367,6 +443,32 @@ describe("isolated Action bundle integration", () => {
     },
   );
 
+  it("runs a supervised Mocha census and mutation from the copied bundle", {
+    timeout: 180_000,
+  }, async () => {
+    const result = await execute(false, "synthetic-mocha", "gate", false, true, {
+      reporting: "summary",
+      threshold: "0",
+    });
+    expect(result.exit, result.log).toBe(0);
+    const verdict = JSON.parse(
+      readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+    ) as Verdict;
+    expect(verdict).toMatchObject({
+      status: "pass",
+      head: result.fixture.head,
+      tool: { engines: { stryker: "10.1.1" } },
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(verdict.score.killed).toBeGreaterThan(0);
+    expect(verdict.census?.head.tests).toContainEqual(
+      expect.objectContaining({
+        name: expect.stringContaining("adds positive numbers"),
+        assertions: null,
+      }),
+    );
+  });
+
   it("fails closed if the bundled census worker is missing", {
     timeout: 180_000,
   }, async () => {
@@ -383,6 +485,25 @@ describe("isolated Action bundle integration", () => {
     expect(result.calls.at(-1)?.body).toMatchObject({ conclusion: "failure", status: "completed" });
   });
 
+  it.each([false, true])(
+    "preserves a fail=%s verdict when the optional report cannot be written",
+    {
+      timeout: 30_000,
+    },
+    async (fail) => {
+      const result = await execute(false, "synthetic-120", "gate", false, false, {
+        reporting: "summary",
+        fakeReport: { bytes: 1024, fail },
+        denyReportWrite: true,
+      });
+      expect(result.exit).toBe(fail ? 1 : 0);
+      expect(output(result.outputs, "status")).toBe(fail ? "fail" : "pass");
+      expect(output(result.outputs, "comment-path")).toBe("");
+      expect(result.log).toContain("could not create the optional PR report");
+      expect(readFileSync(output(result.outputs, "verdict-path"), "utf8")).toContain('"skipped"');
+    },
+  );
+
   it("falls back to the job summary on a read-only fork token", { timeout: 30_000 }, async () => {
     const result = await execute(true);
     expect(result.exit).toBe(1);
@@ -393,6 +514,77 @@ describe("isolated Action bundle integration", () => {
     expect(output(result.outputs, "status")).toBe("fail");
     expect(output(result.outputs, "check-run-id")).toBe("");
   });
+
+  it.each([false, true])(
+    "uses summary-only reporting without a Checks API call for fork=%s",
+    { timeout: 30_000 },
+    async (fork) => {
+      const result = await execute(fork, "synthetic-120", "gate", false, false, {
+        reporting: "summary",
+      });
+      expect(result.exit).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(output(result.outputs, "status")).toBe("fail");
+      expect(output(result.outputs, "check-run-id")).toBe("");
+      expect(result.summary).toContain("src/example.ts");
+      const report = JSON.parse(readFileSync(output(result.outputs, "comment-path"), "utf8"));
+      expect(report).toMatchObject({
+        schema: "sniff.comment/v1",
+        runId: "12345",
+        attempt: "2",
+        base: result.fixture.base,
+        head: result.fixture.head,
+        verdict: { status: "fail", head: result.fixture.head },
+      });
+      expect(JSON.stringify(report)).not.toContain(result.token);
+    },
+  );
+
+  it("allows summary-only analysis without a token", { timeout: 30_000 }, async () => {
+    const result = await execute(false, "synthetic-120", "gate", false, false, {
+      reporting: "summary",
+      emptyToken: true,
+    });
+    expect(result.exit).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.summary).toContain("src/example.ts");
+    expect(output(result.outputs, "status")).toBe("fail");
+  });
+
+  it("does not create a comment envelope for a different PR base", {
+    timeout: 30_000,
+  }, async () => {
+    const result = await execute(false, "synthetic-120", "gate", false, false, {
+      reporting: "summary",
+      overridePrBase: true,
+    });
+    expect(result.calls).toEqual([]);
+    expect(output(result.outputs, "comment-path")).toBe("");
+  });
+
+  it.each([
+    { bytes: 1024 * 1024, fail: false, uploaded: true },
+    { bytes: 1024 * 1024 + 1, fail: false, uploaded: false },
+    { bytes: 1024 * 1024 + 1, fail: true, uploaded: false },
+  ])(
+    "bounds optional UTF-8 reports without changing a $fail verdict",
+    {
+      timeout: 60_000,
+    },
+    async ({ bytes, fail, uploaded }) => {
+      const result = await execute(false, "synthetic-120", "gate", false, false, {
+        reporting: "summary",
+        fakeReport: { bytes, fail },
+      });
+      expect(result.exit).toBe(fail ? 1 : 0);
+      expect(output(result.outputs, "status")).toBe(fail ? "fail" : "pass");
+      expect(result.calls).toEqual([]);
+      const path = output(result.outputs, "comment-path");
+      expect(Boolean(path)).toBe(uploaded);
+      if (uploaded) expect(Buffer.byteLength(readFileSync(path, "utf8"))).toBe(bytes);
+      expect(readFileSync(output(result.outputs, "verdict-path"), "utf8")).toContain('"skipped"');
+    },
+  );
 
   it("marks ordinary failures neutral in advisory mode", { timeout: 30_000 }, async () => {
     const result = await execute(false, undefined, "advisory");

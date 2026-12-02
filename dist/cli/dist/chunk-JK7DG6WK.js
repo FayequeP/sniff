@@ -8,11 +8,11 @@ import {
   redactSecrets
 } from "./chunk-YXJWSRQE.js";
 import {
-  VERSION
-} from "./chunk-PFXH6QJW.js";
-import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
+import {
+  VERSION
+} from "./chunk-PFXH6QJW.js";
 
 // ../cli/src/verdict.ts
 var count = external_exports.int().nonnegative();

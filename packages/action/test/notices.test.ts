@@ -48,12 +48,14 @@ it("includes every bundled package and its complete license and notice files", a
       ...common,
       entryPoints: [join(root, "packages/action/src/main.ts")],
       outfile: join(root, "dist/index.js"),
-      external: ["./action.js"],
+      external: ["./action.js", "./comment.js", "./gate.js"],
     }),
     build({
       ...common,
       entryPoints: {
         action: join(root, "packages/action/src/action.ts"),
+        comment: join(root, "packages/action/src/comment.ts"),
+        gate: join(root, "packages/action/src/gate.ts"),
         "cli/dist/main": join(cli, "src/main.ts"),
         "cli/dist/budget": join(cli, "src/budget.ts"),
         "cli/dist/diff": join(cli, "src/diff.ts"),

@@ -1,0 +1,61 @@
+name: Sniff comment
+
+on:
+  workflow_run:
+    workflows: [Sniff analysis]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      allowed: ${{ steps.binding.outputs.allowed }}
+      pr: ${{ steps.binding.outputs.pr }}
+      head: ${{ steps.binding.outputs.head }}
+      base: ${{ steps.binding.outputs.base-sha }}
+      run: ${{ steps.binding.outputs.run-id }}
+      attempt: ${{ steps.binding.outputs.run-attempt }}
+      evidence: ${{ steps.gate.outputs.gate-evidence }}
+    steps:
+      - id: binding
+        uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          operation: comment-guard
+          producer-workflow: sniff-analysis.yml
+      - id: gate
+        if: ${{ steps.binding.outputs.allowed == 'true' }}
+        uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          operation: gate-guard
+          guard-pr: ${{ steps.binding.outputs.pr }}
+          guard-head: ${{ steps.binding.outputs.head }}
+          guard-base: ${{ steps.binding.outputs.base-sha }}
+
+  publish:
+    needs: guard
+    if: ${{ needs.guard.result == 'success' && needs.guard.outputs.allowed == 'true' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: sniff-comment-${{ github.repository }}-${{ needs.guard.outputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          operation: comment-publish
+          producer-workflow: sniff-analysis.yml
+          scopes: default
+          guard-pr: ${{ needs.guard.outputs.pr }}
+          guard-head: ${{ needs.guard.outputs.head }}
+          guard-base: ${{ needs.guard.outputs.base }}
+          guard-run: ${{ needs.guard.outputs.run }}
+          guard-attempt: ${{ needs.guard.outputs.attempt }}
+          guard-evidence: ${{ needs.guard.outputs.evidence }}

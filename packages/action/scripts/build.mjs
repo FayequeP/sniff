@@ -23,13 +23,15 @@ const wrapper = await build({
   ...common,
   entryPoints: [`${root}packages/action/src/main.ts`],
   outfile: `${dist}/index.js`,
-  external: ["./action.js"],
+  external: ["./action.js", "./comment.js", "./gate.js"],
 });
 cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
 const shared = await build({
   ...common,
   entryPoints: {
     action: `${root}packages/action/src/action.ts`,
+    comment: `${root}packages/action/src/comment.ts`,
+    gate: `${root}packages/action/src/gate.ts`,
     "cli/dist/main": `${cli}/src/main.ts`,
     "cli/dist/budget": `${cli}/src/budget.ts`,
     "cli/dist/diff": `${cli}/src/diff.ts`,

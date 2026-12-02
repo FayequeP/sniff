@@ -4,6 +4,9 @@ branding:
   icon: search
   color: gray-dark
 inputs:
+  operation:
+    description: Internal operation (analysis, gate-guard, comment-guard, or comment-publish)
+    default: analysis
   threshold:
     description: Minimum mutation kill rate between 0 and 1
     default: "0.8"
@@ -13,6 +16,9 @@ inputs:
   mode:
     description: gate fails the step on a failing verdict; advisory reports neutral
     default: gate
+  reporting:
+    description: checks creates a check run; summary only writes to the job summary
+    default: checks
   max-minutes:
     description: Global execution budget in minutes
     default: "10"
@@ -28,6 +34,36 @@ inputs:
   token:
     description: GitHub App installation token with checks write permission
     default: ${{ github.token }}
+  producer-workflow:
+    description: Filename of the single approved producer workflow
+    required: false
+  scopes:
+    description: Comma-separated expected report scopes for the publisher
+    default: default
+  guard-pr:
+    description: PR number returned by the read-only publisher guard
+    required: false
+  guard-head:
+    description: Head SHA returned by the read-only publisher guard
+    required: false
+  guard-base:
+    description: Base SHA returned by the read-only publisher guard
+    required: false
+  guard-run:
+    description: Run ID returned by the read-only publisher guard
+    required: false
+  guard-attempt:
+    description: Run attempt returned by the read-only publisher guard
+    required: false
+  guard-evidence:
+    description: Trusted gate evidence returned by the read-only guard job
+    required: false
+  require-policy:
+    description: Require a protected policy in the current base for the static guard
+    default: "false"
+  include-snippets:
+    description: Explicitly allow masked source snippets in the public comment
+    default: "false"
 outputs:
   status:
     description: Sniff verdict status
@@ -35,8 +71,26 @@ outputs:
     description: Mutation kill rate between 0 and 1, or empty when unavailable
   verdict-path:
     description: Path to the complete masked JSON verdict
+  comment-path:
+    description: Path to the masked PR report envelope, or empty outside a PR
   check-run-id:
     description: GitHub check run ID, or empty when using the job-summary fallback
+  allowed:
+    description: Whether the read-only publisher guard approved a same-repository PR
+  pr:
+    description: Guarded PR number
+  head:
+    description: Guarded PR head SHA
+  base-sha:
+    description: Guarded PR base SHA
+  run-id:
+    description: Guarded producer run ID
+  run-attempt:
+    description: Guarded producer attempt
+  gate-status:
+    description: Trusted gate guard result (complete, fail, or unverified)
+  gate-evidence:
+    description: Validated, masked gate evidence for the current PR snapshot
 runs:
   using: node24
   main: dist/index.js
