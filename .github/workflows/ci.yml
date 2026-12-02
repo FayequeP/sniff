@@ -180,6 +180,12 @@ jobs:
           echo "$RUNNER_TEMP/sniff-venv/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Stress native macOS timeout supervision
+        if: runner.os == 'macOS'
+        run: >-
+          pnpm exec vitest run packages/cli/test/budget.test.ts
+          -t 'kills the whole group and waits for descendants before returning'
+          --repeats=49
       - name: Verify native macOS process supervision
         if: runner.os == 'macOS'
         run: >-
