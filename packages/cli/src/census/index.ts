@@ -759,13 +759,16 @@ function runSide(
         originRoot,
       });
       if (liveRoot) {
-        const liveFiles = verifyMochaMutationSelection({
-          root: liveRoot,
-          cwd: join(liveRoot, relative(at.root, group.cwd)),
-          files: [],
-          budget,
-          originRoot,
-        });
+        const liveFiles = verifyMochaMutationSelection(
+          {
+            root: liveRoot,
+            cwd: join(liveRoot, relative(at.root, group.cwd)),
+            files: [],
+            budget,
+            originRoot,
+          },
+          { checkNested: false },
+        );
         const selected = new Set(snapshotFiles);
         if (selected.size !== liveFiles.length || liveFiles.some((file) => !selected.has(file))) {
           throw new Error("Mocha census and working-tree mutation select different test files");

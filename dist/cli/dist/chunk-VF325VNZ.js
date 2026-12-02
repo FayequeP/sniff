@@ -4269,7 +4269,7 @@ function listMochaFiles(request) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
   return files.map((file) => relative3(root, file).split(sep3).join("/"));
 }
-function verifyMochaMutationSelection(request) {
+function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
   const require2 = createRequire4(join4(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
@@ -4295,6 +4295,8 @@ function verifyMochaMutationSelection(request) {
   if (files.some((file) => !file.endsWith(".js"))) {
     throw new Error("Mocha and Stryker select different test extensions");
   }
+  const selected = files.map((file) => relative3(root, file).split(sep3).join("/"));
+  if (!checkNested) return selected;
   const visit = (dir) => {
     request.budget?.check();
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
@@ -4314,7 +4316,7 @@ function verifyMochaMutationSelection(request) {
     if (entry.isSymbolicLink()) throw new Error("Stryker test selection contains a symlink");
     if (entry.isDirectory()) visit(join4(request.cwd, "test", entry.name));
   }
-  return files.map((file) => relative3(root, file).split(sep3).join("/"));
+  return selected;
 }
 function runMochaCensus(request) {
   const unverified3 = (reason) => ({
@@ -5081,13 +5083,16 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
         originRoot
       });
       if (liveRoot) {
-        const liveFiles = verifyMochaMutationSelection({
-          root: liveRoot,
-          cwd: join6(liveRoot, relative5(at.root, group.cwd)),
-          files: [],
-          budget,
-          originRoot
-        });
+        const liveFiles = verifyMochaMutationSelection(
+          {
+            root: liveRoot,
+            cwd: join6(liveRoot, relative5(at.root, group.cwd)),
+            files: [],
+            budget,
+            originRoot
+          },
+          { checkNested: false }
+        );
         const selected = new Set(snapshotFiles);
         if (selected.size !== liveFiles.length || liveFiles.some((file) => !selected.has(file))) {
           throw new Error("Mocha census and working-tree mutation select different test files");
