@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { renderMarkdown, serializeVerdict, Verdict } from "@sniffci/cli/output";
+import { MAX_REPORT_BYTES } from "./report-limit.js";
 
 type Result = Verdict;
 type Octokit = ReturnType<typeof github.getOctokit>;
@@ -198,9 +199,10 @@ export async function run(): Promise<void> {
     const threshold = core.getInput("threshold") || "0.8";
     const failOnWeakening = core.getInput("fail-on-weakening") || "true";
     const mode = core.getInput("mode") || "gate";
+    const reporting = core.getInput("reporting") || "checks";
     const maxMinutes = core.getInput("max-minutes") || "10";
     const concurrency = core.getInput("concurrency");
-    const token = core.getInput("token", { required: true });
+    const token = core.getInput("token", { required: reporting === "checks" });
     const directory = core.getInput("working-directory") || ".";
     if (
       !Number.isFinite(Number(threshold)) ||
@@ -208,6 +210,7 @@ export async function run(): Promise<void> {
       Number(threshold) > 1 ||
       !["true", "false"].includes(failOnWeakening) ||
       !["gate", "advisory"].includes(mode) ||
+      !["checks", "summary"].includes(reporting) ||
       !Number.isFinite(Number(maxMinutes)) ||
       Number(maxMinutes) <= 0 ||
       (concurrency !== "" &&
@@ -242,24 +245,28 @@ export async function run(): Promise<void> {
       throw new Error("Working directory is outside the workspace");
     }
     repository = github.context.repo;
-    octokit = github.getOctokit(token);
-    let fallback = false;
-    try {
-      const response = await octokit.rest.checks.create({
-        ...repository,
-        name: "Sniff",
-        head_sha: head,
-        status: "in_progress",
-      });
-      checkRunId = response.data.id;
-    } catch (error) {
-      const headRepo = pr?.head?.repo?.full_name;
-      const baseRepo = pr?.base?.repo?.full_name;
-      const fork =
-        typeof headRepo === "string" && typeof baseRepo === "string" && headRepo !== baseRepo;
-      if (!pr || !fork || (error as { status?: number }).status !== 403) throw error;
-      fallback = true;
-      core.warning("Checks write permission is unavailable for this fork; using the job summary.");
+    let fallback = reporting === "summary";
+    if (!fallback) {
+      octokit = github.getOctokit(token);
+      try {
+        const response = await octokit.rest.checks.create({
+          ...repository,
+          name: "Sniff",
+          head_sha: head,
+          status: "in_progress",
+        });
+        checkRunId = response.data.id;
+      } catch (error) {
+        const headRepo = pr?.head?.repo?.full_name;
+        const baseRepo = pr?.base?.repo?.full_name;
+        const fork =
+          typeof headRepo === "string" && typeof baseRepo === "string" && headRepo !== baseRepo;
+        if (!pr || !fork || (error as { status?: number }).status !== 403) throw error;
+        fallback = true;
+        core.warning(
+          "Checks write permission is unavailable for this fork; using the job summary.",
+        );
+      }
     }
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
@@ -271,7 +278,7 @@ export async function run(): Promise<void> {
           "ACTIONS_RUNTIME_TOKEN",
           "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
         ].includes(key) ||
-        env[key] === token
+        (token !== "" && env[key] === token)
       )
         delete env[key];
     }
@@ -303,7 +310,7 @@ export async function run(): Promise<void> {
     if (!Verdict.safeParse(parsed).success) throw new Error("Invalid CLI verdict");
     const scrubbed: unknown = JSON.parse(
       JSON.stringify(parsed, (_key, value: unknown) =>
-        typeof value === "string" ? value.replaceAll(token, "[redacted]") : value,
+        typeof value === "string" && token ? value.replaceAll(token, "[redacted]") : value,
       ),
     );
     if (!Verdict.safeParse(scrubbed).success) throw new Error("Invalid masked verdict");
@@ -327,9 +334,36 @@ export async function run(): Promise<void> {
     const outputDirectory = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "sniff-"));
     const verdictPath = join(outputDirectory, "verdict.json");
     writeFileSync(verdictPath, `${serializeVerdict(verdict, 2)}\n`, { mode: 0o600 });
+    let commentPath = "";
+    const runId = process.env.GITHUB_RUN_ID ?? "";
+    const attempt = process.env.GITHUB_RUN_ATTEMPT ?? "";
+    if (
+      github.context.eventName === "pull_request" &&
+      typeof pr?.base?.sha === "string" &&
+      SHA.test(pr.base.sha) &&
+      base.toLowerCase() === pr.base.sha.toLowerCase() &&
+      /^[1-9]\d*$/.test(runId) &&
+      /^[1-9]\d*$/.test(attempt)
+    ) {
+      try {
+        const report = `${JSON.stringify({ schema: "sniff.comment/v1", runId, attempt, base: pr.base.sha, head, verdict })}\n`;
+        if (Buffer.byteLength(report) > MAX_REPORT_BYTES) {
+          core.warning("Sniff's optional PR report is too large; this scope will be incomplete.");
+        } else {
+          const path = join(outputDirectory, "report.json");
+          writeFileSync(path, report, { mode: 0o600 });
+          commentPath = path;
+        }
+      } catch {
+        core.warning(
+          "Sniff could not create the optional PR report; this scope will be incomplete.",
+        );
+      }
+    }
     core.setOutput("status", verdict.status);
     core.setOutput("kill-rate", verdict.score.killRate ?? "");
     core.setOutput("verdict-path", verdictPath);
+    core.setOutput("comment-path", commentPath);
     core.setOutput("check-run-id", checkRunId ?? "");
     const report = annotations(verdict, cwd, head);
     if (fallback) {
@@ -343,7 +377,7 @@ export async function run(): Promise<void> {
         if (item.annotation_level === "failure" && failures++ < 10)
           core.error(item.message, properties);
       }
-    } else if (checkRunId !== undefined) {
+    } else if (checkRunId !== undefined && octokit) {
       await updateCheck(
         octokit,
         repository,
@@ -360,6 +394,7 @@ export async function run(): Promise<void> {
     core.setOutput("status", "error");
     core.setOutput("kill-rate", "");
     core.setOutput("verdict-path", "");
+    core.setOutput("comment-path", "");
     core.setOutput("check-run-id", checkRunId ?? "");
     if (octokit && repository && checkRunId !== undefined) {
       try {

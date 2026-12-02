@@ -34,7 +34,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-DVRRODRX.js");
+      const { runHook } = await import("./chunk-FNEFHVXM.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -47,7 +47,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-M7QGBRU6.js");
+      const { serveMcp } = await import("./chunk-BHRCLKBT.js");
       await serveMcp();
       return 0;
     } catch {
@@ -83,8 +83,8 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-ZF4D5VCU.js"),
-    import("./chunk-NVVIYCCQ.js")
+    import("./chunk-U43YLAQH.js"),
+    import("./chunk-I22OK76M.js")
   ]);
   const verdict = runGate({
     cwd: process.cwd(),
@@ -156,11 +156,11 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-TUUJJFC2.js"),
+    import("./chunk-5HX53GID.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),
-    import("./chunk-NVVIYCCQ.js")
+    import("./chunk-I22OK76M.js")
   ]);
   const verdict = runCheck({
     cwd: process.cwd(),
