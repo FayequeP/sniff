@@ -9,7 +9,7 @@ import {
 } from "./chunk-YXJWSRQE.js";
 import {
   VERSION
-} from "./chunk-OYMCMUYA.js";
+} from "./chunk-PFXH6QJW.js";
 import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
