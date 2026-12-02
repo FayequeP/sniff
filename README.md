@@ -12,6 +12,8 @@ Sniff is a test-integrity gate for TypeScript, JavaScript, and Python changes. I
 
 Run Sniff in the project you want to check. You need Git on `PATH` and history containing the base and head, the project's test runner and dependencies, and Node `^22.18.0 || >=24.11.0` (Node 22.18 or later in the 22.x line, or 24.11 and later; Node 23 and 24.0–24.10 are excluded). Test runs also need Git worktree support and writable Git metadata and temporary space. The project must already have a working test suite. Sniff runs that suite and its mutation engine; it does not install either for you.
 
+For a runnable comparison, see the [examples](examples/README.md) and the guide [What happened to this skipped test?](docs/guides/what-happened-to-this-skipped-test.md).
+
 Run only trusted project code, with disposable test data and services rather than production credentials or resources. Tests and mutated code can have side effects outside the checkout; a snapshot is not a security sandbox. If tests share resources and cannot safely run in parallel, set `--concurrency 1` for mutation workers and configure the test runner appropriately, or isolate those resources.
 
 For example, in an npm project already using Vitest, install matching Stryker packages as development dependencies:
