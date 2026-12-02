@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded, RunBudget, spawnWithBudget } from "../src/budget.js";
 import { runCheck } from "../src/check.js";
@@ -301,14 +302,19 @@ describe.skipIf(!posix)("run budgets", () => {
 
   it("kills the whole group and waits for descendants before returning", () => {
     const start = performance.now();
-    expect(() =>
-      spawnWithBudget(
+    let result: ReturnType<typeof spawnWithBudget> | undefined;
+    let failure: unknown;
+    try {
+      result = spawnWithBudget(
         process.execPath,
         ["-e", sleeper(marker, false, true)],
         { encoding: "utf8" },
         new RunBudget(0.02),
-      ),
-    ).toThrow(BudgetExceeded);
+      );
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure, `spawnWithBudget returned ${inspect(result)}`).toBeInstanceOf(BudgetExceeded);
     expect(performance.now() - start).toBeLessThan(10_000);
     expect(readFileSync(`${marker}.term`, "utf8")).toBe("SIGTERM");
     expectDead(processes(), 3);
