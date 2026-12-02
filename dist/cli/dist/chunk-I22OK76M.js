@@ -4,6 +4,7 @@ import {
   Census,
   DEFAULT_THRESHOLD,
   ERROR_CODES,
+  GateTamperEvidence,
   Mutant,
   RULES,
   STATUSES,
@@ -17,7 +18,7 @@ import {
   decideStatus,
   serializeVerdict,
   verdictJsonSchema
-} from "./chunk-KYNB2DTQ.js";
+} from "./chunk-JK7DG6WK.js";
 import "./chunk-IVGYVJ36.js";
 import "./chunk-YXJWSRQE.js";
 import "./chunk-EBUMQO4B.js";
@@ -28,6 +29,7 @@ export {
   Census,
   DEFAULT_THRESHOLD,
   ERROR_CODES,
+  GateTamperEvidence,
   Mutant,
   RULES,
   STATUSES,

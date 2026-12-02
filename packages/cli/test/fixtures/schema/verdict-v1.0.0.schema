@@ -1,0 +1,644 @@
+{
+  "title": "Sniff verdict v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "sniff.verdict/v1"
+    },
+    "tool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "sniff"
+        },
+        "version": {
+          "type": "string"
+        },
+        "engines": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "engines"
+      ]
+    },
+    "base": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "head": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "skipped",
+        "error",
+        "budget_exceeded"
+      ]
+    },
+    "threshold": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "score": {
+      "type": "object",
+      "properties": {
+        "killed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "survived": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "noCoverage": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "excluded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "killRate": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "killed",
+        "survived",
+        "noCoverage",
+        "excluded",
+        "killRate"
+      ]
+    },
+    "mutants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endLine": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "survived",
+              "no_coverage"
+            ]
+          },
+          "mutator": {
+            "type": "string"
+          },
+          "original": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "endLine",
+          "status",
+          "mutator",
+          "original",
+          "replacement",
+          "tests"
+        ]
+      }
+    },
+    "weakening": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "enum": [
+              "test_file_deleted",
+              "test_deleted",
+              "test_skipped",
+              "test_todo",
+              "test_focused",
+              "assertions_removed",
+              "assertion_count_unverified",
+              "assertion_loosened",
+              "no_assertions",
+              "test_config_changed",
+              "census_unverified",
+              "test_parse_failed",
+              "weakening_unverified"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "test": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tests": {
+            "description": "Affected test names for a file-level warning.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "severity",
+          "file",
+          "line",
+          "test",
+          "detail"
+        ]
+      }
+    },
+    "census": {
+      "type": "object",
+      "properties": {
+        "assertionContract": {
+          "type": "object",
+          "properties": {
+            "vitest": {
+              "type": "string",
+              "const": "expect"
+            },
+            "jest": {
+              "type": "string",
+              "const": "expect"
+            },
+            "pytest": {
+              "type": "string",
+              "const": "rewritten_assert"
+            },
+            "otherAssertions": {
+              "type": "string",
+              "const": "advisory_only"
+            },
+            "nullCount": {
+              "type": "string",
+              "const": "unobservable",
+              "description": "A null count was not observed and is not zero; skipped and todo tests did not run."
+            },
+            "nullCountWarning": {
+              "description": "One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs.",
+              "type": "string",
+              "const": "per_file"
+            },
+            "attribution": {
+              "description": "A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory.",
+              "type": "string",
+              "const": "static_runtime_corroboration"
+            },
+            "comparison": {
+              "type": "string",
+              "const": "positive_base_only",
+              "description": "A runtime count drop requires a positive observable base count and an observable head count."
+            }
+          },
+          "required": [
+            "vitest",
+            "jest",
+            "pytest",
+            "otherAssertions",
+            "nullCount",
+            "comparison"
+          ]
+        },
+        "base": {
+          "type": "object",
+          "properties": {
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "identity": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "skipped",
+                      "todo"
+                    ]
+                  },
+                  "assertions": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "status",
+                  "assertions",
+                  "line"
+                ]
+              }
+            },
+            "focused": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "identity": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "line"
+                ]
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "failed",
+                "unverified"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unverified": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "tests",
+            "focused",
+            "state",
+            "reason"
+          ]
+        },
+        "head": {
+          "type": "object",
+          "properties": {
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "identity": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "skipped",
+                      "todo"
+                    ]
+                  },
+                  "assertions": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "status",
+                  "assertions",
+                  "line"
+                ]
+              }
+            },
+            "focused": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "identity": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "pytest"
+                    ]
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "name",
+                  "line"
+                ]
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "failed",
+                "unverified"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unverified": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "tests",
+            "focused",
+            "state",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "assertionContract",
+        "base",
+        "head"
+      ]
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "lines",
+          "reason"
+        ]
+      }
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "engine_missing",
+                "engine_failed",
+                "budget_exceeded",
+                "git",
+                "census_unverified",
+                "test_failed"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "durationMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "schema",
+    "tool",
+    "base",
+    "head",
+    "status",
+    "threshold",
+    "score",
+    "mutants",
+    "weakening",
+    "skipped",
+    "error",
+    "durationMs"
+  ]
+}

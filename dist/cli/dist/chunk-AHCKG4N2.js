@@ -1,15 +1,15 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  GateTamperEvidence,
   Verdict,
   context,
   getInput,
   getOctokit,
-  output_exports,
   serializeVerdict,
   setOutput,
   summary,
   warning
-} from "./chunk-GL3ILXNB.js";
+} from "./chunk-XJ34U7CP.js";
 
 // src/gate.ts
 import { spawnSync } from "node:child_process";
@@ -25,7 +25,7 @@ function safeText(value) {
 
 // src/gate.ts
 var SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-var validator = Reflect.get(output_exports, "GateTamperEvidence");
+var validator = GateTamperEvidence;
 var SAFE_DETAILS = /* @__PURE__ */ new Set([
   "The candidate policy lowers the minimum mutation threshold.",
   "The candidate policy stops requiring failures for test weakening.",

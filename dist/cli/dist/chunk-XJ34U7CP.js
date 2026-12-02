@@ -4,7 +4,6 @@ import {
 } from "./chunk-EBUMQO4B.js";
 import {
   __commonJS,
-  __export,
   __require,
   __toESM
 } from "./chunk-WX5NAWU6.js";
@@ -24725,6 +24724,23 @@ var Census = external_exports.object({
   base: CensusRun,
   head: CensusRun
 });
+var GateTamperEvidence = external_exports.object({
+  version: external_exports.literal(1),
+  anchor: external_exports.enum(["local", "external"]),
+  repository: external_exports.string().nullable(),
+  pullRequest: external_exports.int().positive().nullable(),
+  baseSha: external_exports.string().nullable(),
+  headSha: external_exports.string().nullable(),
+  candidateSha: external_exports.string().nullable(),
+  policy: external_exports.enum(["enrolled", "not_enrolled", "unverified"]),
+  coverage: external_exports.literal("incomplete"),
+  findings: external_exports.array(external_exports.object({
+    kind: external_exports.enum(["violation", "advisory"]),
+    surface: external_exports.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
+    path: external_exports.string(),
+    detail: external_exports.string()
+  }))
+});
 var Verdict = external_exports.object({
   schema: external_exports.literal("sniff.verdict/v1"),
   tool: external_exports.object({
@@ -24740,6 +24756,7 @@ var Verdict = external_exports.object({
   mutants: external_exports.array(Mutant),
   weakening: external_exports.array(WeakeningFinding),
   census: Census.optional(),
+  gateTamper: external_exports.unknown().optional(),
   skipped: external_exports.array(Skipped),
   error: VerdictError.nullable(),
   durationMs: count
@@ -24775,14 +24792,6 @@ function serializeVerdict(verdict, space) {
     return text.length > 2e3 ? `${text.slice(0, 2e3 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}` : text.join("");
   }, space);
 }
-
-// ../cli/dist/output.js
-var output_exports = {};
-__export(output_exports, {
-  Verdict: () => Verdict,
-  renderMarkdown: () => renderMarkdown,
-  serializeVerdict: () => serializeVerdict
-});
 
 // ../cli/dist/budget.js
 var PROCESS_INSPECTION = String.raw`
@@ -25328,9 +25337,9 @@ export {
   context2 as context,
   getOctokit,
   renderMarkdown,
+  GateTamperEvidence,
   Verdict,
-  serializeVerdict,
-  output_exports
+  serializeVerdict
 };
 /*! Bundled license information:
 
