@@ -180,18 +180,32 @@ jobs:
           echo "$RUNNER_TEMP/sniff-venv/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Stress native macOS timeout supervision
+      - name: Stress native macOS supervision under process churn
         if: runner.os == 'macOS'
         run: |
-          failures=0
-          for attempt in {1..100}; do
-            echo "macOS supervision attempt $attempt of 100"
-            if ! pnpm exec vitest run packages/cli/test/budget.test.ts -t 'rejects invalid budgets and preserves ordinary subprocess results|kills the whole group and waits for descendants before returning' --reporter=dot; then
-              failures=$((failures + 1))
-            fi
-          done
-          echo "macOS supervision failures: $failures"
-          test "$failures" -eq 0
+          node --input-type=module <<'NODE'
+          import { spawn, spawnSync } from 'node:child_process';
+          const workerScript = `const { spawnSync } = require('node:child_process');
+          const pause = new Int32Array(new SharedArrayBuffer(4));
+          for (;;) { spawnSync('/usr/bin/true', [], { stdio: 'ignore' }); Atomics.wait(pause, 0, 0, 25); }`;
+          const workers = Array.from({ length: 2 }, () => spawn(process.execPath, ['-e', workerScript], { stdio: 'ignore' }));
+          let failures = 0;
+          try {
+            for (let attempt = 1; attempt <= 100; attempt++) {
+              console.log(`Process-churn supervision attempt ${attempt} of 100`);
+              const run = spawnSync('pnpm', [
+                'exec', 'vitest', 'run', 'packages/cli/test/budget.test.ts',
+                '-t', 'rejects invalid budgets and preserves ordinary subprocess results|kills the whole group and waits for descendants before returning',
+                '--reporter=dot',
+              ], { stdio: 'inherit' });
+              if (run.status !== 0 || run.error) failures++;
+            }
+          } finally {
+            for (const worker of workers) worker.kill('SIGTERM');
+          }
+          console.log(`Process-churn supervision failures: ${failures}`);
+          if (failures) process.exitCode = 1;
+          NODE
       - name: Verify native macOS process supervision
         if: runner.os == 'macOS'
         run: >-
