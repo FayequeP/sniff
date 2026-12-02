@@ -1,6 +1,6 @@
 {
   "name": "@sniffci/cli",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Diff-scoped mutation testing and test-weakening checks for pull requests",
   "license": "FSL-1.1-MIT",
   "repository": {

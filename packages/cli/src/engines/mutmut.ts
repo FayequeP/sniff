@@ -175,6 +175,7 @@ export function runMutmut(options: MutmutOptions): EngineResult {
   if (functions.length === 0) return result;
 
   const globs = [...new Set(functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
+  const selectedFiles = [...new Set(functions.map((fn) => fn.file))];
   const mutants = join(projectDir, "mutants");
   const backup = join(projectDir, BACKUP);
   if (lstatSync(backup, { throwIfNoEntry: false })) {
@@ -211,19 +212,33 @@ export function runMutmut(options: MutmutOptions): EngineResult {
       options.budget,
     );
     if (run.error) throw new Error(`could not start mutmut: ${run.error.message}`);
+    const noMatch = run.status === 1 && `${run.stdout}${run.stderr}`.includes(NO_MATCH);
+    if (run.status !== 0 && !noMatch) {
+      throw new Error(`mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`);
+    }
     const mapRun = helper(
       python,
       ["map", projectDir],
-      { files: [...new Set(functions.map((fn) => fn.file))], globs },
+      {
+        files: selectedFiles,
+        modules: Object.fromEntries(selectedFiles.map((path) => [path, mutmutModule(path)])),
+        globs,
+      },
       options.budget,
     );
     if (mapRun.status !== 0)
       throw new Error(`sniff could not read mutmut's results:\n${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout) as MutantMap;
-    const nothingMatched =
-      run.status === 1 && mapped.matched === 0 && `${run.stdout}${run.stderr}`.includes(NO_MATCH);
-    if (run.status !== 0 && !nothingMatched) {
+    if (noMatch && mapped.matched !== 0) {
       throw new Error(`mutmut run exited with ${run.status ?? run.signal}:\n${tail(run)}`);
+    }
+    if (mapped.meta_files !== selectedFiles.length) {
+      throw new Error(
+        `mutmut did not write metadata for every selected file (found ${mapped.meta_files} of ${selectedFiles.length}; selected: ${selectedFiles.join(", ")})`,
+      );
+    }
+    if (mapped.matched !== mapped.mutants.length) {
+      throw new Error("mutmut did not report results for every selected mutant");
     }
     records = mapped.mutants;
   } catch (error) {

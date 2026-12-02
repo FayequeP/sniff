@@ -5,7 +5,7 @@ Stdlib only; run it as `python3 -I sniff_mutmut.py <command> <project_dir> ...`.
 scan <project_dir>          stdin {"files": [{"path", "ranges": [{"start", "end"}]}]}
                             stdout {"functions": [{"file", "class", "name", "lines"}],
                                     "skipped": [{"file", "lines", "reason"}]}
-map <project_dir>           stdin {"files": [path], "globs": [glob]}
+map <project_dir>           stdin {"files": [path], "modules": {path: module}, "globs": [glob]}
                             stdout {"meta_files", "matched", "mutants": [{"key", "file", "function",
                                     "status", "tests", "line", "end_line", "original",
                                     "replacement"} | {"key", ..., "tests", "error"}]}
@@ -118,22 +118,33 @@ def segment(lines, node, old_name, new_name):
     return seg
 
 
-def map_file(project, rel, globs, tests_by_function, matched):
+def map_file(project, rel, module, globs, tests_by_function, matched):
     meta_path = project / "mutants" / (rel + ".meta")
     exit_codes = json.loads(meta_path.read_text(encoding="utf-8"))["exit_code_by_key"]
-    keys = [key for key in exit_codes if any(fnmatch.fnmatchcase(key, g) for g in globs)]
+    if not isinstance(exit_codes, dict):
+        raise ValueError("mutmut result metadata is not a mapping")
+    mut_lines = (project / "mutants" / rel).read_text(encoding="utf-8").split("\n")
+    mut_tree = ast.parse("\n".join(mut_lines))
+    nodes = [child for node in mut_tree.body
+             for child in (node.body if isinstance(node, ast.ClassDef) else [node])]
+    keys = [f"{module}.{node.name}" if module else node.name for node in nodes
+            if isinstance(node, FUNCTION) and re.search(r"__mutmut_[0-9]+$", node.name)]
+    keys = [key for key in keys if any(fnmatch.fnmatchcase(key, g) for g in globs)]
+    generated = set(keys)
+    missing = [key for key in keys if exit_codes.get(key) is None]
+    unexpected = [key for key in exit_codes if any(fnmatch.fnmatchcase(key, g) for g in globs)
+                  and key not in generated]
+    if missing or unexpected:
+        raise ValueError("mutmut did not report results for every selected mutant or its generated code: " +
+                         ", ".join((missing + unexpected)[:5]))
     matched.extend(keys)
     if not keys:
         return
     src_lines = (project / rel).read_text(encoding="utf-8").split("\n")
-    mut_lines = (project / "mutants" / rel).read_text(encoding="utf-8").split("\n")
     src_tree = ast.parse("\n".join(src_lines))
-    mut_tree = ast.parse("\n".join(mut_lines))
     names, modules = overload_imports(src_tree)
     for key in keys:
         code = exit_codes[key]
-        if code is None:
-            continue
         cls, name, mangled = parse_key(key)
         mutant_name = key.rpartition(".")[2]
         record = {"key": key, "file": rel, "function": f"{cls}.{name}" if cls else name,
@@ -184,7 +195,7 @@ def map_mutants(project, request):
         if stats_path.exists() else {}
     metas = [rel for rel in request["files"] if (project / "mutants" / (rel + ".meta")).is_file()]
     matched = []
-    mutants = [r for rel in metas for r in map_file(project, rel, globs, tests, matched)]
+    mutants = [r for rel in metas for r in map_file(project, rel, request["modules"][rel], globs, tests, matched)]
     return {"meta_files": len(metas), "matched": len(matched), "mutants": mutants}
 
 

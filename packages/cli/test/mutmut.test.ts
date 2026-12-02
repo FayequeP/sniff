@@ -115,6 +115,100 @@ esac
     expect(readFileSync(join(repo.dir, "mutants.sniff-bak/keep.txt"), "utf8")).toBe("original\n");
   });
 
+  it("reports a failed mutmut run before inspecting incomplete results", () => {
+    repo = createRepo();
+    repo.write("app/m.py", "def f():\n    return 1\n");
+    repo.write("mutants/keep.txt", "original\n");
+    bin = mkdtempSync(join(tmpdir(), "sniff-python-"));
+    const python = join(bin, "python");
+    writeFileSync(
+      python,
+      `#!/bin/sh
+if [ "$1" = "-I" ]; then exec python3 "$@"; fi
+case "$2" in
+  *importlib.metadata*) echo 3.8.1 ;;
+  *walk_mutatable_files*) echo '["app/m.py"]' ;;
+  *) mkdir -p mutants/app
+     cat > mutants/app/m.py <<'MUTANT'
+def x_f__mutmut_orig():
+    return 1
+def x_f__mutmut_1():
+    return 2
+MUTANT
+     echo '{"exit_code_by_key":{}}' > mutants/app/m.py.meta
+     echo 'synthetic baseline failed' >&2
+     exit 1 ;;
+esac
+`,
+    );
+    chmodSync(python, 0o755);
+    const result = runMutmut({ root: repo.dir, projectDir: repo.dir, files, python });
+    expect(result.error).toMatchObject({
+      code: "engine_failed",
+      message: expect.stringContaining("mutmut run exited with 1:\nsynthetic baseline failed"),
+    });
+    expect(result.skipped).toEqual([]);
+    expect(readFileSync(join(repo.dir, "mutants/keep.txt"), "utf8")).toBe("original\n");
+  });
+
+  it.each([
+    { name: "success without metadata", secondFile: false, code: undefined, noMatch: false },
+    {
+      name: "a no-match response without metadata",
+      secondFile: false,
+      code: undefined,
+      noMatch: true,
+    },
+    { name: "metadata for only one of two files", secondFile: true, code: 1, noMatch: false },
+    { name: "a matched mutant without a result", secondFile: false, code: null, noMatch: false },
+  ])("fails closed on $name", ({ secondFile, code, noMatch }) => {
+    repo = createRepo();
+    repo.write("app/m.py", "def f():\n    return 1\n");
+    repo.write("mutants/keep.txt", "original\n");
+    if (secondFile) repo.write("app/other.py", "def g():\n    return 2\n");
+    const paths = secondFile ? ["app/m.py", "app/other.py"] : ["app/m.py"];
+    bin = mkdtempSync(join(tmpdir(), "sniff-python-"));
+    const python = join(bin, "python");
+    const writeMetadata =
+      code === undefined
+        ? ""
+        : `mkdir -p mutants/app
+cat > mutants/app/m.py <<'MUTANT'
+def x_f__mutmut_orig():
+    return 1
+def x_f__mutmut_1():
+    return 2
+MUTANT
+echo '${JSON.stringify({ exit_code_by_key: { "app.m.x_f__mutmut_1": code } })}' > mutants/app/m.py.meta`;
+    writeFileSync(
+      python,
+      `#!/bin/sh
+if [ "$1" = "-I" ]; then exec python3 "$@"; fi
+case "$2" in
+  *importlib.metadata*) echo 3.8.1 ;;
+  *walk_mutatable_files*) echo '${JSON.stringify(paths)}' ;;
+  *) ${writeMetadata}
+     ${noMatch ? "echo 'Filtered for specific mutants, but nothing matches' >&2; exit 1" : "exit 0"} ;;
+esac
+`,
+    );
+    chmodSync(python, 0o755);
+    const result = runMutmut({
+      root: repo.dir,
+      projectDir: repo.dir,
+      files: paths.map((path) => ({ path, status: "M", ranges: [{ start: 1, end: 2 }] })),
+      python,
+    });
+    expect(result.error?.code).toBe("engine_failed");
+    expect(result.error?.message).toContain(code === null ? "selected mutant" : "selected file");
+    expect(result.skipped).toEqual([]);
+    expect(result.counts).toEqual({ killed: 0, survived: 0, noCoverage: 0, excluded: 0 });
+    expect(readFileSync(join(repo.dir, "mutants/keep.txt"), "utf8")).toBe("original\n");
+    expect(
+      lstatSync(join(repo.dir, "mutants.sniff-bak"), { throwIfNoEntry: false }),
+    ).toBeUndefined();
+  });
+
   it("keeps mapped mutants when another mutant has an ambiguous location", () => {
     repo = createRepo();
     repo.write("app/m.py", "def f():\n    yield 1\n    yield 1\n");
@@ -268,13 +362,85 @@ describe("sniff_mutmut.py map", () => {
       );
       const run = spawnSync("python3", ["-I", helper, "map", dir], {
         encoding: "utf8",
-        input: JSON.stringify({ files: ["app/m.py"], globs: ["app.m.x_f__mutmut_*"] }),
+        input: JSON.stringify({
+          files: ["app/m.py"],
+          modules: { "app/m.py": "app.m" },
+          globs: ["app.m.x_f__mutmut_*"],
+        }),
       });
       expect(run.stderr).toBe("");
       expect(JSON.parse(run.stdout).mutants).toMatchObject([
         { key: "app.m.x_f__mutmut_1", error: "ambiguous_mutation" },
         { key: "app.m.x_f__mutmut_2", line: 3, end_line: 3 },
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks selected generated methods against their exact result keys", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sniff-map-"));
+    try {
+      mkdirSync(join(dir, "mutants", "app"), { recursive: true });
+      mkdirSync(join(dir, "app"));
+      writeFileSync(
+        join(dir, "app", "m.py"),
+        "class Cart:\n    def charge(self):\n        return 1\n",
+      );
+      writeFileSync(
+        join(dir, "mutants", "app", "m.py"),
+        [
+          "class Cart:",
+          "    def xǁCartǁcharge__mutmut_orig(self):",
+          "        return 1",
+          "    def xǁCartǁcharge__mutmut_1(self):",
+          "        return 2",
+          "    def xǁCartǁcharge__mutmut_2(self):",
+          "        return 3",
+          "def x_other__mutmut_1():",
+          "    return 4",
+          "",
+        ].join("\n"),
+      );
+      const first = "app.m.xǁCartǁcharge__mutmut_1";
+      const second = "app.m.xǁCartǁcharge__mutmut_2";
+      const extra = "app.m.xǁCartǁcharge__mutmut_3";
+      const request = {
+        files: ["app/m.py"],
+        modules: { "app/m.py": "app.m" },
+        globs: ["app.m.xǁCartǁcharge__mutmut_*"],
+      };
+      const map = (results: Record<string, number | null>) => {
+        writeFileSync(
+          join(dir, "mutants", "app", "m.py.meta"),
+          JSON.stringify({ exit_code_by_key: results }),
+        );
+        return spawnSync("python3", ["-I", helper, "map", dir], {
+          encoding: "utf8",
+          input: JSON.stringify(request),
+        });
+      };
+
+      const complete = map({ [first]: 0, [second]: 1 });
+      expect(complete.status, complete.stderr).toBe(0);
+      expect(JSON.parse(complete.stdout)).toMatchObject({
+        matched: 2,
+        mutants: [
+          { key: first, status: "survived" },
+          { key: second, status: "killed" },
+        ],
+      });
+      const incompleteResults: Record<string, number | null>[] = [
+        {},
+        { [first]: 0 },
+        { [first]: 0, [second]: null },
+        { [first]: 0, [extra]: 1 },
+      ];
+      for (const results of incompleteResults) {
+        const incomplete = map(results);
+        expect(incomplete.status).not.toBe(0);
+        expect(incomplete.stderr).toContain("selected mutant");
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -303,7 +469,11 @@ describe("sniff_mutmut.py map", () => {
       writeFileSync(join(dir, "mutants", "app", "asset.meta"), "not mutmut json");
       const run = spawnSync("python3", ["-I", helper, "map", dir], {
         encoding: "utf8",
-        input: JSON.stringify({ files: ["app/g.py"], globs: ["app.g.x_first__mutmut_*"] }),
+        input: JSON.stringify({
+          files: ["app/g.py"],
+          modules: { "app/g.py": "app.g" },
+          globs: ["app.g.x_first__mutmut_*"],
+        }),
       });
       expect(run.stderr).toBe("");
       expect(JSON.parse(run.stdout)).toEqual({
