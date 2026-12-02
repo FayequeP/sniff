@@ -32,10 +32,9 @@ type Classifier = (path: string) => Classification | undefined;
 type JsRunner = "vitest" | "jest" | "mocha";
 type Runner = JsRunner | "pytest";
 type MochaMutationGroup = {
-  cwd: string;
-  files: string[];
   sources: string[];
   mutationSafe: boolean;
+  selectionError?: string;
 };
 
 export interface CensusOptions {
@@ -218,6 +217,17 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
     withCensusWorkspace(options.root, options.cwd, head, workingTree, run, options.budget);
   return withSnapshot(options.base, false, (baseAt) =>
     withSnapshot(options.head, options.workingTree, (headAt) => {
+      const candidates =
+        options.mutation === false
+          ? []
+          : options.files.filter((file) => {
+              const classification = options.classifyHead(file.path);
+              return (
+                classification?.role === "source" &&
+                classification.language !== "py" &&
+                strykerTargetPath(headAt.root, headAt.cwd, file) !== undefined
+              );
+            });
       const baseSide = runSide(
         baseAt,
         baseFiles,
@@ -225,7 +235,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         baseUnknown,
         baseExplicitUnknown,
         baseMochaSources,
-        options.mutation !== false,
+        new Set(candidates.map((file) => file.oldPath ?? file.path)),
         options.root,
         options.budget,
       );
@@ -236,44 +246,23 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         headUnknown,
         headExplicitUnknown,
         headMochaSources,
-        options.mutation !== false,
+        new Set(candidates.map((file) => file.path)),
         options.root,
         options.budget,
+        options.workingTree ? options.root : undefined,
       );
       for (const file of baseSide.mochaFiles) baseFiles.add(file);
       for (const file of headSide.mochaFiles) headFiles.add(file);
       if (options.mutation !== false) {
-        const targets = options.files.filter((file) => {
-          const classification = options.classifyHead(file.path);
-          return (
-            classification?.role === "source" &&
-            classification.language !== "py" &&
-            !headFiles.has(file.path) &&
-            strykerTargetPath(headAt.root, headAt.cwd, file) !== undefined
-          );
-        });
-        const verify = (at: Workspace, side: ReturnType<typeof runSide>, paths: Set<string>) => {
+        const targets = candidates.filter((file) => !headFiles.has(file.path));
+        const verify = (side: ReturnType<typeof runSide>, paths: Set<string>) => {
           for (const group of side.mochaMutationGroups) {
             if (!group.sources.some((file) => paths.has(file))) continue;
-            let reason: string | undefined;
-            try {
-              if (realpathSync(group.cwd) !== realpathSync(at.cwd)) {
-                throw new Error("Mocha census and Stryker use different project directories");
-              }
-              verifyMochaMutationSelection({
-                root: at.root,
-                cwd: group.cwd,
-                files: group.files,
-                budget: options.budget,
-                originRoot: options.root,
-              });
-              if (!group.mutationSafe) {
-                reason = "Mocha test titles cannot be distinguished by the Stryker runner.";
-              }
-            } catch (error) {
-              if (error instanceof BudgetExceeded) throw error;
-              reason = `mocha discovery: ${(error as Error).message}`;
-            }
+            const reason =
+              group.selectionError ??
+              (!group.mutationSafe
+                ? "Mocha test titles cannot be distinguished by the Stryker runner."
+                : undefined);
             if (!reason) continue;
             side.discoveryUnverified = true;
             if (side.evidence.state === "ok") side.evidence.state = "unverified";
@@ -282,8 +271,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
             side.evidence.reason = [side.evidence.reason, reason].filter(Boolean).join("; ");
           }
         };
-        verify(baseAt, baseSide, new Set(targets.map((file) => file.oldPath ?? file.path)));
-        verify(headAt, headSide, new Set(targets.map((file) => file.path)));
+        verify(baseSide, new Set(targets.map((file) => file.oldPath ?? file.path)));
+        verify(headSide, new Set(targets.map((file) => file.path)));
       }
       const {
         evidence: base,
@@ -657,9 +646,10 @@ function runSide(
   unsupported: Set<string>,
   explicitUnsupported: Set<string>,
   mochaSources: string[],
-  mutation: boolean,
+  mutationTargets: Set<string>,
   originRoot: string,
   budget?: RunBudget,
+  liveRoot?: string,
 ): {
   evidence: CensusRun;
   consideredFiles: Set<string>;
@@ -752,6 +742,41 @@ function runSide(
   }
   const mochaSuites = new Map<string, { runner: "mocha"; cwd: string; files: string[] }>();
   const mochaMutationGroups = new Map<string, MochaMutationGroup>();
+  for (const [key, sources] of mochaSourceGroups) {
+    if (!sources.some((file) => mutationTargets.has(file))) continue;
+    const group = discoveries.get(key);
+    if (!group) throw new Error("Mocha source project could not be identified");
+    let selectionError: string | undefined;
+    try {
+      if (realpathSync(group.cwd) !== realpathSync(at.cwd)) {
+        throw new Error("Mocha census and Stryker use different project directories");
+      }
+      const snapshotFiles = verifyMochaMutationSelection({
+        root: at.root,
+        cwd: group.cwd,
+        files: [],
+        budget,
+        originRoot,
+      });
+      if (liveRoot) {
+        const liveFiles = verifyMochaMutationSelection({
+          root: liveRoot,
+          cwd: join(liveRoot, relative(at.root, group.cwd)),
+          files: [],
+          budget,
+          originRoot,
+        });
+        const selected = new Set(snapshotFiles);
+        if (selected.size !== liveFiles.length || liveFiles.some((file) => !selected.has(file))) {
+          throw new Error("Mocha census and working-tree mutation select different test files");
+        }
+      }
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      selectionError = `mocha discovery: ${(error as Error).message}`;
+    }
+    mochaMutationGroups.set(key, { sources, mutationSafe: true, selectionError });
+  }
   for (const group of discoveries.values()) {
     try {
       const key = `${group.runner}\0${group.cwd}`;
@@ -780,14 +805,6 @@ function runSide(
         });
         if (mochaSourceGroups.has(key) || discovered.length) {
           mochaSuites.set(key, { runner: "mocha", cwd: group.cwd, files: tests });
-          if (mutation && mochaSourceGroups.has(key)) {
-            mochaMutationGroups.set(key, {
-              cwd: group.cwd,
-              files: tests,
-              sources: mochaSourceGroups.get(key) ?? [],
-              mutationSafe: true,
-            });
-          }
         }
       }
       for (const file of discovered) {

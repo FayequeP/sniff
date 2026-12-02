@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -111,6 +112,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       mochaOptions?: string;
       testGlobs?: string[];
       root?: boolean;
+      workingTree?: boolean;
     } = {},
   ) {
     const { repo, base, head } = fixture;
@@ -128,7 +130,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       const verdict = runCheck({
         cwd: options.root ? repo.dir : join(repo.dir, "project"),
         base,
-        head,
+        head: options.workingTree ? undefined : head,
         mutation: options.mutation ?? false,
         testGlobs: options.testGlobs,
         concurrency: 1,
@@ -714,6 +716,142 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       expect(verdict.score.killRate).toBeNull();
       expect(verdict.tool.engines.stryker).toBeUndefined();
       noFalseDeletions(verdict);
+    },
+  );
+
+  it.each(["js", "txt"])(
+    "uses clean selection when an after hook writes ignored .%s output",
+    (extension) => {
+      const fixture = makeRepo({
+        before: (repo) => {
+          repo.write(
+            "project/.gitignore",
+            `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}test/output/\n`,
+          );
+          repo.write(
+            testPath,
+            `${readFileSync(join(repo.dir, testPath), "utf8")}\nafter(function () {\n  const fs = require("node:fs");\n  fs.mkdirSync("test/output", { recursive: true });\n  fs.writeFileSync("test/output/sum.${extension}", "module.exports = 1;\\n");\n});\n`,
+          );
+        },
+        after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+      });
+      expect(fixture.repo.git("diff", "--name-only", fixture.base, fixture.head).trim()).toBe(
+        sourcePath,
+      );
+      const verdict = check(fixture, { mutation: true });
+      expect(verdict).toMatchObject({
+        status: "pass",
+        error: null,
+        tool: { engines: { stryker: "10.1.1" } },
+        census: { base: { state: "ok" }, head: { state: "ok" } },
+        score: { killed: 1, survived: 1, killRate: 0.5 },
+      });
+      expect(caseIn(verdict, "head", "adds positive numbers")).toMatchObject({ status: "passed" });
+      expect(existsSync(join(fixture.repo.dir, "project/test/output/sum.js"))).toBe(false);
+      expect(existsSync(join(fixture.repo.dir, "project/test/output/sum.txt"))).toBe(false);
+    },
+  );
+
+  it("does not apply Stryker selection errors to a test-only diff", () => {
+    const fixture = makeRepo({
+      before: (repo) => repo.write("project/stryker.config.json", '{"testRunner":"mocha"}\n'),
+      after: (repo) =>
+        edit(repo, testPath, "assert.equal(add(2, 3), 5);", "assert.equal(add(3, 3), 6);"),
+    });
+    const verdict = check(fixture, { mutation: true });
+    expect(verdict).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+      score: { killRate: null },
+    });
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+  });
+
+  it("retains a clean selection mismatch when an after hook removes the nested file", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write("project/test/nested/extra.js", 'it("selection sentinel", function () {});\n');
+        repo.write(
+          testPath,
+          `${readFileSync(join(repo.dir, testPath), "utf8")}\nafter(function () {\n  require("node:fs").rmSync("test/nested", { recursive: true, force: true });\n});\n`,
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const verdict = check(fixture, { mutation: true });
+    expect(verdict).toMatchObject({
+      status: "error",
+      error: { code: "census_unverified" },
+      score: { killRate: null },
+    });
+    expect(verdict.tool.engines.stryker).toBeUndefined();
+    expect([verdict.census?.base.state, verdict.census?.head.state]).toContain("unverified");
+  });
+
+  it.each(["test/ignored.js", "test/output/ignored.js"])(
+    "rejects an unverified ignored working-tree JavaScript file: %s",
+    (path) => {
+      const fixture = makeRepo({
+        before: (repo) => {
+          repo.write(
+            "project/.gitignore",
+            `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}test/ignored.js\ntest/output/\n`,
+          );
+        },
+        after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+      });
+      fixture.repo.write(
+        `project/${path}`,
+        'it("ignored sentinel", function () { throw new Error("ignored sentinel ran"); });\n',
+      );
+      const verdict = check(fixture, { mutation: true, workingTree: true });
+      expect(verdict).toMatchObject({
+        status: "error",
+        error: { code: "census_unverified" },
+        score: { killRate: null },
+      });
+      expect(verdict.tool.engines.stryker).toBeUndefined();
+      expect(existsSync(join(fixture.repo.dir, "project", path))).toBe(true);
+      const fixed = check(fixture, { mutation: true });
+      expect(fixed).toMatchObject({
+        status: "pass",
+        error: null,
+        tool: { engines: { stryker: "10.1.1" } },
+        score: { killed: 1, survived: 1, killRate: 0.5 },
+      });
+      expect(existsSync(join(fixture.repo.dir, "project", path))).toBe(true);
+    },
+  );
+
+  it.each(["untracked test", "ignored text output"] as const)(
+    "allows a verified working-tree suite with an %s",
+    (kind) => {
+      const fixture = makeRepo({
+        before: (repo) => {
+          repo.write(
+            "project/.gitignore",
+            `${readFileSync(join(repo.dir, "project/.gitignore"), "utf8")}test/output/\n`,
+          );
+        },
+        after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+      });
+      if (kind === "untracked test") {
+        fixture.repo.write("project/test/extra.js", 'it("untracked sentinel", function () {});\n');
+      } else {
+        fixture.repo.write("project/test/output/log.txt", "ignored output\n");
+      }
+      const verdict = check(fixture, { mutation: true, workingTree: true });
+      expect(verdict).toMatchObject({
+        status: "pass",
+        error: null,
+        tool: { engines: { stryker: "10.1.1" } },
+        census: { base: { state: "ok" }, head: { state: "ok" } },
+        score: { killed: 1, survived: 1, killRate: 0.5 },
+      });
+      if (kind === "untracked test") {
+        expect(caseIn(verdict, "head", "untracked sentinel")).toMatchObject({ status: "passed" });
+      }
     },
   );
 
