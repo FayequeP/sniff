@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded, RunBudget, spawnWithBudget } from "../src/budget.js";
 import { runCheck } from "../src/check.js";
@@ -44,7 +45,7 @@ setInterval(() => {}, 1000);`
 const { spawn } = require('node:child_process');
 const child = spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore', detached: ${detached} });
 fs.writeFileSync(${JSON.stringify(path)}, JSON.stringify([process.pid, child.pid]));
-process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(`${path}.term`)}, 'SIGTERM'));
+process.on('SIGTERM', () => fs.mkdirSync(${JSON.stringify(`${path}.term`)}, { recursive: true }));
 setInterval(() => {}, 1000);`;
 }
 
@@ -83,14 +84,113 @@ function expectDead(pids: number[], expected = 2): void {
   expect(pids).toHaveLength(expected);
   for (const pid of pids) {
     expect(Number.isInteger(pid) && pid > 1).toBe(true);
-    const ps = spawnSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
-    expect(
-      ps.status !== 0 || /^\s*Z/.test(ps.stdout),
-      `process ${pid} is alive: ${ps.stdout}`,
-    ).toBe(true);
+    if (process.platform === "linux") {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        expect(
+          stat.slice(stat.lastIndexOf(")") + 1).trimStart()[0],
+          `process ${pid} is alive`,
+        ).toBe("Z");
+      } catch (error) {
+        if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      }
+    } else {
+      const ps = spawnSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+      expect(
+        ps.status !== 0 || /^\s*Z/.test(ps.stdout),
+        `process ${pid} is alive: ${ps.stdout}`,
+      ).toBe(true);
+    }
   }
   rmSync(marker, { force: true });
   rmSync(`${marker}.grandchild`, { force: true });
+}
+
+function inspectionEnvironment(mode: string): NodeJS.ProcessEnv {
+  const preload = join(scratch, "inspection-preload.cjs");
+  writeFileSync(
+    preload,
+    `const fs = require('node:fs');
+const cp = require('node:child_process');
+const spawnSync = cp.spawnSync;
+if (['legacy-ps', 'legacy-failure'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
+cp.spawnSync = function(command, ...args) {
+  if (command === '/bin/ps') {
+    if (!['legacy-ps', 'legacy-failure'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (${JSON.stringify(mode)} === 'legacy-failure' && args[0].includes('-A') && fs.existsSync(${JSON.stringify(`${marker}.inspection`)})) return { status: 1, stdout: '', stderr: '' };
+    fs.writeFileSync(${JSON.stringify(`${marker}.ps`)}, 'used');
+  }
+  return spawnSync.call(this, command, ...args);
+};
+const read = fs.readFileSync;
+let targetReads = 0;
+const kill = process.kill;
+process.kill = function(pid, signal) {
+  if (${JSON.stringify(mode)} === 'reused' && signal === 'SIGTERM' && fs.existsSync(${JSON.stringify(`${marker}.target`)}) &&
+      pid === Number(read.call(fs, ${JSON.stringify(`${marker}.target`)}, 'utf8'))) fs.writeFileSync(${JSON.stringify(`${marker}.signal`)}, 'sent');
+  return kill.call(this, pid, signal);
+};
+fs.readFileSync = function(path, ...args) {
+  if (path === '/proc/self/stat' && ${JSON.stringify(mode)} === 'inaccessible') {
+    throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+  }
+  if (path === '/proc/' + process.pid + '/stat' && ${JSON.stringify(mode)} === 'entry-inaccessible') {
+    throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+  }
+  if (path === '/proc/self/stat' && ${JSON.stringify(mode)} === 'malformed') return 'invalid';
+  if (path === '/proc/self/mountinfo' && ${JSON.stringify(mode)} === 'malformed-mount') return 'invalid';
+  if (path === '/proc/2147483647/stat' && ${JSON.stringify(mode)} === 'stale-malformed') return 'invalid';
+  if (path === '/proc/self/mountinfo' && ${JSON.stringify(mode)} === 'late-failure' && fs.existsSync(${JSON.stringify(`${marker}.inspection`)})) {
+    throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+  }
+  const result = read.call(this, path, ...args);
+  if (path === '/proc/self/mountinfo' && ${JSON.stringify(mode)} === 'hidden') {
+    return result.split('\\n').map(line => line.includes(' /proc ') && line.includes(' - proc ') ? line + ',hidepid=2' : line).join('\\n');
+  }
+  if ((path === '/proc/self/stat' || path === '/proc/' + process.pid + '/stat') && ${JSON.stringify(mode)} === 'name') {
+    return result.slice(0, result.indexOf(' (')) + ' (odd ) name\\nvalue)' + result.slice(result.lastIndexOf(')') + 1);
+  }
+  if (${JSON.stringify(mode)} === 'reused' && fs.existsSync(${JSON.stringify(`${marker}.target`)}) &&
+      path === '/proc/' + read.call(fs, ${JSON.stringify(`${marker}.target`)}, 'utf8') + '/stat' && ++targetReads === 2) {
+    const end = result.lastIndexOf(')');
+    const values = result.slice(end + 1).trim().split(/\\s+/);
+    values[19] = String(BigInt(values[19]) + 1n);
+    return result.slice(0, end + 1) + ' ' + values.join(' ');
+  }
+  return result;
+};
+const readdir = fs.readdirSync;
+fs.readdirSync = function(path, ...args) {
+  const result = readdir.call(this, path, ...args);
+  return path === '/proc' && ['vanished', 'stale-malformed'].includes(${JSON.stringify(mode)}) ? [...result, '2147483647'] : result;
+};
+`,
+  );
+  return {
+    ...process.env,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${JSON.stringify(preload)}`]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+function runSharedSupervisor(script: string, env: NodeJS.ProcessEnv, outerMinutes = 0.12) {
+  const budgetModule = new URL("../src/budget.ts", import.meta.url).href;
+  const analyzer = `import { BudgetExceeded, RunBudget, spawnWithBudget } from ${JSON.stringify(budgetModule)};
+try {
+  const result = spawnWithBudget(process.execPath, ['-e', ${JSON.stringify(script)}], {
+    encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(env.NODE_OPTIONS)} }
+  }, new RunBudget(0.025), process.pid);
+  process.stdout.write(JSON.stringify({ status: result.status, stdout: result.stdout, error: result.error && { code: result.error.code, message: result.error.message } }));
+} catch (error) {
+  process.stdout.write(JSON.stringify({ budget: error instanceof BudgetExceeded, message: error.message }));
+}`;
+  return spawnWithBudget(
+    process.execPath,
+    ["--input-type=module", "-e", analyzer],
+    { encoding: "utf8" },
+    new RunBudget(outerMinutes),
+  );
 }
 
 function assertCleanup(before: string): void {
@@ -202,16 +302,44 @@ describe.skipIf(!posix)("run budgets", () => {
 
   it("kills the whole group and waits for descendants before returning", () => {
     const start = performance.now();
-    expect(() =>
-      spawnWithBudget(
+    let result: ReturnType<typeof spawnWithBudget> | undefined;
+    let failure: unknown;
+    try {
+      result = spawnWithBudget(
         process.execPath,
         ["-e", sleeper(marker, false, true)],
         { encoding: "utf8" },
         new RunBudget(0.02),
-      ),
-    ).toThrow(BudgetExceeded);
+      );
+    } catch (error) {
+      failure = error;
+    }
+    if (result) {
+      const descendants = processes().map((pid) => {
+        if (!Number.isInteger(pid) || pid <= 1) return { pid, state: "invalid" };
+        try {
+          process.kill(pid, 0);
+          return { pid, state: "present" };
+        } catch (error) {
+          return { pid, state: (error as NodeJS.ErrnoException).code };
+        }
+      });
+      const diagnostic = `spawnWithBudget returned ${inspect({ result, descendants, termSeen: existsSync(`${marker}.term`) }, { depth: 4 })}`;
+      let artifactError: unknown;
+      if (process.env.SNIFF_SUPERVISION_DIAGNOSTIC_PATH) {
+        try {
+          writeFileSync(process.env.SNIFF_SUPERVISION_DIAGNOSTIC_PATH, `${diagnostic}\n`);
+        } catch (error) {
+          artifactError = error;
+        }
+      }
+      expect.fail(
+        artifactError ? `${diagnostic}\nArtifact write failed: ${artifactError}` : diagnostic,
+      );
+    }
+    expect(failure).toBeInstanceOf(BudgetExceeded);
     expect(performance.now() - start).toBeLessThan(10_000);
-    expect(readFileSync(`${marker}.term`, "utf8")).toBe("SIGTERM");
+    expect(existsSync(`${marker}.term`)).toBe(true);
     expectDead(processes(), 3);
   }, 15_000);
 
@@ -240,6 +368,42 @@ describe.skipIf(!posix)("run budgets", () => {
     expect(() =>
       spawnWithBudget(process.execPath, ["-e", script], { encoding: "utf8" }, new RunBudget(0.025)),
     ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("supervises ordinary commands and timeouts in a shared process group", () => {
+    const ordinary = runSharedSupervisor("process.stdout.write('shared')", process.env);
+    expect(ordinary.error).toBeUndefined();
+    expect(JSON.parse(ordinary.stdout)).toEqual({ status: 0, stdout: "shared" });
+
+    const timed = runSharedSupervisor(sleeper(marker, false, true), process.env);
+    expect(timed.error).toBeUndefined();
+    expect(JSON.parse(timed.stdout)).toEqual({
+      budget: true,
+      message: new BudgetExceeded().message,
+    });
+    expectDead(processes(), 3);
+  }, 15_000);
+
+  it("cleans descendants that detach from the analyzer process group", () => {
+    expect(() => runSharedSupervisor(sleeper(marker, true), process.env, 0.06)).toThrow(
+      BudgetExceeded,
+    );
+    expectDead(processes());
+  }, 15_000);
+
+  it("verifies known descendants individually if the non-Linux ps listing fails", () => {
+    const script = `${sleeper(marker, true)}\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(`${marker}.inspection`)}, ''), 400);`;
+    const result = spawnWithBudget(
+      process.execPath,
+      ["-e", script],
+      { encoding: "utf8", env: inspectionEnvironment("legacy-failure") },
+      new RunBudget(0.1),
+    );
+    expect(result.error).toMatchObject({
+      code: "ESUPERVISOR",
+      message: expect.stringContaining("Process cleanup may be incomplete"),
+    });
     expectDead(processes());
   }, 15_000);
 
@@ -280,17 +444,23 @@ describe.skipIf(!posix)("run budgets", () => {
     );
     expect(early.error).toMatchObject({
       code: "ESUPERVISOR",
-      message: "The analyzer process group is unavailable.",
+      message: expect.stringContaining("The analyzer process group is unavailable."),
     });
-    expect(() =>
-      spawnWithBudget(
-        process.execPath,
-        ["-e", "setInterval(() => {}, 1000)"],
-        { encoding: "utf8" },
-        new RunBudget(0.005),
-        process.pid + 1,
-      ),
-    ).toThrow("The analyzer process group is unavailable");
+    const blocked = spawnWithBudget(
+      process.execPath,
+      [
+        "-e",
+        `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started'); setInterval(() => {}, 1000)`,
+      ],
+      { encoding: "utf8" },
+      new RunBudget(0.05),
+      process.pid + 1,
+    );
+    expect(blocked.error).toMatchObject({
+      code: "ESUPERVISOR",
+      message: expect.stringContaining("Run the analyzer as its process-group leader"),
+    });
+    expect(existsSync(marker)).toBe(false);
   }, 15_000);
 
   it("enforces the deadline during git preflight", () => {
@@ -414,6 +584,125 @@ if (args.includes('worktree') && args.includes('add')) {
     },
     15_000,
   );
+});
+
+describe.skipIf(process.platform !== "linux")("Linux process inspection", () => {
+  it.each(["no-ps", "name", "vanished", "stale-malformed"])(
+    "runs ordinary commands without ps with %s process data",
+    (mode) => {
+      const result = spawnWithBudget(
+        process.execPath,
+        ["-e", "process.stdout.write('ok')"],
+        { encoding: "utf8", env: inspectionEnvironment(mode) },
+        new RunBudget(0.1),
+      );
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({ status: 0, stdout: "ok" });
+    },
+  );
+
+  it("kills detached descendants without ps even after their parent exits", () => {
+    const script = `${sleeper(marker, true)}\nsetTimeout(() => process.exit(0), 300);`;
+    expect(() =>
+      spawnWithBudget(
+        process.execPath,
+        ["-e", script],
+        { encoding: "utf8", env: inspectionEnvironment("no-ps") },
+        new RunBudget(0.03),
+      ),
+    ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("supervises ordinary commands and timeouts in a shared group without ps", () => {
+    const env = inspectionEnvironment("no-ps");
+    const ordinary = runSharedSupervisor("process.stdout.write('shared')", env);
+    expect(ordinary.error).toBeUndefined();
+    expect(JSON.parse(ordinary.stdout)).toEqual({ status: 0, stdout: "shared" });
+
+    const timed = runSharedSupervisor(sleeper(marker, false, true), env);
+    expect(timed.error).toBeUndefined();
+    expect(JSON.parse(timed.stdout)).toMatchObject({ budget: true });
+    expectDead(processes(), 3);
+  }, 15_000);
+
+  it("cleans shared-group descendants that detach from the analyzer group without ps", () => {
+    expect(() =>
+      runSharedSupervisor(sleeper(marker, true), inspectionEnvironment("no-ps"), 0.06),
+    ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("rechecks a shared-group PID's start identity before signaling it", () => {
+    const target = `${marker}.target`;
+    const script = `require('node:fs').writeFileSync(${JSON.stringify(target)}, String(process.pid)); setInterval(() => {}, 1000)`;
+    const result = runSharedSupervisor(script, inspectionEnvironment("reused"));
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(result.stdout)).toMatchObject({ budget: true });
+    expect(existsSync(`${marker}.signal`)).toBe(false);
+    expectDead([Number(readFileSync(target, "utf8"))], 1);
+  }, 15_000);
+
+  it("retains the ps inspection path on other POSIX platforms", () => {
+    const env = inspectionEnvironment("legacy-ps");
+    const ordinary = spawnWithBudget(
+      process.execPath,
+      ["-e", "process.stdout.write('ok')"],
+      { encoding: "utf8", env },
+      new RunBudget(0.1),
+    );
+    expect(ordinary.error).toBeUndefined();
+    expect(ordinary).toMatchObject({ status: 0, stdout: "ok" });
+    expect(existsSync(`${marker}.ps`)).toBe(true);
+    rmSync(`${marker}.ps`);
+
+    const shared = runSharedSupervisor("process.stdout.write('shared')", env);
+    expect(shared.error).toBeUndefined();
+    expect(JSON.parse(shared.stdout)).toEqual({ status: 0, stdout: "shared" });
+    expect(existsSync(`${marker}.ps`)).toBe(true);
+  }, 15_000);
+
+  it.each(["inaccessible", "entry-inaccessible", "malformed", "malformed-mount", "hidden"])(
+    "fails closed before starting commands when /proc is %s",
+    (mode) => {
+      const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`;
+      const env = inspectionEnvironment(mode);
+      const ordinary = spawnWithBudget(
+        process.execPath,
+        ["-e", script],
+        { encoding: "utf8", env },
+        new RunBudget(0.1),
+      );
+      expect(ordinary.error).toMatchObject({
+        code: "ESUPERVISOR",
+        message: expect.stringContaining("Mount a readable procfs"),
+      });
+      expect(existsSync(marker)).toBe(false);
+
+      const shared = runSharedSupervisor(script, env);
+      expect(shared.error).toBeUndefined();
+      expect(JSON.parse(shared.stdout)).toMatchObject({
+        error: { code: "ESUPERVISOR", message: expect.stringContaining("Mount a readable procfs") },
+      });
+      expect(existsSync(marker)).toBe(false);
+    },
+    15_000,
+  );
+
+  it("kills verified descendants and reports incomplete cleanup if inspection later fails", () => {
+    const script = `${sleeper(marker, true)}\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(`${marker}.inspection`)}, ''), 400);`;
+    const result = spawnWithBudget(
+      process.execPath,
+      ["-e", script],
+      { encoding: "utf8", env: inspectionEnvironment("late-failure") },
+      new RunBudget(0.1),
+    );
+    expect(result.error).toMatchObject({
+      code: "ESUPERVISOR",
+      message: expect.stringContaining("Process cleanup may be incomplete"),
+    });
+    expectDead(processes());
+  }, 15_000);
 });
 
 describe.skipIf(!posix)("--max-minutes CLI", () => {

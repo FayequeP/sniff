@@ -2,24 +2,24 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import {
   ASSERTION_CONTRACT,
   buildVerdict
-} from "./chunk-CV3GDCCJ.js";
+} from "./chunk-3KUE2SDK.js";
 import {
   rememberSourceTitles
-} from "./chunk-YVZDDFKO.js";
+} from "./chunk-3XQEVZTW.js";
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-XU6PEG7S.js";
+} from "./chunk-Q5AWEQJE.js";
 import {
   GitError,
   computeDiff,
   git
-} from "./chunk-USAXFH7X.js";
+} from "./chunk-XQ6A5YRK.js";
 import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-BLDJT6XW.js";
+} from "./chunk-I7JYABWS.js";
 import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
@@ -28,7 +28,7 @@ import {
   DEFAULT_MAX_MINUTES,
   RunBudget,
   spawnWithBudget
-} from "./chunk-2ISY3QXT.js";
+} from "./chunk-GDPUUGRM.js";
 import {
   parse,
   parseExpression
@@ -5590,6 +5590,7 @@ ${tail(probe)}`);
   });
   if (functions.length === 0) return result;
   const globs = [...new Set(functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
+  const selectedFiles = [...new Set(functions.map((fn) => fn.file))];
   const mutants = join7(projectDir, "mutants");
   const backup = join7(projectDir, BACKUP);
   if (lstatSync5(backup, { throwIfNoEntry: false })) {
@@ -5626,20 +5627,36 @@ ${tail(probe)}`);
       options.budget
     );
     if (run2.error) throw new Error(`could not start mutmut: ${run2.error.message}`);
+    const noMatch = run2.status === 1 && `${run2.stdout}${run2.stderr}`.includes(NO_MATCH);
+    if (run2.status !== 0 && !noMatch) {
+      throw new Error(`mutmut run exited with ${run2.status ?? run2.signal}:
+${tail(run2)}`);
+    }
     const mapRun = helper2(
       python,
       ["map", projectDir],
-      { files: [...new Set(functions.map((fn) => fn.file))], globs },
+      {
+        files: selectedFiles,
+        modules: Object.fromEntries(selectedFiles.map((path3) => [path3, mutmutModule(path3)])),
+        globs
+      },
       options.budget
     );
     if (mapRun.status !== 0)
       throw new Error(`sniff could not read mutmut's results:
 ${tail(mapRun)}`);
     const mapped = JSON.parse(mapRun.stdout);
-    const nothingMatched = run2.status === 1 && mapped.matched === 0 && `${run2.stdout}${run2.stderr}`.includes(NO_MATCH);
-    if (run2.status !== 0 && !nothingMatched) {
+    if (noMatch && mapped.matched !== 0) {
       throw new Error(`mutmut run exited with ${run2.status ?? run2.signal}:
 ${tail(run2)}`);
+    }
+    if (mapped.meta_files !== selectedFiles.length) {
+      throw new Error(
+        `mutmut did not write metadata for every selected file (found ${mapped.meta_files} of ${selectedFiles.length}; selected: ${selectedFiles.join(", ")})`
+      );
+    }
+    if (mapped.matched !== mapped.mutants.length) {
+      throw new Error("mutmut did not report results for every selected mutant");
     }
     records = mapped.mutants;
   } catch (error) {

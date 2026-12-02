@@ -2,7 +2,7 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-OYMCMUYA.js";
+} from "./chunk-PFXH6QJW.js";
 import "./chunk-WX5NAWU6.js";
 
 // ../cli/src/main.ts
@@ -29,7 +29,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-Z7DGHNK3.js");
+      const { runHook } = await import("./chunk-RH4ZTPKF.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -42,7 +42,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-VTAQ5DT3.js");
+      const { serveMcp } = await import("./chunk-KC3DNYSS.js");
       await serveMcp();
       return 0;
     } catch {
@@ -117,11 +117,11 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-BEDDH4T3.js"),
-    import("./chunk-KHRSSNL4.js"),
+    import("./chunk-W2ERASST.js"),
+    import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
-    import("./chunk-USGRD33B.js"),
-    import("./chunk-KHLZL7UN.js")
+    import("./chunk-7EW3ZPQ7.js"),
+    import("./chunk-M5GHAZA6.js")
   ]);
   const verdict = runCheck({
     cwd: process.cwd(),
