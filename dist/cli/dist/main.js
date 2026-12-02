@@ -11,6 +11,8 @@ var USAGE = `Usage:
   sniff check [--base <ref>] [--head <ref>] [--threshold <0-1>] [--max-minutes <minutes>]
               [--format json|text|markdown|prompt] [--no-mutation]
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
+  sniff guard --base <sha> --head <sha> --candidate <sha>
+              [--repository <owner/repo> --pull-request <number>] [--require-policy]
   sniff mcp
   sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
@@ -20,6 +22,9 @@ check   Compare the working tree (or --head) against its merge-base with --base
         On POSIX, the run budget defaults to 10 minutes; override it with --max-minutes.
         Weakening fails by default; engine concurrency is unchanged unless specified.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
+guard   Statically compare immutable Git snapshots; current findings are advisory only.
+        Run trusted Sniff before project installation or execution. Exit 0 on an
+        advisory scan and 2 on unverified input or error. The result is not protection.
 mcp     Serve the sniff_check tool over MCP stdio.
 hook    Run a Claude Code or Codex Stop hook; defaults to a one-minute budget.
 `;
@@ -29,7 +34,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-RH4ZTPKF.js");
+      const { runHook } = await import("./chunk-DVRRODRX.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -42,7 +47,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-KC3DNYSS.js");
+      const { serveMcp } = await import("./chunk-M7QGBRU6.js");
       await serveMcp();
       return 0;
     } catch {
@@ -51,6 +56,7 @@ async function run(argv) {
     }
   }
   try {
+    if (argv[0] === "guard") return await guard(argv.slice(1));
     return argv[0] === "check" ? await check(argv.slice(1)) : top(argv);
   } catch (error) {
     const code = String(error.code ?? "");
@@ -59,6 +65,39 @@ async function run(argv) {
 ${USAGE}`);
     return 2;
   }
+}
+async function guard(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      base: { type: "string" },
+      head: { type: "string" },
+      candidate: { type: "string" },
+      repository: { type: "string" },
+      "pull-request": { type: "string" },
+      "require-policy": { type: "boolean", default: false }
+    },
+    strict: true
+  });
+  if (!values.base || !values.head || !values.candidate) {
+    throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
+  }
+  const [{ runGate }, { serializeVerdict }] = await Promise.all([
+    import("./chunk-ZF4D5VCU.js"),
+    import("./chunk-NVVIYCCQ.js")
+  ]);
+  const verdict = runGate({
+    cwd: process.cwd(),
+    base: values.base,
+    head: values.head,
+    candidate: values.candidate,
+    repository: values.repository,
+    pullRequest: values["pull-request"] === void 0 ? void 0 : Number(values["pull-request"]),
+    requirePolicy: values["require-policy"]
+  });
+  process.stdout.write(`${serializeVerdict(verdict, 2)}
+`);
+  return EXIT_CODES[verdict.status];
 }
 function top(argv) {
   const { values } = parseArgs({
@@ -117,11 +156,11 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-W2ERASST.js"),
+    import("./chunk-TUUJJFC2.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),
-    import("./chunk-M5GHAZA6.js")
+    import("./chunk-NVVIYCCQ.js")
   ]);
   const verdict = runCheck({
     cwd: process.cwd(),
