@@ -5202,7 +5202,11 @@ ${tail(probe)}`);
     const mapRun = helper2(
       python,
       ["map", projectDir],
-      { files: selectedFiles, globs },
+      {
+        files: selectedFiles,
+        modules: Object.fromEntries(selectedFiles.map((path3) => [path3, mutmutModule(path3)])),
+        globs
+      },
       options.budget
     );
     if (mapRun.status !== 0)

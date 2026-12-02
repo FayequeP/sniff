@@ -215,7 +215,11 @@ export function runMutmut(options: MutmutOptions): EngineResult {
     const mapRun = helper(
       python,
       ["map", projectDir],
-      { files: selectedFiles, globs },
+      {
+        files: selectedFiles,
+        modules: Object.fromEntries(selectedFiles.map((path) => [path, mutmutModule(path)])),
+        globs,
+      },
       options.budget,
     );
     if (mapRun.status !== 0)
