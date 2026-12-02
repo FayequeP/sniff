@@ -19,7 +19,12 @@ it("keeps analysis read-only and uploads attempt-bound reports after failure", (
   );
   expect(workflow).toContain(`sniff-report-\${{ github.run_attempt }}-default`);
   expect(workflow).not.toMatch(/(?:checks|pull-requests|issues|id-token): write/);
-  expect(workflow).not.toContain("continue-on-error");
+  const [analysis, upload] = workflow.split(
+    "      - name: Upload report for the optional publisher",
+  );
+  expect(analysis).not.toContain("continue-on-error");
+  expect(upload).toContain("continue-on-error: true");
+  expect(workflow.match(/continue-on-error:/g)).toHaveLength(1);
 });
 
 it("starts a serialized write-token job only after the read-only PR guard", () => {

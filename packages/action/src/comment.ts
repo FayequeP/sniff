@@ -4,6 +4,7 @@ import * as github from "@actions/github";
 import { serializeVerdict, Verdict } from "@sniffci/cli/output";
 import { fromBufferPromise } from "yauzl";
 import { parseTrustedEvidence, renderGate } from "./gate.js";
+import { MAX_REPORT_BYTES } from "./report-limit.js";
 import { safeText } from "./safe-text.js";
 
 type Client = ReturnType<typeof github.getOctokit>;
@@ -22,7 +23,6 @@ type Report = { scope: string; verdict: Verdict | null };
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const MARKER = "<!-- sniff-pr-comment:v1 -->";
-const MAX_REPORT = 1024 * 1024;
 const MAX_ARCHIVE = 2 * 1024 * 1024;
 const MAX_COMMENT = 60_000;
 
@@ -96,6 +96,19 @@ export async function resolveSnapshot(
     !sameRepo(run.head_repository?.full_name, repo)
   )
     return null;
+  const associations = [event.pull_requests, run.pull_requests];
+  if (
+    associations.some(
+      (pulls) =>
+        pulls != null &&
+        (!Array.isArray(pulls) || pulls.length > 1 || pulls.some((pull) => !integer(pull?.number))),
+    )
+  )
+    return null;
+  const numbers = associations.flatMap((pulls) =>
+    Array.isArray(pulls) ? pulls.map((pull) => pull.number) : [],
+  );
+  if (numbers.length === 0 || numbers.some((number) => number !== numbers[0])) return null;
   const branch = event.head_branch;
   const pulls = await client.paginate(client.rest.pulls.list, {
     ...repo,
@@ -114,12 +127,7 @@ export async function resolveSnapshot(
   );
   if (matches.length !== 1) return null;
   const pr = matches[0];
-  if (!pr || !integer(pr.number)) return null;
-  if (
-    run.pull_requests?.length &&
-    (run.pull_requests.length !== 1 || run.pull_requests[0]?.number !== pr.number)
-  )
-    return null;
+  if (!pr || !integer(pr.number) || pr.number !== numbers[0]) return null;
   const runs = await client.paginate(client.rest.actions.listWorkflowRuns, {
     ...repo,
     workflow_id: allowedWorkflow.id,
@@ -154,7 +162,7 @@ export async function readArchive(buffer: Buffer): Promise<string> {
         (type !== 0 && type !== 0x8000) ||
         (entry.externalFileAttributes & 0x10) !== 0 ||
         entry.isEncrypted() ||
-        entry.uncompressedSize > MAX_REPORT ||
+        entry.uncompressedSize > MAX_REPORT_BYTES ||
         entry.compressedSize > MAX_ARCHIVE
       )
         throw new Error("Unexpected archive entry");
@@ -175,7 +183,7 @@ export async function readArchive(buffer: Buffer): Promise<string> {
       for await (const chunk of stream) {
         const bytes = Buffer.from(chunk as Uint8Array);
         length += bytes.length;
-        if (length > MAX_REPORT) {
+        if (length > MAX_REPORT_BYTES) {
           stream.destroy();
           throw new Error("Report too large");
         }
@@ -309,6 +317,7 @@ export function renderComment(
     }
     section.push(
       `Verdict: **${verdict.status}**`,
+      verdict.score.killRate === null ? "No mutants scored." : `Killed: ${verdict.score.killed}.`,
       `Surviving: ${verdict.score.survived}; uncovered: ${verdict.score.noCoverage}.`,
       "",
       "**Surviving or uncovered mutants**",
@@ -401,7 +410,7 @@ export async function runComment(operation: "comment-guard" | "comment-publish")
     if (!snapshot) {
       await core.summary
         .addRaw(
-          "Sniff comment skipped: the producer run is not a unique, current same-repository PR. Forks use the analysis job summary.\n",
+          "Sniff comment skipped: the producer run is not associated with a unique, current same-repository PR. Forks use the analysis job summary.\n",
         )
         .write();
       return;

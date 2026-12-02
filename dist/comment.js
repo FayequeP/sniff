@@ -1,5 +1,8 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  MAX_REPORT_BYTES
+} from "./cli/dist/chunk-I6JMYRS5.js";
+import {
   parseTrustedEvidence,
   renderGate,
   safeText
@@ -1369,7 +1372,6 @@ import { crc32 } from "node:zlib";
 var import_yauzl = __toESM(require_yauzl(), 1);
 var SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 var MARKER = "<!-- sniff-pr-comment:v1 -->";
-var MAX_REPORT = 1024 * 1024;
 var MAX_ARCHIVE = 2 * 1024 * 1024;
 var MAX_COMMENT = 6e4;
 function integer(value) {
@@ -1397,6 +1399,15 @@ async function resolveSnapshot(client, repo, eventName, payload, workflow) {
   ]);
   if (allowedWorkflow.id !== event.workflow_id || run.id !== event.id || run.workflow_id !== allowedWorkflow.id || run.run_attempt !== event.run_attempt || !integer(run.run_number) || run.event !== "pull_request" || run.status !== "completed" || ["cancelled", "skipped"].includes(run.conclusion ?? "") || run.head_sha !== event.head_sha || run.head_branch !== event.head_branch || !sameRepo(run.repository?.full_name, repo) || !sameRepo(run.head_repository?.full_name, repo))
     return null;
+  const associations = [event.pull_requests, run.pull_requests];
+  if (associations.some(
+    (pulls2) => pulls2 != null && (!Array.isArray(pulls2) || pulls2.length > 1 || pulls2.some((pull) => !integer(pull?.number)))
+  ))
+    return null;
+  const numbers = associations.flatMap(
+    (pulls2) => Array.isArray(pulls2) ? pulls2.map((pull) => pull.number) : []
+  );
+  if (numbers.length === 0 || numbers.some((number) => number !== numbers[0])) return null;
   const branch = event.head_branch;
   const pulls = await client.paginate(client.rest.pulls.list, {
     ...repo,
@@ -1409,9 +1420,7 @@ async function resolveSnapshot(client, repo, eventName, payload, workflow) {
   );
   if (matches.length !== 1) return null;
   const pr = matches[0];
-  if (!pr || !integer(pr.number)) return null;
-  if (run.pull_requests?.length && (run.pull_requests.length !== 1 || run.pull_requests[0]?.number !== pr.number))
-    return null;
+  if (!pr || !integer(pr.number) || pr.number !== numbers[0]) return null;
   const runs = await client.paginate(client.rest.actions.listWorkflowRuns, {
     ...repo,
     workflow_id: allowedWorkflow.id,
@@ -1440,7 +1449,7 @@ async function readArchive(buffer) {
     let result;
     for await (const entry of zip.eachEntry()) {
       const type = entry.externalFileAttributes >>> 16 & 61440;
-      if (entry.fileName !== "report.json" || type !== 0 && type !== 32768 || (entry.externalFileAttributes & 16) !== 0 || entry.isEncrypted() || entry.uncompressedSize > MAX_REPORT || entry.compressedSize > MAX_ARCHIVE)
+      if (entry.fileName !== "report.json" || type !== 0 && type !== 32768 || (entry.externalFileAttributes & 16) !== 0 || entry.isEncrypted() || entry.uncompressedSize > MAX_REPORT_BYTES || entry.compressedSize > MAX_ARCHIVE)
         throw new Error("Unexpected archive entry");
       const header = await zip.readLocalFileHeaderPromise(entry);
       if (!header.fileName.equals(Buffer.from("report.json")) || header.compressionMethod !== entry.compressionMethod || header.generalPurposeBitFlag !== entry.generalPurposeBitFlag || (entry.generalPurposeBitFlag & 8) === 0 && (header.crc32 !== entry.crc32 || header.compressedSize !== entry.compressedSize || header.uncompressedSize !== entry.uncompressedSize))
@@ -1451,7 +1460,7 @@ async function readArchive(buffer) {
       for await (const chunk of stream) {
         const bytes2 = Buffer.from(chunk);
         length += bytes2.length;
-        if (length > MAX_REPORT) {
+        if (length > MAX_REPORT_BYTES) {
           stream.destroy();
           throw new Error("Report too large");
         }
@@ -1551,6 +1560,7 @@ function renderComment(head, reports, snippets, gate = null) {
     }
     section.push(
       `Verdict: **${verdict.status}**`,
+      verdict.score.killRate === null ? "No mutants scored." : `Killed: ${verdict.score.killed}.`,
       `Surviving: ${verdict.score.survived}; uncovered: ${verdict.score.noCoverage}.`,
       "",
       "**Surviving or uncovered mutants**"
@@ -1626,7 +1636,7 @@ async function runComment(operation) {
     const snapshot = await resolve();
     if (!snapshot) {
       await summary.addRaw(
-        "Sniff comment skipped: the producer run is not a unique, current same-repository PR. Forks use the analysis job summary.\n"
+        "Sniff comment skipped: the producer run is not associated with a unique, current same-repository PR. Forks use the analysis job summary.\n"
       ).write();
       return;
     }

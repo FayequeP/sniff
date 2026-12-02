@@ -1,5 +1,8 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  MAX_REPORT_BYTES
+} from "./cli/dist/chunk-I6JMYRS5.js";
+import {
   Verdict,
   context,
   error,
@@ -263,13 +266,21 @@ async function run() {
     const runId = process.env.GITHUB_RUN_ID ?? "";
     const attempt = process.env.GITHUB_RUN_ATTEMPT ?? "";
     if (context.eventName === "pull_request" && typeof pr?.base?.sha === "string" && SHA.test(pr.base.sha) && base.toLowerCase() === pr.base.sha.toLowerCase() && /^[1-9]\d*$/.test(runId) && /^[1-9]\d*$/.test(attempt)) {
-      commentPath = join(outputDirectory, "report.json");
-      writeFileSync(
-        commentPath,
-        `${JSON.stringify({ schema: "sniff.comment/v1", runId, attempt, base: pr.base.sha, head, verdict })}
-`,
-        { mode: 384 }
-      );
+      try {
+        const report2 = `${JSON.stringify({ schema: "sniff.comment/v1", runId, attempt, base: pr.base.sha, head, verdict })}
+`;
+        if (Buffer.byteLength(report2) > MAX_REPORT_BYTES) {
+          warning("Sniff's optional PR report is too large; this scope will be incomplete.");
+        } else {
+          const path = join(outputDirectory, "report.json");
+          writeFileSync(path, report2, { mode: 384 });
+          commentPath = path;
+        }
+      } catch {
+        warning(
+          "Sniff could not create the optional PR report; this scope will be incomplete."
+        );
+      }
     }
     setOutput("status", verdict.status);
     setOutput("kill-rate", verdict.score.killRate ?? "");
