@@ -1,0 +1,103 @@
+{
+  "schema": "sniff.verdict/v1",
+  "tool": {
+    "name": "sniff",
+    "version": "1.0.0",
+    "engines": {}
+  },
+  "base": "f82311cf46c666d9d9c6591afc0f4328351e7c7f",
+  "head": "fbc906affa02020086eb06673fd51e44bb6fd1df",
+  "status": "fail",
+  "threshold": 0.8,
+  "score": {
+    "killed": 0,
+    "survived": 0,
+    "noCoverage": 0,
+    "excluded": 0,
+    "killRate": null
+  },
+  "mutants": [],
+  "weakening": [
+    {
+      "rule": "test_skipped",
+      "severity": "warning",
+      "file": "test/shipping.test.js",
+      "line": 8,
+      "test": "test/shipping.test.js › ships for free at the threshold",
+      "detail": "test.skip added; 1 existing test no longer run"
+    },
+    {
+      "rule": "test_skipped",
+      "severity": "error",
+      "file": "test/shipping.test.js",
+      "line": 8,
+      "test": "ships for free at the threshold",
+      "detail": "Previously passing test is skipped."
+    }
+  ],
+  "census": {
+    "assertionContract": {
+      "vitest": "expect",
+      "jest": "expect",
+      "pytest": "rewritten_assert",
+      "otherAssertions": "advisory_only",
+      "nullCount": "unobservable",
+      "nullCountWarning": "per_file",
+      "attribution": "static_runtime_corroboration",
+      "comparison": "positive_base_only"
+    },
+    "base": {
+      "tests": [
+        {
+          "file": "test/shipping.test.js",
+          "name": "charges shipping below the threshold",
+          "identity": "[\"charges shipping below the threshold\"]",
+          "status": "passed",
+          "assertions": 1,
+          "line": 4,
+          "runner": "vitest"
+        },
+        {
+          "file": "test/shipping.test.js",
+          "name": "ships for free at the threshold",
+          "identity": "[\"ships for free at the threshold\"]",
+          "status": "passed",
+          "assertions": 1,
+          "line": 8,
+          "runner": "vitest"
+        }
+      ],
+      "focused": [],
+      "state": "ok",
+      "reason": null
+    },
+    "head": {
+      "tests": [
+        {
+          "file": "test/shipping.test.js",
+          "name": "charges shipping below the threshold",
+          "identity": "[\"charges shipping below the threshold\"]",
+          "status": "passed",
+          "assertions": 1,
+          "line": 4,
+          "runner": "vitest"
+        },
+        {
+          "file": "test/shipping.test.js",
+          "name": "ships for free at the threshold",
+          "identity": "[\"ships for free at the threshold\"]",
+          "status": "skipped",
+          "assertions": null,
+          "line": 8,
+          "runner": "vitest"
+        }
+      ],
+      "focused": [],
+      "state": "ok",
+      "reason": null
+    }
+  },
+  "skipped": [],
+  "error": null,
+  "durationMs": 3915
+}
