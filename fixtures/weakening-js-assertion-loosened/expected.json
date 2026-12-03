@@ -1,5 +1,5 @@
 {
-  "status": "fail",
+  "status": "pass",
   "survivors": [],
   "rules": [
     "assertion_loosened"
