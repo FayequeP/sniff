@@ -1534,6 +1534,7 @@ Input: @sniffci/cli@1.0.1/src/gate-selection.ts
 Input: @sniffci/cli@1.0.1/src/gate-workflow.ts
 Input: @sniffci/cli@1.0.1/src/gate.ts
 Input: @sniffci/cli@1.0.1/src/hook.ts
+Input: @sniffci/cli@1.0.1/src/init.ts
 Input: @sniffci/cli@1.0.1/src/main.ts
 Input: @sniffci/cli@1.0.1/src/mcp.ts
 Input: @sniffci/cli@1.0.1/src/presentation.ts

@@ -8,6 +8,9 @@ const USAGE = `Usage:
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
+  sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest]
+             [--package-manager npm|pnpm|yarn|bun] [--python <path>] [--python-install <command>]
+             [--base <ref>] [--runs-on <label>] [--check]
   sniff mcp
   sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
@@ -20,6 +23,9 @@ check   Compare the working tree (or --head) against its merge-base with --base
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
         advisory scan and 2 on unverified input or error. The result is not protection.
+init    Detect the project, install the pinned mutation engine after consent, and write
+        the Sniff workflows pinned to a reviewed Action commit. --yes accepts only
+        unambiguous choices. Exit 0 set up, 1 first check failed, 2 stopped or error.
 mcp     Serve the sniff_check tool over MCP stdio.
 hook    Run a Claude Code or Codex Stop hook; defaults to a one-minute budget.
 `;
@@ -53,6 +59,7 @@ export async function run(argv: string[]): Promise<number> {
   }
   try {
     if (argv[0] === "guard") return await guard(argv.slice(1));
+    if (argv[0] === "init") return await init(argv.slice(1));
     return argv[0] === "check" ? await check(argv.slice(1)) : top(argv);
   } catch (error) {
     const code = String((error as { code?: unknown }).code ?? "");
@@ -93,6 +100,44 @@ async function guard(argv: string[]): Promise<number> {
   });
   process.stdout.write(`${serializeVerdict(verdict, 2)}\n`);
   return EXIT_CODES[verdict.status];
+}
+
+async function init(argv: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      yes: { type: "boolean", short: "y", default: false },
+      check: { type: "boolean", default: false },
+      workspace: { type: "string" },
+      runner: { type: "string" },
+      "package-manager": { type: "string" },
+      python: { type: "string" },
+      "python-install": { type: "string" },
+      base: { type: "string" },
+      "runs-on": { type: "string" },
+    },
+    strict: true,
+  });
+  if ("bun" in process.versions) {
+    process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
+    return 2;
+  }
+  const { defaultInitIO, runInit } = await import("./init.js");
+  return runInit(
+    {
+      cwd: process.cwd(),
+      yes: values.yes,
+      check: values.check,
+      workspace: values.workspace,
+      runner: values.runner,
+      packageManager: values["package-manager"],
+      python: values.python,
+      pythonInstall: values["python-install"],
+      base: values.base,
+      runsOn: values["runs-on"],
+    },
+    defaultInitIO(),
+  );
 }
 
 function top(argv: string[]): number {
