@@ -13,6 +13,9 @@ var USAGE = `Usage:
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
+  sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest]
+             [--package-manager npm|pnpm|yarn|bun] [--python <path>] [--python-install <command>]
+             [--base <ref>] [--runs-on <label>] [--check]
   sniff mcp
   sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
@@ -25,6 +28,9 @@ check   Compare the working tree (or --head) against its merge-base with --base
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
         advisory scan and 2 on unverified input or error. The result is not protection.
+init    Detect the project, install the pinned mutation engine after consent, and write
+        the Sniff workflows pinned to a reviewed Action commit. --yes accepts only
+        unambiguous choices. Exit 0 set up, 1 first check failed, 2 stopped or error.
 mcp     Serve the sniff_check tool over MCP stdio.
 hook    Run a Claude Code or Codex Stop hook; defaults to a one-minute budget.
 `;
@@ -34,7 +40,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-FNEFHVXM.js");
+      const { runHook } = await import("./chunk-A3SYJYH6.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -47,7 +53,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-BHRCLKBT.js");
+      const { serveMcp } = await import("./chunk-6GTCEYDN.js");
       await serveMcp();
       return 0;
     } catch {
@@ -57,6 +63,7 @@ async function run(argv) {
   }
   try {
     if (argv[0] === "guard") return await guard(argv.slice(1));
+    if (argv[0] === "init") return await init(argv.slice(1));
     return argv[0] === "check" ? await check(argv.slice(1)) : top(argv);
   } catch (error) {
     const code = String(error.code ?? "");
@@ -83,7 +90,7 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-U43YLAQH.js"),
+    import("./chunk-MKP4JCWR.js"),
     import("./chunk-I22OK76M.js")
   ]);
   const verdict = runGate({
@@ -98,6 +105,43 @@ async function guard(argv) {
   process.stdout.write(`${serializeVerdict(verdict, 2)}
 `);
   return EXIT_CODES[verdict.status];
+}
+async function init(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      yes: { type: "boolean", short: "y", default: false },
+      check: { type: "boolean", default: false },
+      workspace: { type: "string" },
+      runner: { type: "string" },
+      "package-manager": { type: "string" },
+      python: { type: "string" },
+      "python-install": { type: "string" },
+      base: { type: "string" },
+      "runs-on": { type: "string" }
+    },
+    strict: true
+  });
+  if ("bun" in process.versions) {
+    process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
+    return 2;
+  }
+  const { defaultInitIO, runInit } = await import("./chunk-6IXSAO2R.js");
+  return runInit(
+    {
+      cwd: process.cwd(),
+      yes: values.yes,
+      check: values.check,
+      workspace: values.workspace,
+      runner: values.runner,
+      packageManager: values["package-manager"],
+      python: values.python,
+      pythonInstall: values["python-install"],
+      base: values.base,
+      runsOn: values["runs-on"]
+    },
+    defaultInitIO()
+  );
 }
 function top(argv) {
   const { values } = parseArgs({
@@ -156,7 +200,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-5HX53GID.js"),
+    import("./chunk-742WSNA5.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),
