@@ -589,7 +589,7 @@ function planInit(options, io) {
     if (projectVenv) {
       interpreter = venvPython(projectVenv);
       const other = options.python ?? (active ? venvPython(active) : void 0);
-      if (other && resolve(other) !== resolve(interpreter) && (!existsSync(other) || realpathSync.native(other) !== realpathSync.native(interpreter))) {
+      if (other && resolve(other) !== resolve(interpreter) && (!existsSync(other) || !existsSync(interpreter) || realpathSync.native(other) !== realpathSync.native(interpreter))) {
         blockers.push(
           `${posixPath(root, projectVenv)} exists, and Sniff's pytest census always uses it, but ${other} was selected. Use that .venv (activate it) or remove it.`
         );
