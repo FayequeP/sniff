@@ -126,6 +126,7 @@ interface MatcherFact {
   position: number | null;
   dependencies: boolean;
   context: string | null;
+  line: number | null;
 }
 
 interface ParamGroup {
@@ -555,7 +556,21 @@ function testFindings(
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
       });
     }
-    const directLoosening = isDirectLoosening(before, after);
+    const loosening = isDirectLoosening(before, after);
+    const directLoosening = loosening?.strength ?? null;
+    if (losses && loosening?.sites && before.test.name === test.name) {
+      const [first, second] = loosening.sites;
+      if (first.line !== null && second.line !== null) {
+        losses.push({
+          baseFile: before.file,
+          file,
+          language: "py",
+          identity: test.name,
+          ...(test.params.length > 0 ? { parameterized: true } : {}),
+          loosened: { baseLine: first.line, line: second.line, testLine: test.line },
+        });
+      }
+    }
     if (directLoosening || (test.strict < before.test.strict && test.loose > before.test.loose)) {
       findings.push({
         rule: "assertion_loosened",
@@ -578,7 +593,10 @@ function testFindings(
   return findings;
 }
 
-function isDirectLoosening(before: Located, after: Located): "proven" | "possible" | null {
+function isDirectLoosening(
+  before: Located,
+  after: Located,
+): { strength: "proven" | "possible"; sites?: [MatcherFact, MatcherFact] } | null {
   const tests = [before.test, after.test];
   const certain =
     before.test.matchers.context === after.test.matchers.context &&
@@ -638,11 +656,11 @@ function isDirectLoosening(before: Located, after: Located): "proven" | "possibl
         first.position !== null &&
         first.position === second.position
       )
-        return "proven";
+        return { strength: "proven", sites: [first, second] };
       possible = true;
     }
   }
-  return possible ? "possible" : null;
+  return possible ? { strength: "possible" } : null;
 }
 
 function newItems(before: readonly string[], after: readonly string[]): string[] {

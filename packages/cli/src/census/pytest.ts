@@ -23,6 +23,7 @@ const reportSchema = z.object({
       status: z.enum(["passed", "failed", "skipped", "todo"]),
       assertions: z.number().int().nonnegative().nullable(),
       line: z.number().int().positive().nullable(),
+      sites: z.array(z.string()).nullable().optional(),
     }),
   ),
   focused: z.array(

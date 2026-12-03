@@ -6,4 +6,5 @@ export interface AssertionLossProof {
   parameterized?: boolean;
   baseRegistration?: { startLine: number; endLine: number };
   registration?: { startLine: number; endLine: number };
+  loosened?: { baseLine: number; line: number; testLine: number };
 }

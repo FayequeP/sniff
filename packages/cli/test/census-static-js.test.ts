@@ -125,11 +125,11 @@ function findings(verdict: Verdict, rule: string, severity: "warning" | "error")
 describe.each<Runner>(["vitest", "jest"])("%s static and runtime integration", (runner) => {
   describe.skipIf(!packages[runner])("real runner", { timeout: 120_000 }, () => {
     it.each<Mode>(["working", "fixed"])(
-      "blocks a proven matcher loosening with 1 → 1 runtime assertions (%s)",
+      "keeps a proven matcher loosening advisory without site evidence at 1 → 1 (%s)",
       (mode) => {
         const fixture = project(runner, standard, strict);
         const verdict = check(fixture, mode, standard, standard, loose);
-        expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
         expect(testCase(verdict, "base", standard)).toMatchObject({
           status: "passed",
           assertions: 1,
@@ -138,9 +138,10 @@ describe.each<Runner>(["vitest", "jest"])("%s static and runtime integration", (
           status: "passed",
           assertions: 1,
         });
-        expect(findings(verdict, "assertion_loosened", "error")).toContainEqual(
+        expect(findings(verdict, "assertion_loosened", "warning")).toContainEqual(
           expect.objectContaining({ file: standard, test: expect.stringContaining("subject") }),
         );
+        expect(findings(verdict, "assertion_loosened", "error")).toEqual([]);
         expect(verdict.weakening.some((finding) => finding.rule === "assertions_removed")).toBe(
           false,
         );

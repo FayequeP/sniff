@@ -70,7 +70,7 @@ export interface CensusResult {
 function wireRun(run: CensusRun): Census["base"] {
   return {
     ...run,
-    tests: run.tests.map(({ runner, ...test }) =>
+    tests: run.tests.map(({ runner, sites: _sites, ...test }) =>
       runner === "mocha" ? test : { ...test, ...(runner ? { runner } : {}) },
     ),
     focused: run.focused.map(({ runner, ...focus }) =>

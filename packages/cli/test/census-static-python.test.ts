@@ -635,6 +635,31 @@ def test_invoice():
     );
   });
 
+  it("never blocks a constant assertion rewritten as a truthiness check", () => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\n");
+    const before = "def test_constant():\n    assert 3 == 3\n";
+    repo.write("test_constant.py", before);
+    const base = repo.commit("base");
+    repo.write("test_constant.py", before.replace("assert 3 == 3", "assert 3"));
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "pass", error: null });
+    expect(result.weakening).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("keeps the census assertion sites out of the verdict", () => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\n");
+    const before = "def test_invoice():\n    value = 2\n    assert value == 2\n";
+    repo.write("test_invoice.py", before);
+    const base = repo.commit("base");
+    repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(JSON.stringify(result.census)).not.toContain("sites");
+  });
+
   it("blocks with an unchanged conftest and loaded pytest plugin", () => {
     repo = createRepo();
     repo.write("pytest.ini", "[pytest]\naddopts = -q\n");

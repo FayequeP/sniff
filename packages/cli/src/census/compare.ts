@@ -222,6 +222,10 @@ export function compareCensus(
 ): WeakeningFinding[] {
   const { old, current, ambiguous, destination } = matches;
   const findings = countWarnings(base, head, matches);
+  const corroborated = new Set<AssertionLossProof>();
+  const pytestName = (proof: AssertionLossProof, name: string) =>
+    name === proof.identity ||
+    (proof.parameterized === true && name.startsWith(`${proof.identity}[`) && name.endsWith("]"));
   const finding = (
     rule: WeakeningFinding["rule"],
     test: CensusCase,
@@ -246,7 +250,8 @@ export function compareCensus(
             identity(candidate) === identity(test),
         ).length === 1;
       const proofMatches = losses.filter((proof) => {
-        if (proof.baseFile !== before.file || proof.file !== after.file) return false;
+        if (proof.loosened || proof.baseFile !== before.file || proof.file !== after.file)
+          return false;
         if (proof.language === "js") {
           if (proof.parameterized) {
             const within = (
@@ -274,14 +279,37 @@ export function compareCensus(
           );
         }
         if (before.runner !== "pytest" || after.runner !== "pytest") return false;
-        const nameMatches = (name: string) =>
-          name === proof.identity ||
-          (proof.parameterized === true &&
-            name.startsWith(`${proof.identity}[`) &&
-            name.endsWith("]"));
-        return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
+        return pytestName(proof, before.name) && before.name === after.name;
       });
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
+      for (const proof of losses) {
+        const site = proof.loosened;
+        if (
+          !site ||
+          corroborated.has(proof) ||
+          proof.baseFile !== before.file ||
+          proof.file !== after.file ||
+          before.runner !== "pytest" ||
+          after.runner !== "pytest" ||
+          before.name !== after.name ||
+          !pytestName(proof, before.name) ||
+          !unique(base, before) ||
+          !unique(head, after) ||
+          !before.sites?.includes(`${proof.baseFile}:${site.baseLine}`) ||
+          !after.sites?.includes(`${proof.file}:${site.line}`)
+        )
+          continue;
+        corroborated.add(proof);
+        findings.push({
+          rule: "assertion_loosened",
+          severity: "error",
+          file: proof.file,
+          line: site.testLine,
+          test: `${proof.file}::${proof.identity}`,
+          detail:
+            "An equality assertion was replaced by a weaker direct check of the same expression, and the census observed both the base and head assertions pass in this test.",
+        });
+      }
       if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss
           ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${
