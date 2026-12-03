@@ -414,18 +414,23 @@ export function runCheck(options: CheckOptions): Verdict {
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
     weakening: [
-      ...staticFindings.filter(
-        (finding) =>
-          !compared.some(
-            (corroborated) =>
-              corroborated.rule === "assertion_loosened" &&
-              finding.rule === "assertion_loosened" &&
-              corroborated.file === finding.file &&
-              corroborated.line === finding.line &&
-              corroborated.test === finding.test,
-          ),
+      ...staticFindings.map((finding) =>
+        finding.rule === "assertion_loosened" &&
+        compared.some(
+          (corroborated) =>
+            corroborated.rule === "assertion_loosened" &&
+            corroborated.file === finding.file &&
+            corroborated.line === finding.line &&
+            corroborated.test === finding.test,
+        )
+          ? {
+              ...finding,
+              severity: "error" as const,
+              detail: `${finding.detail}; the census observed both the base and head assertions pass in this test`,
+            }
+          : finding,
       ),
-      ...compared,
+      ...compared.filter((finding) => finding.rule !== "assertion_loosened"),
     ],
     census: census?.census,
     error:
