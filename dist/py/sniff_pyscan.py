@@ -227,8 +227,6 @@ def assertion_counts(fn):
         if isinstance(node, ast.Assert):
             total += 1
             test = node.test
-            if constant_expression(test):
-                continue
             if isinstance(test, ast.Compare):
                 if any(isinstance(op, STRICT_OPS) for op in test.ops):
                     strict += 1
@@ -249,8 +247,6 @@ def assertion_counts(fn):
                     strict += 1
             elif last.startswith("assert") or last == "fail":
                 total += 1
-                if node.args and constant_expression(node.args[0]):
-                    continue
                 if last in STRICT_METHODS:
                     strict += 1
                 elif last in LOOSE_METHODS:
@@ -263,17 +259,9 @@ def assertion_counts(fn):
     return total, strict, loose
 
 
-def constant_expression(node):
-    return not any(isinstance(child, ast.Name) for child in ast.walk(node))
-
-
 def matcher(test):
-    if constant_expression(test):
-        return test, "other"
     if isinstance(test, ast.Compare):
         subject = test.left
-        if constant_expression(subject):
-            return subject, "other"
         if len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
             expected = test.comparators[0]
             if isinstance(expected, ast.Constant) and expected.value is not None:
@@ -310,8 +298,6 @@ def method_matcher(call):
     ):
         return None
     subject = call.args[0]
-    if constant_expression(subject):
-        return subject, "other"
     name = call.func.attr
     plain = not any(isinstance(arg, ast.Starred) for arg in call.args) and all(
         keyword.arg == "msg" for keyword in call.keywords
