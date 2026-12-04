@@ -300,13 +300,12 @@ describe("Vitest runtime census", () => {
     p.write("script.test.js", `import { test } from 'vitest'; test('case', () => {});`);
     p.write("other.test.js", `import { test } from 'vitest'; test('other', () => {});`);
     p.write("suite.mjs", "export default { test: { include: ['other.test.js'] } };\n");
-    p.write("tsconfig.json", '{ "compilerOptions": { "strict": true } }\n');
     p.write(
       "package.json",
       JSON.stringify({
         type: "module",
         scripts: {
-          test: "npm run lint && vitest run --coverage --reporter=dot",
+          test: "vitest run --coverage --reporter=dot && npm run lint",
           lint: "tsc --noEmit",
         },
       }),
@@ -848,15 +847,19 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
       "jest script",
       "jest -t case",
       "jest --config missing.cjs",
+      "npm run lint && jest --maxWorkers=2",
     ]) {
-      p.write("package.json", JSON.stringify({ type: "commonjs", scripts: { test: script } }));
+      p.write(
+        "package.json",
+        JSON.stringify({ type: "commonjs", scripts: { test: script, lint: "eslint ." } }),
+      );
       expect(p.census("script.test.cjs").state).toBe("unverified");
     }
     for (const script of [
       "jest",
       "jest --runInBand",
       "jest --coverage --ci --verbose",
-      "npm run lint && jest --maxWorkers=2",
+      "jest --maxWorkers=2 && npm run lint",
     ]) {
       p.write(
         "package.json",
