@@ -3,27 +3,22 @@ import {
   GateTamperEvidence,
   Verdict,
   context,
-  getInput,
   getOctokit,
-  serializeVerdict,
+  serializeVerdict
+} from "./chunk-W3APGVB2.js";
+import {
+  getInput,
+  safeText,
   setOutput,
   summary,
   warning
-} from "./chunk-XJ34U7CP.js";
+} from "./chunk-7C4LA67W.js";
 
 // src/gate.ts
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-// src/safe-text.ts
-function safeText(value) {
-  const chars = Array.from(value);
-  return `${chars.slice(0, 300).join("")}${chars.length > 300 ? "\u2026" : ""}`.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/@/g, "@\u200B").replace(/[\\`*_{}[\]()#+.!|~:/-]/g, "\\$&");
-}
-
-// src/gate.ts
 var SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 var validator = GateTamperEvidence;
 var SAFE_DETAILS = /* @__PURE__ */ new Set([
@@ -237,7 +232,6 @@ async function runGate(cli) {
 }
 
 export {
-  safeText,
   parseTrustedEvidence,
   renderGate,
   runGate

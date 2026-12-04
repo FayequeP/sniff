@@ -285,9 +285,18 @@ describe("separate deletion routing", () => {
     const update = vi.fn().mockResolvedValue({});
     const client = { rest: { checks: { update } } } as unknown as Parameters<typeof updateCheck>[0];
     const report = { items: [], omitted: 0 };
-    await updateCheck(client, { owner: "o", repo: "r" }, 1, verdict, "gate", report, "pass", "_routed_\n\n");
+    await updateCheck(
+      client,
+      { owner: "o", repo: "r" },
+      1,
+      verdict,
+      "gate",
+      report,
+      "pass",
+      "_routed_\n\n",
+    );
     await updateCheck(client, { owner: "o", repo: "r" }, 1, verdict, "gate", report);
-    const [[separate], [inline]] = update.mock.calls;
+    const [separate, inline] = update.mock.calls.map(([call]) => call);
     expect(verdict.status).toBe("fail");
     expect(separate.conclusion).toBe("success");
     expect(inline.conclusion).toBe("failure");

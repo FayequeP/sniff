@@ -4,20 +4,22 @@ import {
 } from "./cli/dist/chunk-I6JMYRS5.js";
 import {
   parseTrustedEvidence,
-  renderGate,
-  safeText
-} from "./cli/dist/chunk-AHCKG4N2.js";
+  renderGate
+} from "./cli/dist/chunk-6MV5TZ3P.js";
 import {
   Verdict,
   context,
-  getInput,
   getOctokit,
-  serializeVerdict,
+  serializeVerdict
+} from "./cli/dist/chunk-W3APGVB2.js";
+import "./cli/dist/chunk-EBUMQO4B.js";
+import {
+  getInput,
+  safeText,
   setOutput,
   summary,
   warning
-} from "./cli/dist/chunk-XJ34U7CP.js";
-import "./cli/dist/chunk-EBUMQO4B.js";
+} from "./cli/dist/chunk-7C4LA67W.js";
 import {
   __commonJS,
   __require,

@@ -3,19 +3,24 @@ import {
   MAX_REPORT_BYTES
 } from "./cli/dist/chunk-I6JMYRS5.js";
 import {
+  waivableDeletions
+} from "./cli/dist/chunk-JR3BGQIG.js";
+import {
   Verdict,
   context,
-  error,
-  getInput,
   getOctokit,
   renderMarkdown,
-  serializeVerdict,
+  serializeVerdict
+} from "./cli/dist/chunk-W3APGVB2.js";
+import "./cli/dist/chunk-EBUMQO4B.js";
+import {
+  error,
+  getInput,
   setFailed,
   setOutput,
   summary,
   warning
-} from "./cli/dist/chunk-XJ34U7CP.js";
-import "./cli/dist/chunk-EBUMQO4B.js";
+} from "./cli/dist/chunk-7C4LA67W.js";
 import "./cli/dist/chunk-WX5NAWU6.js";
 
 // src/run.ts
@@ -132,11 +137,11 @@ function annotations(verdict, cwd, head) {
   }
   return { items, omitted };
 }
-async function updateCheck(octokit, repository, checkRunId, verdict, mode, report) {
+async function updateCheck(octokit, repository, checkRunId, verdict, mode, report, routed = verdict.status, routing = "") {
   const title = `Sniff: ${verdict.status} \xB7 ${verdict.score.survived} surviving mutants`;
-  const note = report.omitted ? `_${report.omitted} annotations omitted; see the findings below and the complete verdict artifact._
+  const note = `${routing}${report.omitted ? `_${report.omitted} annotations omitted; see the findings below and the complete verdict artifact._
 
-` : "";
+` : ""}`;
   const summary2 = renderMarkdown(verdict);
   const safeSummary = note ? `${note}${Buffer.from(summary2).subarray(0, Math.max(0, LIMIT - Buffer.byteLength(note) - 4)).toString("utf8").replace(/\uFFFD$/, "")}` : summary2;
   const output = { title, summary: safeSummary, text: checkText(verdict) };
@@ -145,7 +150,7 @@ async function updateCheck(octokit, repository, checkRunId, verdict, mode, repor
     await octokit.rest.checks.update({
       ...repository,
       check_run_id: checkRunId,
-      ...index === count - 1 ? { conclusion: conclusion(verdict.status, mode), status: "completed" } : { status: "in_progress" },
+      ...index === count - 1 ? { conclusion: conclusion(routed, mode), status: "completed" } : { status: "in_progress" },
       output: { ...output, annotations: report.items.slice(index * 50, (index + 1) * 50) }
     });
   }
@@ -164,7 +169,8 @@ async function run() {
     const concurrency = getInput("concurrency");
     const token = getInput("token", { required: reporting === "checks" });
     const directory = getInput("working-directory") || ".";
-    if (!Number.isFinite(Number(threshold)) || Number(threshold) < 0 || Number(threshold) > 1 || !["true", "false"].includes(failOnWeakening) || !["gate", "advisory"].includes(mode) || !["checks", "summary"].includes(reporting) || !Number.isFinite(Number(maxMinutes)) || Number(maxMinutes) <= 0 || concurrency !== "" && (!/^[1-9]\d*$/.test(concurrency) || !Number.isSafeInteger(Number(concurrency)))) {
+    const deletions = getInput("deletions") || "inline";
+    if (!["inline", "separate"].includes(deletions) || !Number.isFinite(Number(threshold)) || Number(threshold) < 0 || Number(threshold) > 1 || !["true", "false"].includes(failOnWeakening) || !["gate", "advisory"].includes(mode) || !["checks", "summary"].includes(reporting) || !Number.isFinite(Number(maxMinutes)) || Number(maxMinutes) <= 0 || concurrency !== "" && (!/^[1-9]\d*$/.test(concurrency) || !Number.isSafeInteger(Number(concurrency)))) {
       throw new Error("Invalid Action inputs");
     }
     if (context.eventName === "pull_request_target") {
@@ -287,9 +293,19 @@ async function run() {
     setOutput("verdict-path", verdictPath);
     setOutput("comment-path", commentPath);
     setOutput("check-run-id", checkRunId ?? "");
+    const waived = deletions === "separate" ? waivableDeletions(verdict) : null;
+    const routed = waived ? "pass" : verdict.status;
+    setOutput("deletion-count", waived?.length ?? 0);
+    setOutput(
+      "deletion-findings",
+      JSON.stringify({ version: 1, head: head.toLowerCase(), findings: waived ?? [] })
+    );
+    const note = waived ? `_${waived.length} blocking test deletions are reported by the separate **Sniff test deletions** check._
+
+` : "";
     const report = annotations(verdict, cwd, head);
     if (fallback) {
-      await summary.addRaw(renderMarkdown(verdict)).write();
+      await summary.addRaw(`${note}${renderMarkdown(verdict)}`).write();
       let warnings = 0;
       let failures = 0;
       for (const item of report.items) {
@@ -306,10 +322,12 @@ async function run() {
         checkRunId,
         verdict,
         mode,
-        report
+        report,
+        routed,
+        note
       );
     }
-    if (conclusion(verdict.status, mode) === "failure") {
+    if (conclusion(routed, mode) === "failure") {
       setFailed("Sniff reported a failing or incomplete verdict.");
     }
   } catch {
@@ -318,6 +336,8 @@ async function run() {
     setOutput("verdict-path", "");
     setOutput("comment-path", "");
     setOutput("check-run-id", checkRunId ?? "");
+    setOutput("deletion-count", "");
+    setOutput("deletion-findings", "");
     if (octokit && repository && checkRunId !== void 0) {
       try {
         await octokit.rest.checks.update({

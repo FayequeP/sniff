@@ -6,7 +6,11 @@ import { safeText } from "./safe-text.js";
 export type Deletion = { id: string; rule: string; file: string; test: string | null };
 
 const DELETION_RULES = new Set(["test_deleted", "test_file_deleted"]);
-const UNVERIFIED_RULES = new Set(["census_unverified", "weakening_unverified", "test_parse_failed"]);
+const UNVERIFIED_RULES = new Set([
+  "census_unverified",
+  "weakening_unverified",
+  "test_parse_failed",
+]);
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const ID = /^[0-9a-f]{16}$/;
 export const MAX_DELETIONS = 100;
@@ -77,7 +81,9 @@ function parseFindings(text: string): { head: string; findings: Deletion[] } | n
       );
     });
     const ids = new Set(findings.map((item) => (item as Deletion).id));
-    return valid && ids.size === findings.length ? { head, findings: findings as Deletion[] } : null;
+    return valid && ids.size === findings.length
+      ? { head, findings: findings as Deletion[] }
+      : null;
   } catch {
     return null;
   }
@@ -98,12 +104,16 @@ export function evaluateDeletionGate(
   if (!parsed || count !== String(parsed.findings.length)) {
     return {
       pass: false,
-      summary: "Sniff test deletions failed because the analysis job's deletion outputs are missing or malformed. Set `deletions: separate` on the Sniff step and pass its `deletion-count` and `deletion-findings` outputs.\n",
+      summary:
+        "Sniff test deletions failed because the analysis job's deletion outputs are missing or malformed. Set `deletions: separate` on the Sniff step and pass its `deletion-count` and `deletion-findings` outputs.\n",
     };
   }
   const { head, findings } = parsed;
   if (findings.length === 0) {
-    return { pass: true, summary: `Sniff found no blocking test deletions at head \`${head.slice(0, 7)}\`.\n` };
+    return {
+      pass: true,
+      summary: `Sniff found no blocking test deletions at head \`${head.slice(0, 7)}\`.\n`,
+    };
   }
   const rows = findings.map(
     (item) =>

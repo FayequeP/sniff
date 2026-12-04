@@ -24,7 +24,7 @@ A finding ID is the first 16 hex characters of SHA-256 over `sniff.deletion/v1`,
 
 ## Accepting deletions
 
-Make **both** checks required in **separate** rulesets. Only the deletion ruleset has a bypass list, so a bypass there can't waive anything else. A maintainer on that list reviews the **Sniff test deletions** summary and chooses **Merge → Merge without waiting for requirements (bypass rules)**. GitHub enforces that choice at merge time on the current head and records who bypassed, when and at which SHA, under **Settings → Rules → Insights** (filter *Bypassed*, export CSV). Any new push re-runs both checks.
+Make **both** checks required in **separate** rulesets. Only the deletion ruleset has a bypass list, so a bypass there can't waive anything else. A maintainer on that list reviews the **Sniff test deletions** summary and chooses **Merge → Merge without waiting for requirements (bypass rules)**. GitHub enforces that choice at merge time on the current head and records who bypassed, when and at which SHA, under **Settings → Rules → Insights** (filter _Bypassed_, export CSV). Any new push re-runs both checks.
 
 A bypass accepts every deletion listed at that head. To accept only some of them, restore the others first.
 
@@ -71,9 +71,7 @@ Create it under **Settings → Rules → Rulesets → New branch ruleset**, or m
   "target": "branch",
   "enforcement": "active",
   "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
-  "bypass_actors": [
-    { "actor_type": "Team", "actor_id": 1234567, "bypass_mode": "pull_request" }
-  ],
+  "bypass_actors": [{ "actor_type": "Team", "actor_id": 1234567, "bypass_mode": "pull_request" }],
   "rules": [
     {
       "type": "required_status_checks",
