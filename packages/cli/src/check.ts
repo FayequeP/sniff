@@ -9,7 +9,13 @@ import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { rememberSourceTitles } from "./source-titles.js";
-import { ASSERTION_CONTRACT, buildVerdict, type Verdict, type VerdictInput } from "./verdict.js";
+import {
+  ASSERTION_CONTRACT,
+  buildVerdict,
+  type Skipped,
+  type Verdict,
+  type VerdictInput,
+} from "./verdict.js";
 import type { AssertionLossProof } from "./weakening/assertion-loss.js";
 import { jsWeakening } from "./weakening/js.js";
 import {
@@ -186,6 +192,7 @@ export function runCheck(options: CheckOptions): Verdict {
   }
 
   let census: ReturnType<typeof runCensus>;
+  let uncollected: Skipped[] = [];
   let stryker: ReturnType<typeof runStryker> | undefined;
   let mutmut: ReturnType<typeof runMutmut> | undefined;
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
@@ -238,6 +245,22 @@ export function runCheck(options: CheckOptions): Verdict {
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
         budget,
       });
+      if (!census) {
+        uncollected = diff.files
+          .filter(
+            (file) =>
+              (file.status !== "D" && classify(file.path)?.role === "test") ||
+              (file.status !== "A" && classifyBase(file.oldPath ?? file.path)?.role === "test"),
+          )
+          .map((file) => ({
+            file: file.path,
+            lines: file.ranges.flatMap(({ start, end }) =>
+              Array.from({ length: end - start + 1 }, (_, i) => start + i),
+            ),
+            reason:
+              "The project's test runner does not collect this test file, so Sniff did not run it.",
+          }));
+      }
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       const diagnostic = `Test census could not be verified: ${(error as Error).message}`;
@@ -413,7 +436,7 @@ export function runCheck(options: CheckOptions): Verdict {
       excluded: total("excluded"),
     },
     mutants: results.flatMap((result) => result.mutants),
-    skipped: results.flatMap((result) => result.skipped),
+    skipped: [...uncollected, ...results.flatMap((result) => result.skipped)],
     weakening: [...staticFindings, ...compared],
     census: census?.census,
     error:

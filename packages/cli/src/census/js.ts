@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { type CensusFacts, scanCensusFacts } from "../weakening/js.js";
@@ -429,6 +430,10 @@ function runJest(
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
+  if (config.success && config.data.configs.length > 1)
+    return unverified(
+      `Jest configuration defines ${config.data.configs.length} projects; the census supports a single Jest project`,
+    );
   if (!config.success || config.data.configs.length !== 1)
     return unverified("Jest project configuration is unsupported");
   if (!/^(?:29|30)\./.test(config.data.version))
@@ -518,8 +523,17 @@ function runJest(
   for (const file of report.data.testResults) {
     const key = createHash("sha256").update(file.name).digest("hex");
     const observationPath = path.join(directory, `${key}.json`);
-    if (!existsSync(observationPath))
-      return unverified("Jest Circus focus instrumentation did not run");
+    if (!existsSync(observationPath)) {
+      const failure = stripVTControlCharacters(file.message ?? "")
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith("●"));
+      return unverified(
+        failure
+          ? `Jest could not run ${path.relative(cwd, file.name).replaceAll("\\", "/")}: ${failure.slice(0, 300)}`
+          : "Jest Circus focus instrumentation did not run",
+      );
+    }
     const observation = jestObservation.safeParse(readJson(observationPath));
     if (
       !observation.success ||

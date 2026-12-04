@@ -78,7 +78,7 @@ The default output has `schema: "sniff.verdict/v1"`. The checked-in [JSON Schema
 
 The required top-level fields are `schema`, `tool` (name, version, and engine versions), `base`, `head`, `status`, `threshold`, `score`, `mutants`, `weakening`, `skipped`, `error`, and `durationMs`; `census` is optional. `base` and `head` can be null when a run cannot resolve them, and `error` is null when there is no error. The schema defines the field types and allowed values.
 
-`status` is `pass`, `fail`, `skipped`, `error`, or `budget_exceeded`. `score` contains `killed`, `survived`, `noCoverage`, `excluded`, and `killRate`: the rate is `killed / (killed + survived + noCoverage)`, or null when there are no scored mutants; excluded mutants do not enter the denominator. `mutants` describes surviving or uncovered mutants, `weakening` holds findings with severity, and `skipped` records work the engines could not assess. A passing verdict can have a null kill rate, so inspect the score and skipped entries rather than assuming mutation testing ran.
+`status` is `pass`, `fail`, `skipped`, `error`, or `budget_exceeded`. `score` contains `killed`, `survived`, `noCoverage`, `excluded`, and `killRate`: the rate is `killed / (killed + survived + noCoverage)`, or null when there are no scored mutants; excluded mutants do not enter the denominator. `mutants` describes surviving or uncovered mutants, `weakening` holds findings with severity, and `skipped` records work Sniff could not assess, including changed test files that the project's test runner does not collect. A passing verdict can have a null kill rate, so inspect the score and skipped entries rather than assuming mutation testing ran.
 
 ## Runtime test census
 
