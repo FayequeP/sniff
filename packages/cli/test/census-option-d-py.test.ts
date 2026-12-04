@@ -441,10 +441,14 @@ def test_value(value):
     "preserves the separate #7 matcher proof when runtime counts are equal (%s)",
     (mode) => {
       repo = createRepo();
-      const before = "def reading():\n    return 2\ndef test_value():\n    assert len([0] * reading()) == 2\n";
+      const before =
+        "def reading():\n    return 2\ndef test_value():\n    assert len([0] * reading()) == 2\n";
       repo.write(testFile, before);
       const base = repo.commit("base");
-      repo.write(testFile, before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"));
+      repo.write(
+        testFile,
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       const result = check(repo, base, mode);
       expect(result).toMatchObject({ status: "fail", error: null });
       expectCounts(result, "test_value", 1, 1);
