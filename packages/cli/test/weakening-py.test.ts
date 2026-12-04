@@ -356,11 +356,12 @@ class CartCase(unittest.TestCase):
   });
 
   it.each([
-    ["bare assert", "assert value() == 2", "assert value()"],
-    ["is not None", "assert value() == 2", "assert value() is not None"],
-    ["unittest truthiness", "self.assertEqual(value(), 0.25)", "self.assertTrue(value())"],
+    ["bare assert", "assert len(value()) == 2", "assert len(value())"],
+    ["is not None", "assert len(value()) == 2", "assert len(value()) is not None"],
+    ["f-string", 'assert f"{value()}" == "ab"', 'assert f"{value()}"'],
+    ["unittest truthiness", "self.assertEqual(len(value()), 2)", "self.assertTrue(len(value()))"],
   ])("reports a direct same-subject %s replacement as an error", (_, before, after) => {
-    const source = `import unittest\n\ndef value():\n    return 2\n\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        ${before}\n`;
+    const source = `import unittest\n\ndef value():\n    return "ab"\n\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        ${before}\n`;
     const result = analyzePython([test(source, source.replace(before, after))]);
     expect(result.error).toBeNull();
     expect(result.findings).toContainEqual(
@@ -497,8 +498,9 @@ class CartCase(unittest.TestCase):
   });
 
   it("recognizes a direct assertion after a guaranteed constant setup", () => {
-    const before = "def test_value():\n    value = 2\n    assert value == 2\n";
-    const after = "def test_value():\n    value = 2\n    assert value\n";
+    const before =
+      'def reading():\n    return "ab"\ndef test_value():\n    value = 2\n    assert len(reading()) == 2\n';
+    const after = before.replace("assert len(reading()) == 2", "assert len(reading())");
     const result = analyzePython([test(before, after)]);
     expect(result.error).toBeNull();
     expect(result.findings).toContainEqual(
@@ -508,19 +510,63 @@ class CartCase(unittest.TestCase):
 
   it("recognizes an unchanged same-module literal pytest fixture", () => {
     const before =
-      "import pytest\n@pytest.fixture\ndef value():\n    return 2\ndef test_value(value):\n    assert value == 2\n";
-    const after = before.replace("assert value == 2", "assert value");
+      'import pytest\n@pytest.fixture\ndef value():\n    return 2\ndef test_value(value):\n    assert f"{value}" == "2"\n';
+    const after = before.replace('assert f"{value}" == "2"', 'assert f"{value}"');
     const result = analyzePython([test(before, after)]);
     expect(result.findings).toContainEqual(
       expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
     );
   });
 
+  it.each([
+    [
+      "a boolean helper compared with True",
+      "def ready():\n    return True\ndef test_value():\n    assert ready() == True\n",
+      "assert ready() == True",
+      "assert ready()",
+    ],
+    [
+      "an overloaded equality subject",
+      "class Anything:\n    def __eq__(self, other):\n        return True\ndef make():\n    return Anything()\ndef test_value():\n    assert make() == 3\n",
+      "assert make() == 3",
+      "assert make()",
+    ],
+    [
+      "len of a constant local",
+      'def test_value():\n    value = "ab"\n    assert len(value) == 2\n',
+      "assert len(value) == 2",
+      "assert len(value)",
+    ],
+    [
+      "a shadowed len",
+      'def len(value):\n    return 2\ndef reading():\n    return "ab"\ndef test_value():\n    assert len(reading()) == 2\n',
+      "assert len(reading()) == 2",
+      "assert len(reading())",
+    ],
+  ])("keeps %s advisory because its operand domain is unproven", (_, before, from, to) => {
+    const result = analyzePython([test(before, before.replace(from, to))]);
+    expect(result.error).toBeNull();
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("does not report a constant arithmetic rewrite as a loosening", () => {
+    const before = "def test_value():\n    assert 2 + 2 == 4\n";
+    const result = analyzePython([
+      test(before, before.replace("assert 2 + 2 == 4", "assert 2 + 2")),
+    ]);
+    expect(result.error).toBeNull();
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened" }),
+    );
+  });
+
   it("preserves a direct proof when another test only changes inert literals", () => {
     const before =
-      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    assert 1 == 1\n";
+      'def reading():\n    return "ab"\ndef test_value():\n    assert len(reading()) == 2\ndef test_other():\n    assert 1 == 1\n';
     const after = before
-      .replace("assert reading() == 2", "assert reading()")
+      .replace("assert len(reading()) == 2", "assert len(reading())")
       .replace("1 == 1", "2 == 2");
     const result = analyzePython([test(before, after)]);
     expect(result.findings).toContainEqual(
@@ -535,8 +581,8 @@ class CartCase(unittest.TestCase):
   it.each([
     [
       "changed same-module helper",
-      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n",
-      "def reading():\n    return True\ndef test_value():\n    assert reading()\n",
+      "def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n",
+      "def reading():\n    return True\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "changed module value",
@@ -545,8 +591,8 @@ class CartCase(unittest.TestCase):
     ],
     [
       "changed other test-class helper",
-      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return 2\n    def test_value(self):\n        assert reading() == 2\n",
-      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return True\n    def test_value(self):\n        assert reading()\n",
+      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return 2\n    def test_value(self):\n        assert len(reading()) == 2\n",
+      "def reading():\n    return 2\nclass TestInvoice:\n    def helper(self):\n        return True\n    def test_value(self):\n        assert len(reading())\n",
     ],
     [
       "changed self helper",
@@ -560,48 +606,48 @@ class CartCase(unittest.TestCase):
     ],
     [
       "imported helper",
-      "from helpers import reading\ndef test_value():\n    assert reading() == 2\n",
-      "from helpers import reading\ndef test_value():\n    assert reading()\n",
+      "from helpers import reading\ndef test_value():\n    assert len(reading()) == 2\n",
+      "from helpers import reading\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "unresolved helper",
-      "def test_value():\n    assert reading() == 2\n",
-      "def test_value():\n    assert reading()\n",
+      "def test_value():\n    assert len(reading()) == 2\n",
+      "def test_value():\n    assert len(reading())\n",
     ],
     [
       "fixture-supplied helper",
-      "def test_value(reading):\n    assert reading() == 2\n",
-      "def test_value(reading):\n    assert reading()\n",
+      "def test_value(reading):\n    assert len(reading()) == 2\n",
+      "def test_value(reading):\n    assert len(reading())\n",
     ],
     [
       "ambiguous rebinding",
-      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert reading() == 2\n",
-      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert reading()\n",
+      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert len(reading()) == 2\n",
+      "def reading():\n    return 2\nreading = other\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "wildcard import",
-      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n",
-      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert reading()\n",
+      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n",
+      "from helpers import *\ndef reading():\n    return 2\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "transitively imported helper",
-      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert reading() == 2\n",
-      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert reading()\n",
+      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert len(reading()) == 2\n",
+      "from helpers import price\ndef reading():\n    return price()\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "unknown file read",
-      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert reading() == 2\n",
-      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert reading()\n",
+      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert len(reading()) == 2\n",
+      "def reading():\n    return int(open('price.txt').read())\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "unknown operating-system call",
-      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert reading() == 2\n",
-      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert reading()\n",
+      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert len(reading()) == 2\n",
+      "import os\ndef reading():\n    return os.system('price')\ndef test_value():\n    assert len(reading())\n",
     ],
     [
       "changed sibling test with side effects",
-      "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    update(1)\n",
-      "def reading():\n    return 2\ndef test_value():\n    assert reading()\ndef test_other():\n    update(2)\n",
+      "def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\ndef test_other():\n    update(1)\n",
+      "def reading():\n    return 2\ndef test_value():\n    assert len(reading())\ndef test_other():\n    update(2)\n",
     ],
   ])("keeps %s advisory", (_, before, after) => {
     const result = analyzePython([test(before, after)]);
@@ -632,10 +678,13 @@ class CartCase(unittest.TestCase):
 
   it.each([
     [
-      "assert reading() == 2\n    assert reading() == 2\n    assert other()",
-      "assert reading()\n    assert reading() == 2\n    assert other() == 2",
+      "assert len(reading()) == 2\n    assert len(reading()) == 2\n    assert other()",
+      "assert len(reading())\n    assert len(reading()) == 2\n    assert other() == 2",
     ],
-    ["assert reading() == 2\n    assert reading()", "assert reading()\n    assert reading() == 2"],
+    [
+      "assert len(reading()) == 2\n    assert len(reading())",
+      "assert len(reading())\n    assert len(reading()) == 2",
+    ],
   ])(
     "keeps an ambiguous duplicate matcher advisory when aggregate counts are unchanged",
     (old, current) => {
@@ -677,7 +726,7 @@ class CartCase(unittest.TestCase):
     try {
       const read =
         scenario === "unknown read with changed source" ? "int(open('value.txt').read())" : "2";
-      const before = `def reading():\n    return ${read}\ndef test_value():\n    assert reading() == 2\n`;
+      const before = `def reading():\n    return ${read}\ndef test_value():\n    assert len(reading()) == 2\n`;
       project.write(PATH, before);
       project.write("other.py", "VALUE = 2\n");
       project.write("test_helpers.py", "VALUE = 2\n");
@@ -708,7 +757,7 @@ class CartCase(unittest.TestCase):
       if (scenario === "unchanged user startup hook with changed source")
         project.write("usercustomize.py", "VALUE = 2\n");
       const base = project.commit("base");
-      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
       if (scenario === "changed collected Python helper")
         project.write("test_helpers.py", "VALUE = 3\n");
       else if (scenario === "changed binary data") project.write("data.bin", Buffer.from([0, 3]));
@@ -772,11 +821,11 @@ class CartCase(unittest.TestCase):
           : scenario === "aliased dynamic import"
             ? "from importlib import import_module as load_module\n"
             : "";
-      const before = `${prefix}def price():\n    return 2\ndef reading():\n${imported}\ndef test_value():\n    assert reading() == 2\n`;
+      const before = `${prefix}def price():\n    return 2\ndef reading():\n${imported}\ndef test_value():\n    assert len(reading()) == 2\n`;
       project.write(PATH, before);
       project.write("values.py", "def price():\n    return 2\n");
       const base = project.commit("base");
-      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
       project.write("values.py", "def price():\n    return True\n");
       const head = mode === "fixed" ? project.commit("head") : undefined;
       const diff = computeDiff({ cwd: project.dir, base, head });
@@ -817,7 +866,7 @@ class CartCase(unittest.TestCase):
     try {
       const declaration =
         registration === "test-module declaration" ? 'pytest_plugins = ("helper_plugin",)\n' : "";
-      const before = `${declaration}def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n`;
+      const before = `${declaration}def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n`;
       project.write(PATH, before);
       project.write("helper_plugin.py", "VALUE = 2\n");
       project.write("other.py", "VALUE = 2\n");
@@ -836,7 +885,7 @@ class CartCase(unittest.TestCase):
         );
       }
       const base = project.commit("base");
-      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
       project.write(changed === "plugin" ? "helper_plugin.py" : "other.py", "VALUE = 3\n");
       const head = mode === "fixed" ? project.commit("head") : undefined;
       const diff = computeDiff({ cwd: project.dir, base, head });
@@ -885,13 +934,13 @@ class CartCase(unittest.TestCase):
       const project = createRepo();
       try {
         const before =
-          "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\n";
+          "def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n";
         project.write(PATH, before);
         project.write(conftest, `pytest_plugins = ${declaration}\n`);
         project.write("support_a.py", "VALUE = 2\n");
         project.write("support_b.py", "VALUE = 2\n");
         const base = project.commit("base");
-        project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+        project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
         project.write(`${changed}.py`, "VALUE = 3\n");
         const diff = computeDiff({ cwd: project.dir, base });
         const result = pythonWeakening({
@@ -919,13 +968,14 @@ class CartCase(unittest.TestCase):
   it("blocks alongside an unrelated changed Python file with a PEP 263 encoding", () => {
     const project = createRepo();
     try {
-      const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+      const before =
+        "def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n";
       const encoded = (version: number) =>
         Buffer.from(`# coding: latin-1\nVALUE = "café ${version}"\n`, "latin1");
       project.write(PATH, before);
       project.write("other.py", encoded(2));
       const base = project.commit("base");
-      project.write(PATH, before.replace("assert value == 2", "assert value"));
+      project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
       project.write("other.py", encoded(3));
       const parsed = spawnSync(
         "python3",
@@ -966,7 +1016,7 @@ class CartCase(unittest.TestCase):
       try {
         const source = (value: string, matcher: string) =>
           Buffer.from(
-            `# coding: latin-1\ndef reading():\n    return len("${value}") + 1\ndef test_value():\n    assert reading()${matcher}\n`,
+            `# coding: latin-1\ndef reading():\n    return "${value}" + "x"\ndef test_value():\n    assert len(reading())${matcher}\n`,
             "latin1",
           );
         const before = source("é", " == 2");
@@ -1015,10 +1065,10 @@ class CartCase(unittest.TestCase):
     const project = createRepo();
     try {
       const before =
-        "from missing_firstparty import reading\ndef test_value():\n    assert reading() == 2\n";
+        "from missing_firstparty import reading\ndef test_value():\n    assert len(reading()) == 2\n";
       project.write(PATH, before);
       const base = project.commit("base");
-      project.write(PATH, before.replace("assert reading() == 2", "assert reading()"));
+      project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
       const diff = computeDiff({ cwd: project.dir, base });
       const result = pythonWeakening({
         root: project.dir,
@@ -1051,7 +1101,8 @@ class CartCase(unittest.TestCase):
   ] as const)("keeps a matcher advisory for changed %s", (scenario) => {
     const project = createRepo();
     try {
-      const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+      const before =
+        "def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n";
       project.write(PATH, before);
       project.write("first.txt", "2\n");
       project.write("second.txt", "3\n");
@@ -1060,7 +1111,7 @@ class CartCase(unittest.TestCase):
         symlinkSync("first.txt", join(project.dir, "opaque.py"));
       if (scenario === "invalid Python") project.write("opaque.py", "VALUE = 2\n");
       const base = project.commit("base");
-      project.write(PATH, before.replace("assert value == 2", "assert value"));
+      project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
       if (scenario === "tracked binary Python" || scenario === "untracked binary Python") {
         project.write("opaque.py", Buffer.from([0, 3]));
       } else if (scenario === "tracked Python symlink" || scenario === "untracked Python symlink") {
@@ -1099,11 +1150,12 @@ class CartCase(unittest.TestCase):
       const project = createRepo();
       const file = join(project.dir, "opaque.py");
       try {
-        const before = "def test_value():\n    value = 2\n    assert value == 2\n";
+        const before =
+          "def reading():\n    return 2\ndef test_value():\n    assert len(reading()) == 2\n";
         project.write(PATH, before);
         project.write("opaque.py", "VALUE = 2\n");
         const base = project.commit("base");
-        project.write(PATH, before.replace("assert value == 2", "assert value"));
+        project.write(PATH, before.replace("assert len(reading()) == 2", "assert len(reading())"));
         project.write("opaque.py", "VALUE = 3\n");
         const diff = computeDiff({ cwd: project.dir, base });
         expect(diff.changedPaths).toContain("opaque.py");
