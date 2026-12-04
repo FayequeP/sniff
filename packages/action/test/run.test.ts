@@ -271,3 +271,28 @@ describe("Action result presentation", () => {
     expect(update.mock.calls[0]?.[0]).toMatchObject({ conclusion: "neutral", status: "completed" });
   });
 });
+
+describe("separate deletion routing", () => {
+  it("completes the analysis check as success without changing the verdict text", async () => {
+    const verdict = buildVerdict({
+      base: "a".repeat(40),
+      head: "a".repeat(40),
+      weakening: [
+        { rule: "test_deleted", severity: "error", file: "t.js", line: 1, test: "x", detail: "d" },
+      ],
+      durationMs: 1,
+    });
+    const update = vi.fn().mockResolvedValue({});
+    const client = { rest: { checks: { update } } } as unknown as Parameters<typeof updateCheck>[0];
+    const report = { items: [], omitted: 0 };
+    await updateCheck(client, { owner: "o", repo: "r" }, 1, verdict, "gate", report, "pass", "_routed_\n\n");
+    await updateCheck(client, { owner: "o", repo: "r" }, 1, verdict, "gate", report);
+    const [[separate], [inline]] = update.mock.calls;
+    expect(verdict.status).toBe("fail");
+    expect(separate.conclusion).toBe("success");
+    expect(inline.conclusion).toBe("failure");
+    expect(separate.output.text).toBe(inline.output.text);
+    expect(separate.output.text).toBe(checkText(verdict));
+    expect(separate.output.summary.startsWith("_routed_")).toBe(true);
+  });
+});
