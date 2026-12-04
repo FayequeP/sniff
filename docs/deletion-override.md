@@ -33,7 +33,7 @@ So protect the workflows independently:
 - Add a CODEOWNERS entry such as `/.github/workflows/ @your-org/maintainers` together with `.sniff-policy.json` and `CODEOWNERS` itself.
 - Set `"require_code_owner_review": true` in Ruleset 1, which nobody can bypass, so workflow changes need a code owner's review.
 
-Without that protection, treat the deletion summary as advisory evidence.
+Without that protection, treat the deletion summary as advisory evidence. **Sniff deletion evidence** checks only that the manifest is well-formed and bound to the current PR head. It doesn't show that the analysis which produced the manifest was truthful. A deployment therefore needs the workflow protected independently and both rulesets active.
 
 ## Accepting deletions
 
