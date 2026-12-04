@@ -1074,7 +1074,9 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     );
     expect(p.census("docblock.test.cjs")).toMatchObject({
       state: "unverified",
-      reason: "Jest Circus focus instrumentation did not run",
+      reason: expect.stringMatching(
+        /^Jest ran (?:.*\/)?docblock\.test\.cjs in another test environment, such as one selected with @jest-environment/,
+      ),
     });
   }, 30_000);
 
