@@ -262,6 +262,8 @@ def assertion_counts(fn):
 def matcher(test):
     if isinstance(test, ast.Compare):
         subject = test.left
+        if isinstance(subject, ast.Constant):
+            return subject, "other"
         if len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
             expected = test.comparators[0]
             if isinstance(expected, ast.Constant) and expected.value is not None:
@@ -298,6 +300,8 @@ def method_matcher(call):
     ):
         return None
     subject = call.args[0]
+    if isinstance(subject, ast.Constant):
+        return subject, "other"
     name = call.func.attr
     plain = not any(isinstance(arg, ast.Starred) for arg in call.args) and all(
         keyword.arg == "msg" for keyword in call.keywords
@@ -848,7 +852,7 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
         not owner.decorator_list and not owner.keywords and (not owner.bases or method_safe)
     )
 
-    def add(subject, kind, position=None, method=False):
+    def add(subject, kind, position=None, method=False, line=None):
         dump = ast.dump(subject, include_attributes=False)
         if dump not in dependency_cache:
             dependency_cache[dump] = owner_safe and subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dynamic, setup_names)
@@ -857,19 +861,20 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
             "subject": hashlib.sha256(dump.encode()).hexdigest(), "kind": kind,
             "position": fact_position, "context": context,
             "dependencies": dependency_cache[dump] and (not method or method_safe),
+            "line": line,
         })
 
     for node in ast.walk(fn):
         if isinstance(node, ast.Assert):
             subject, kind = matcher(node.test)
-            add(subject, kind, direct.get(id(node)))
+            add(subject, kind, direct.get(id(node)), line=node.lineno)
             for child in ast.walk(node.test):
                 if child is not node.test and isinstance(child, ast.Compare):
                     add(child.left, "other")
         elif isinstance(node, ast.Call):
             fact = method_matcher(node)
             if fact:
-                add(fact[0], fact[1], direct.get(id(node)), method=True)
+                add(fact[0], fact[1], direct.get(id(node)), method=True, line=node.lineno)
                 for arg in node.args:
                     for child in ast.walk(arg):
                         if isinstance(child, ast.Compare):
