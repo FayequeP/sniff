@@ -115,7 +115,54 @@ describe("test script classifier", () => {
     });
     expect(resolve("npm run unit -- --rootDir packages", { unit: "jest --ci" })).toEqual({
       runner: "jest",
+      ci: true,
       root: "packages",
+      projects: [],
+    });
+  });
+
+  it.each([
+    [
+      { test: "npm run unit", preunit: "node prepare.cjs", unit: "mocha" },
+      "`preunit` lifecycle script",
+    ],
+    [
+      { test: "vitest", pretest: "node scripts/generate-fixtures.js" },
+      "`pretest` lifecycle script",
+    ],
+    [{ test: "jest", posttest: "eslint ." }, "`posttest` lifecycle script"],
+    [{ test: "tsc -p tsconfig.json && mocha" }, "runs `tsc` without `--noEmit` before the tests"],
+    [{ test: "tsup && vitest" }, "runs `tsup` before the tests"],
+    [{ test: "prettier --write . && vitest" }, "runs `prettier --write .` before the tests"],
+    [{ test: "run-p build test:unit", build: "tsup", "test:unit": "vitest" }, "in parallel"],
+    [{ test: "./scripts/vitest" }, "`./scripts/vitest` by path"],
+    [{ test: "npm run unit --config=alt.cjs", unit: "jest" }, "to npm without `--`"],
+    [{ test: "npm exec jest --config alt.cjs" }, "without `--`"],
+    [{ test: "pnpm run unit -- --config=alt.cjs", unit: "jest" }, "`--` to pnpm"],
+    [{ test: "jest --ci=false" }, "`--ci=false` to jest"],
+  ])("refuses steps that can change what the project's run observes: %j", (scripts, reason) => {
+    const result = resolveTestScript(scripts);
+    expect(result).toHaveProperty("reason");
+    expect((result as { reason: string }).reason).toContain(reason);
+  });
+
+  it("forwards npm arguments only after the separator and keeps steps after the runner", () => {
+    expect(resolveTestScript({ test: "npm run unit -- --config=alt.cjs", unit: "jest" })).toEqual({
+      runner: "jest",
+      config: "alt.cjs",
+      projects: [],
+    });
+    expect(resolveTestScript({ test: "jest && tsc -p tsconfig.json && tsup" })).toEqual({
+      runner: "jest",
+      projects: [],
+    });
+    expect(resolveTestScript({ test: "tsc --noEmit && node_modules/.bin/vitest run" })).toEqual({
+      runner: "vitest",
+      projects: [],
+    });
+    expect(resolveTestScript({ test: "jest --ci" })).toEqual({
+      runner: "jest",
+      ci: true,
       projects: [],
     });
   });

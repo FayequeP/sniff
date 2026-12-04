@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runPytestCensus } from "../src/census/pytest.js";
@@ -691,6 +691,52 @@ def test_plain():
     }
   });
 
+  it("fails the run when a test's subprocess can import from the original checkout", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    for (const side of ["original", "snapshot"]) {
+      projectFile(`${side}/src/app_settings.py`, "MODE = 'standard'\n");
+    }
+    projectFile("addons/app_settings.py", "MODE = 'compat'\n");
+    projectFile("snapshot/pytest.ini", "[pytest]\n");
+    projectFile(
+      "snapshot/test_feature.py",
+      `import subprocess, sys
+
+import pytest
+
+
+def test_feature():
+    mode = subprocess.check_output([sys.executable, "-c", "from app_settings import MODE; print(MODE)"], text=True).strip()
+    if mode == "compat":
+        pytest.skip("not available with compat settings")
+    assert mode == "standard"
+`,
+    );
+    const census = (source: string) => {
+      const previous = process.env.PYTHONPATH;
+      process.env.PYTHONPATH = [join(root, "addons"), join(root, source)].join(delimiter);
+      try {
+        return runPytestCensus({
+          root: join(root, "snapshot"),
+          cwd: join(root, "snapshot"),
+          originRoot: join(root, "original"),
+          files: ["test_feature.py"],
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PYTHONPATH;
+        else process.env.PYTHONPATH = previous;
+      }
+    };
+    expect(census("snapshot/src")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "test_feature", status: "skipped" }],
+    });
+    expect(census("original/src")).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+    });
+  });
+
   it("imports an editable install from the snapshot and rejects code only the dirty checkout has", (context) => {
     root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
     const origin = join(root, "original");
@@ -765,22 +811,9 @@ def test_plain():
       'import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, "-c", "import census_editable; assert census_editable.VALUE == \'snapshot\'"], check=True)\n',
     );
     expect(runPytestCensus(request)).toMatchObject({
-      state: "ok",
-      tests: [{ name: "test_child", status: "passed", assertions: null }],
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
     });
-    for (const call of [
-      '[sys.executable, "-I", "-c", "pass"]',
-      '[sys.executable, "-c", "pass"], env={}',
-    ]) {
-      projectFile(
-        "snapshot/project/tests/test_example.py",
-        `import subprocess, sys\n\ndef test_child():\n    subprocess.run(${call}, check=True)\n`,
-      );
-      expect(runPytestCensus(request)).toMatchObject({
-        state: "unverified",
-        reason: expect.stringMatching(/points (?:it|Python) at the snapshot/),
-      });
-    }
 
     projectFile(
       "snapshot/project/tests/test_example.py",
