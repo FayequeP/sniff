@@ -1524,6 +1524,7 @@ Input: @sniffci/cli@1.0.1/src/census/js-attribution.ts
 Input: @sniffci/cli@1.0.1/src/census/js.ts
 Input: @sniffci/cli@1.0.1/src/census/mocha.ts
 Input: @sniffci/cli@1.0.1/src/census/pytest.ts
+Input: @sniffci/cli@1.0.1/src/census/script.ts
 Input: @sniffci/cli@1.0.1/src/check.ts
 Input: @sniffci/cli@1.0.1/src/classify.ts
 Input: @sniffci/cli@1.0.1/src/diff.ts

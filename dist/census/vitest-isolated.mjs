@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export async function createIsolatedVitest(runner, scratch, viteOptions = {}) {
+export async function createIsolatedVitest(runner, scratch, viteOptions = {}, cliOptions = {}) {
   const problem = () => {
     throw new Error("Vitest caches could not be isolated");
   };
@@ -33,6 +33,7 @@ export async function createIsolatedVitest(runner, scratch, viteOptions = {}) {
     problem();
   }
   const options = {
+    ...cliOptions,
     watch: false,
     reporters: [],
     allowOnly: true,
@@ -47,12 +48,15 @@ export async function createIsolatedVitest(runner, scratch, viteOptions = {}) {
     const files = ["vitest.config", "vite.config"].flatMap((name) =>
       [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`),
     );
+    const root = resolve(cliOptions.root ?? ".");
     const configured =
       typeof viteOptions.configFile === "string"
         ? resolve(viteOptions.configFile)
         : viteOptions.configFile === false
           ? undefined
-          : files.map((file) => resolve(file)).find(existsSync);
+          : typeof cliOptions.config === "string"
+            ? resolve(root, cliOptions.config)
+            : files.map((file) => resolve(root, file)).find(existsSync);
     let commonjs = Boolean(configured && /\.(?:cjs|cts)$/.test(configured));
     if (configured?.endsWith(".js")) {
       commonjs = true;
