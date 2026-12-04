@@ -13,7 +13,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
-import { isPlainScript, resolveTestScript } from "./script.js";
+import { isPlainScript, readProjectFile, resolveTestScript } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const mochaReport = z.object({
@@ -75,7 +75,7 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
   if (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined) {
     throw new Error("Mocha pretest or posttest scripts cannot be verified");
   }
-  const script = resolveTestScript(manifest.scripts);
+  const script = resolveTestScript(manifest.scripts, readProjectFile(cwd));
   if (!script) throw new Error("The project has no Mocha test script");
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== "mocha")

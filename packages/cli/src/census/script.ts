@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { z } from "zod";
 
 export type ScriptRunner = "vitest" | "jest" | "mocha";
@@ -14,26 +14,84 @@ export interface TestScript {
 }
 
 type Scripts = Record<string, unknown>;
-type Leaf = { runner: ScriptRunner; args: string[] } | { tool: string; prepares?: string };
+type ReadFile = (file: string) => string | undefined;
+type Leaf =
+  | { runner: ScriptRunner; args: string[] }
+  | { tool: string; readOnly: boolean; tsconfig?: string };
 
 const MAX_DEPTH = 5;
-const CHECKERS = new Set([
+interface ToolSpec {
+  subcommands?: string[];
+  requires?: string[];
+  booleans: string[];
+  values: string[];
+  positional: boolean;
+  tsconfig?: boolean;
+}
+
+const TYPECHECK: ToolSpec = {
+  requires: ["--noEmit"],
+  booleans: ["--noEmit", "--pretty", "--skipLibCheck"],
+  values: ["-p", "--project"],
+  positional: false,
+  tsconfig: true,
+};
+const READ_ONLY: Record<string, ToolSpec> = {
+  eslint: {
+    booleans: [
+      "--quiet",
+      "--report-unused-disable-directives",
+      "--no-error-on-unmatched-pattern",
+      "--color",
+      "--no-color",
+    ],
+    values: ["--max-warnings", "--ext", "-f", "--format"],
+    positional: true,
+  },
+  tsc: TYPECHECK,
+  "vue-tsc": TYPECHECK,
+  prettier: {
+    requires: ["--check", "-c", "--list-different", "-l"],
+    booleans: [
+      "--check",
+      "-c",
+      "--list-different",
+      "-l",
+      "--ignore-unknown",
+      "-u",
+      "--no-error-on-unmatched-pattern",
+    ],
+    values: ["--log-level"],
+    positional: true,
+  },
+  biome: {
+    subcommands: ["check", "lint", "ci"],
+    booleans: ["--error-on-warnings", "--no-errors-on-unmatched"],
+    values: ["--diagnostic-level", "--max-diagnostics", "--reporter"],
+    positional: true,
+  },
+  oxlint: {
+    booleans: ["--deny-warnings", "--quiet"],
+    values: ["-f", "--format"],
+    positional: true,
+  },
+  oxfmt: {
+    requires: ["--check", "--list-different"],
+    booleans: ["--check", "--list-different"],
+    values: [],
+    positional: true,
+  },
+};
+const TOOLS = new Set([
+  ...Object.keys(READ_ONLY),
   "tsd",
   "tstyche",
-  "eslint",
-  "oxlint",
-  "biome",
-  "prettier",
   "dprint",
-  "oxfmt",
   "stylelint",
   "publint",
   "attw",
   "knip",
   "flow",
-]);
-const TYPECHECKERS = new Set(["tsc", "vue-tsc"]);
-const PREPARERS = new Set([
   "rollup",
   "tsup",
   "tsdown",
@@ -44,7 +102,6 @@ const PREPARERS = new Set([
   "rimraf",
   "shx",
 ]);
-const WRITE_FLAGS = new Set(["--write", "-w", "--fix", "--apply", "--apply-unsafe", "--unsafe"]);
 const UNSUPPORTED: Record<string, string | null> = {
   node: "--test",
   tsx: "--test",
@@ -243,10 +300,11 @@ function classify(scripts: Scripts, step: string[], depth: number, seen: string[
   const reference = (name: string | undefined, rest: string[]) => {
     if (!name || name.startsWith("-"))
       refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
-    const names =
-      name?.startsWith("/") && name.endsWith("/") && (name?.length ?? 0) > 2
-        ? matchScripts(scripts, name as string, "regex")
-        : [name as string];
+    const pattern =
+      command === "pnpm" && name?.startsWith("/") && name.endsWith("/") && (name?.length ?? 0) > 2;
+    if (pattern && typeof scripts[name as string] === "string")
+      refuse(`refers to \`${name}\`, which pnpm could read as a script name or a pattern`);
+    const names = pattern ? matchScripts(scripts, name as string, "regex") : [name as string];
     return expand(scripts, names, rest, depth, seen);
   };
   const silent = (rest: string[]) => {
@@ -297,9 +355,9 @@ function classify(scripts: Scripts, step: string[], depth: number, seen: string[
       seen,
     );
     const parallel = command === "run-p" || args.includes("-p") || args.includes("--parallel");
-    const prepared = leaves.find((leaf) => "tool" in leaf && leaf.prepares);
-    if (parallel && prepared && "prepares" in prepared && leaves.some((leaf) => "runner" in leaf))
-      refuse(`${prepared.prepares} in parallel, which can prepare files the tests read`);
+    const other = leaves.find((leaf) => "tool" in leaf);
+    if (parallel && other && "tool" in other && leaves.some((leaf) => "runner" in leaf))
+      refuse(`runs \`${other.tool}\` in parallel with the tests`);
     return leaves;
   }
   if (command === "npx") {
@@ -314,13 +372,7 @@ function classify(scripts: Scripts, step: string[], depth: number, seen: string[
     if (!bin || bin.startsWith("-"))
       refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
     const runner = name === "vitest" || name === "jest" || name === "mocha";
-    const known =
-      runner ||
-      name in UNSUPPORTED ||
-      TYPECHECKERS.has(name) ||
-      CHECKERS.has(name) ||
-      PREPARERS.has(name) ||
-      name === "vite";
+    const known = runner || name in UNSUPPORTED || TOOLS.has(name) || name === "vite";
     if (known && bin.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(bin))
       refuse(`runs \`${bin}\` by path, which Sniff cannot verify is the installed ${name}`);
     if (runner) return [{ runner: name, args: rest }];
@@ -331,29 +383,101 @@ function classify(scripts: Scripts, step: string[], depth: number, seen: string[
           `runs \`${name}${marker ? ` ${marker}` : ""}\`, which Sniff's census does not support`,
         );
     }
-    if (TYPECHECKERS.has(name)) {
-      const index = rest.indexOf("--noEmit");
-      return index < 0 || rest[index + 1] === "false"
-        ? [{ tool: name, prepares: `runs \`${name}\` without \`--noEmit\` before the tests` }]
-        : [{ tool: name }];
-    }
-    if (CHECKERS.has(name)) {
-      return rest.some((arg) => WRITE_FLAGS.has(arg.split("=")[0] as string)) ||
-        (name === "dprint" && rest[0] !== "check") ||
-        (name === "oxfmt" && !rest.includes("--check") && !rest.includes("--list-different"))
-        ? [
-            {
-              tool: name,
-              prepares: `runs \`${argv.join(" ")}\` before the tests`,
-            },
-          ]
-        : [{ tool: name }];
-    }
-    if (PREPARERS.has(name) || (name === "vite" && rest[0] === "build"))
-      return [{ tool: name, prepares: `runs \`${name}\` before the tests` }];
+    if (TOOLS.has(name) || (name === "vite" && rest[0] === "build"))
+      return [{ tool: argv.join(" "), ...readOnly(READ_ONLY[name], rest) }];
     return refuse(
       `runs \`${argv.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`,
     );
+  }
+}
+
+function readOnly(
+  spec: ToolSpec | undefined,
+  args: string[],
+): { readOnly: boolean; tsconfig?: string } {
+  if (!spec) return { readOnly: false };
+  let index = 0;
+  if (spec.subcommands) {
+    if (!spec.subcommands.includes(args[0] ?? "")) return { readOnly: false };
+    index = 1;
+  }
+  let project: string | undefined;
+  const seen = new Set<string>();
+  for (; index < args.length; index++) {
+    const arg = args[index] as string;
+    if (!arg.startsWith("-")) {
+      if (!spec.positional) return { readOnly: false };
+      continue;
+    }
+    const [flag = "", inline] = arg.split(/=(.*)/s);
+    seen.add(flag);
+    if (spec.booleans.includes(flag) && inline === undefined) continue;
+    if (!spec.values.includes(flag)) return { readOnly: false };
+    const value = inline ?? args[++index];
+    if (value === undefined || value.startsWith("-")) return { readOnly: false };
+    if (flag === "-p" || flag === "--project") project = value;
+  }
+  if (spec.requires && !spec.requires.some((flag) => seen.has(flag))) return { readOnly: false };
+  if (!spec.tsconfig) return { readOnly: true };
+  return {
+    readOnly: true,
+    tsconfig: !project
+      ? "tsconfig.json"
+      : project.endsWith(".json")
+        ? project
+        : posix.join(project, "tsconfig.json"),
+  };
+}
+
+function stripJsonc(text: string): string {
+  let out = "";
+  let quoted = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index] as string;
+    if (quoted) {
+      out += char;
+      if (char === "\\") out += text[++index] ?? "";
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      quoted = true;
+      out += char;
+    } else if (char === "/" && text[index + 1] === "/") {
+      while (index < text.length && text[index] !== "\n") index++;
+      out += "\n";
+    } else if (char === "/" && text[index + 1] === "*") {
+      const end = text.indexOf("*/", index + 2);
+      if (end < 0) throw new SyntaxError("Unterminated comment");
+      index = end + 1;
+    } else out += char;
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+function tsconfigReadOnly(read: ReadFile | undefined, file: string, seen: string[] = []): boolean {
+  if (!read || seen.includes(file) || seen.length > MAX_DEPTH) return false;
+  const text = read(file);
+  if (text === undefined) return false;
+  try {
+    const config = JSON.parse(stripJsonc(text)) as {
+      compilerOptions?: Record<string, unknown> | null;
+      extends?: unknown;
+    };
+    const options = config?.compilerOptions ?? {};
+    if (
+      ["incremental", "composite", "tsBuildInfoFile"].some(
+        (key) => options[key] !== undefined && options[key] !== false,
+      )
+    )
+      return false;
+    const parents = config?.extends === undefined ? [] : [config.extends].flat();
+    return parents.every((parent) => {
+      if (typeof parent !== "string" || !parent.startsWith(".")) return false;
+      const target = posix.join(posix.dirname(file), parent);
+      const candidate = read(target) === undefined ? `${target}.json` : target;
+      return tsconfigReadOnly(read, candidate, [...seen, file]);
+    });
+  } catch {
+    return false;
   }
 }
 
@@ -405,6 +529,7 @@ function options(runner: ScriptRunner, args: string[]): TestScript {
 
 export function resolveTestScript(
   scripts: Scripts | undefined,
+  read?: ReadFile,
 ): TestScript | { reason: string } | undefined {
   const script = scripts?.test;
   if (script === undefined) return undefined;
@@ -417,11 +542,17 @@ export function resolveTestScript(
     if (runners.length === 0) refuse("does not run Vitest, Jest or Mocha");
     if (runners.length > 1) refuse("runs the test runner more than once");
     const [leaf] = runners;
-    const prepared = leaves
-      .slice(0, leaves.indexOf(leaf as Leaf))
-      .find((step) => "tool" in step && step.prepares);
-    if (prepared && "prepares" in prepared)
-      refuse(`${prepared.prepares}, which can prepare files the tests read`);
+    for (const step of leaves.slice(0, leaves.indexOf(leaf as Leaf))) {
+      if (!("tool" in step)) continue;
+      if (!step.readOnly)
+        refuse(
+          `runs \`${step.tool}\` before the tests, and Sniff cannot show it leaves their inputs unchanged`,
+        );
+      if (step.tsconfig !== undefined && !tsconfigReadOnly(read, step.tsconfig))
+        refuse(
+          `runs \`${step.tool}\` before the tests, and Sniff cannot show from ${step.tsconfig} that it writes no build information`,
+        );
+    }
     return options(leaf?.runner as ScriptRunner, leaf?.args ?? []);
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
@@ -429,6 +560,13 @@ export function resolveTestScript(
       return { reason: "The test script uses an invalid script pattern." };
     throw error;
   }
+}
+
+export function readProjectFile(cwd: string): ReadFile {
+  return (file) => {
+    const path = join(cwd, file);
+    return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+  };
 }
 
 export function isPlainScript(script: TestScript): boolean {
@@ -447,7 +585,7 @@ export function projectTestScript(cwd: string, runner: ScriptRunner): TestScript
     .object({ scripts: z.record(z.string(), z.unknown()).optional() })
     .safeParse(JSON.parse(readFileSync(packagePath, "utf8")));
   if (!parsed.success) throw new Error("Cannot read the runner's package configuration");
-  const script = resolveTestScript(parsed.data.scripts);
+  const script = resolveTestScript(parsed.data.scripts, readProjectFile(cwd));
   if (!script) return { runner, projects: [] };
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== runner)
