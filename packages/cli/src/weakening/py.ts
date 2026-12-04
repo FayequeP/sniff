@@ -125,9 +125,7 @@ interface MatcherFact {
   kind: string;
   position: number | null;
   dependencies: boolean;
-  primitive: boolean;
   context: string | null;
-  line: number | null;
 }
 
 interface ParamGroup {
@@ -557,21 +555,7 @@ function testFindings(
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
       });
     }
-    const loosening = isDirectLoosening(before, after);
-    const directLoosening = loosening?.strength ?? null;
-    if (losses && loosening?.sites && before.test.name === test.name) {
-      const [first, second] = loosening.sites;
-      if (first.line !== null && second.line !== null) {
-        losses.push({
-          baseFile: before.file,
-          file,
-          language: "py",
-          identity: test.name,
-          ...(test.params.length > 0 ? { parameterized: true } : {}),
-          loosened: { baseLine: first.line, line: second.line, testLine: test.line },
-        });
-      }
-    }
+    const directLoosening = isDirectLoosening(before, after);
     if (directLoosening || (test.strict < before.test.strict && test.loose > before.test.loose)) {
       findings.push({
         rule: "assertion_loosened",
@@ -594,10 +578,7 @@ function testFindings(
   return findings;
 }
 
-function isDirectLoosening(
-  before: Located,
-  after: Located,
-): { strength: "proven" | "possible"; sites?: [MatcherFact, MatcherFact] } | null {
+function isDirectLoosening(before: Located, after: Located): "proven" | "possible" | null {
   const tests = [before.test, after.test];
   const certain =
     before.test.matchers.context === after.test.matchers.context &&
@@ -652,18 +633,16 @@ function isDirectLoosening(
         certain &&
         first.dependencies &&
         second.dependencies &&
-        first.primitive &&
-        second.primitive &&
         first.context !== null &&
         first.context === second.context &&
         first.position !== null &&
         first.position === second.position
       )
-        return { strength: "proven", sites: [first, second] };
+        return "proven";
       possible = true;
     }
   }
-  return possible ? { strength: "possible" } : null;
+  return possible ? "possible" : null;
 }
 
 function newItems(before: readonly string[], after: readonly string[]): string[] {

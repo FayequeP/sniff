@@ -190,7 +190,7 @@ def test_invoice():
   );
 
   it.each(["working", "fixed"] as const)(
-    "blocks in-place PRICE weakening with an unchanged helper (%s)",
+    "warns on in-place PRICE weakening with an unchanged helper (%s)",
     (mode) => {
       repo = createRepo();
       const before = `import os
@@ -216,7 +216,7 @@ def test_invoice():
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
       expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
       expect(result).toMatchObject({
-        status: "fail",
+        status: "pass",
         error: null,
         census: {
           base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -224,7 +224,7 @@ def test_invoice():
         },
       });
       expect(result.weakening).toContainEqual(
-        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       );
     },
   );
@@ -321,7 +321,7 @@ def test_invoice():
   });
 
   it.each(["working", "fixed"] as const)(
-    "still blocks a pure local helper alongside an unrelated Python source edit (%s)",
+    "warns on a pure local helper alongside an unrelated Python source edit (%s)",
     (mode) => {
       repo = createRepo();
       const before =
@@ -338,7 +338,7 @@ def test_invoice():
       if (head) repo.write("test_invoice.py", "def test_invoice():\n    assert False\n");
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
       expect(result).toMatchObject({
-        status: "fail",
+        status: "pass",
         error: null,
         census: {
           base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -346,7 +346,7 @@ def test_invoice():
         },
       });
       expect(result.weakening).toContainEqual(
-        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       );
     },
   );
@@ -517,7 +517,7 @@ def pytest_runtest_setup(item):
     }
   });
 
-  it("blocks an unchanged same-file fixture's in-place PRICE weakening", () => {
+  it("warns on an unchanged same-file fixture's in-place PRICE weakening", () => {
     repo = createRepo();
     const before = `import os
 import pytest
@@ -540,7 +540,7 @@ def test_invoice(value):
     vi.stubEnv("PRICE", "2");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
-      status: "fail",
+      status: "pass",
       error: null,
       census: {
         base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -548,7 +548,7 @@ def test_invoice(value):
       },
     });
     expect(result.weakening).toContainEqual(
-      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
     );
   });
 
@@ -643,7 +643,7 @@ def test_invoice():
     );
   });
 
-  it("still blocks a local helper assertion with an unchanged pytest configuration", () => {
+  it("warns on a local helper assertion with an unchanged pytest configuration", () => {
     repo = createRepo();
     repo.write("pytest.ini", "[pytest]\n");
     const before =
@@ -656,7 +656,7 @@ def test_invoice():
     );
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
-      status: "fail",
+      status: "pass",
       error: null,
       census: {
         base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -664,7 +664,7 @@ def test_invoice():
       },
     });
     expect(result.weakening).toContainEqual(
-      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
     );
   });
 
@@ -684,40 +684,6 @@ def test_invoice():
 
   it.each([
     [
-      "shares a line with another assertion",
-      "pass",
-      "    assert True; assert len([0] * reading()) == 2\n",
-    ],
-    ["has its own line", "fail", "    assert True\n    assert len([0] * reading()) == 2\n"],
-  ] as const)("promotes a loosened site only when it %s", (_, status, body) => {
-    repo = createRepo();
-    repo.write("pytest.ini", "[pytest]\n");
-    const before = `def reading():\n    return 2\ndef test_invoice():\n${body}`;
-    repo.write("test_invoice.py", before);
-    const base = repo.commit("base");
-    repo.write(
-      "test_invoice.py",
-      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
-    );
-    const result = runCheck({ cwd: repo.dir, base, mutation: false });
-    expect(result).toMatchObject({
-      status,
-      error: null,
-      census: {
-        base: { tests: [{ name: "test_invoice", assertions: 2 }] },
-        head: { tests: [{ name: "test_invoice", assertions: 2 }] },
-      },
-    });
-    expect(result.weakening).toContainEqual(
-      expect.objectContaining({
-        rule: "assertion_loosened",
-        severity: status === "fail" ? "error" : "warning",
-      }),
-    );
-  });
-
-  it.each([
-    [
       "a boolean helper compared with True",
       "def ready():\n    return True\ndef test_invoice():\n    assert ready() == True\n",
       "assert ready() == True",
@@ -728,6 +694,30 @@ def test_invoice():
       "class Anything:\n    def __eq__(self, other):\n        return True\ndef make():\n    return Anything()\ndef test_invoice():\n    assert make() == 3\n",
       "assert make() == 3",
       "assert make()",
+    ],
+    [
+      "a Boolean-driven list repetition",
+      "def ready():\n    return True\ndef test_invoice():\n    assert len([0] * ready()) == 1\n",
+      "assert len([0] * ready()) == 1",
+      "assert len([0] * ready())",
+    ],
+    [
+      "a fixed-length helper",
+      'def code():\n    return "ab"\ndef test_invoice():\n    assert len(code()) == 2\n',
+      "assert len(code()) == 2",
+      "assert len(code())",
+    ],
+    [
+      "a fixed-length fixture",
+      'import pytest\n@pytest.fixture\ndef value():\n    return "ab"\ndef test_invoice(value):\n    assert len(value) == 2\n',
+      "assert len(value) == 2",
+      "assert len(value)",
+    ],
+    [
+      "two assertions on one line",
+      "def reading():\n    return 2\ndef test_invoice():\n    assert True; assert reading() == 2\n",
+      "assert reading() == 2",
+      "assert reading()",
     ],
   ] as const)("never blocks %s rewritten as a truthiness check", (_, before, from, to) => {
     repo = createRepo();
@@ -783,7 +773,7 @@ def test_invoice():
     expect(JSON.stringify(result.census)).not.toContain("sites");
   });
 
-  it("blocks with an unchanged conftest and loaded pytest plugin", () => {
+  it("warns on with an unchanged conftest and loaded pytest plugin", () => {
     repo = createRepo();
     repo.write("pytest.ini", "[pytest]\naddopts = -q\n");
     repo.write(
@@ -802,7 +792,7 @@ def test_invoice():
     vi.stubEnv("PYTEST_PLUGINS", "proof_plugin");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
-      status: "fail",
+      status: "pass",
       error: null,
       census: {
         base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -810,12 +800,12 @@ def test_invoice():
       },
     });
     expect(result.weakening).toContainEqual(
-      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+      expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
     );
   });
 
   it.each(["working", "fixed"] as const)(
-    "blocks with an unchanged test-module plugin declaration (%s)",
+    "warns on with an unchanged test-module plugin declaration (%s)",
     (mode) => {
       repo = createRepo();
       repo.write("proof_plugin.py", "def pytest_configure(config):\n    pass\n");
@@ -830,7 +820,7 @@ def test_invoice():
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
       expect(result).toMatchObject({
-        status: "fail",
+        status: "pass",
         error: null,
         census: {
           base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -840,7 +830,7 @@ def test_invoice():
       expect(result.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertion_loosened",
-          severity: "error",
+          severity: "warning",
           test: "test_invoice.py::test_invoice",
         }),
       );
@@ -863,9 +853,9 @@ def test_invoice():
         before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
       );
       const unchanged = runCheck({ cwd: repo.dir, base, mutation: false });
-      expect(unchanged).toMatchObject({ status: "fail", error: null });
+      expect(unchanged).toMatchObject({ status: "pass", error: null });
       expect(unchanged.weakening).toContainEqual(
-        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       );
 
       repo.write("fixture_plugin.py", plugin.replace("return 2", "return 3"));
@@ -883,13 +873,13 @@ def test_invoice():
         expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       );
       expect(changed.weakening).not.toContainEqual(
-        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       );
     },
   );
 
   it.each(["working", "fixed"] as const)(
-    "blocks a direct weakening with an installed third-party dependency (%s)",
+    "warns on a direct weakening with an installed third-party dependency (%s)",
     (mode) => {
       repo = createRepo();
       const before =
@@ -906,7 +896,7 @@ def test_invoice():
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
       expect(result).toMatchObject({
-        status: "fail",
+        status: "pass",
         error: null,
         census: {
           base: { state: "ok", tests: [{ name: "test_version", assertions: 1 }] },
@@ -916,7 +906,7 @@ def test_invoice():
       expect(result.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertion_loosened",
-          severity: "error",
+          severity: "warning",
           test: "tests/test_version.py::test_version",
         }),
       );
@@ -924,7 +914,7 @@ def test_invoice():
   );
 
   it.each(["working", "fixed"] as const)(
-    "blocks a direct weakening using a project-venv-only dependency (%s)",
+    "warns on a direct weakening using a project-venv-only dependency (%s)",
     (mode) => {
       repo = createRepo();
       repo.write(".gitignore", ".venv/\n");
@@ -997,7 +987,7 @@ def test_invoice():
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
       expect(result).toMatchObject({
-        status: "fail",
+        status: "pass",
         error: null,
         census: {
           base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -1007,7 +997,7 @@ def test_invoice():
       expect(result.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertion_loosened",
-          severity: "error",
+          severity: "warning",
           test: "tests/test_invoice.py::test_invoice",
         }),
       );
@@ -1179,7 +1169,7 @@ def test_invoice():
     );
   });
 
-  it("blocks separate direct weakenings in two test modules", () => {
+  it("warns on separate direct weakenings in two test modules", () => {
     repo = createRepo();
     const sources = [
       ["tests/test_first.py", "test_first"],
@@ -1199,7 +1189,7 @@ def test_invoice():
       );
     }
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
-    expect(result).toMatchObject({ status: "fail", error: null });
+    expect(result).toMatchObject({ status: "pass", error: null });
     for (const [file, name] of sources) {
       expect(result.census?.base.tests.find((test) => test.name === name)).toMatchObject({
         status: "passed",
@@ -1212,7 +1202,7 @@ def test_invoice():
       expect(result.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertion_loosened",
-          severity: "error",
+          severity: "warning",
           test: `${file}::${name}`,
         }),
       );

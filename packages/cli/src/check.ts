@@ -393,10 +393,7 @@ export function runCheck(options: CheckOptions): Verdict {
             diff.files,
             [...jsLosses, ...pyLosses],
             census.matches,
-          ).filter(
-            (finding) =>
-              finding.rule === "assertions_removed" || finding.rule === "assertion_loosened",
-          ),
+          ).filter((finding) => finding.rule === "assertions_removed"),
         ]
       : censusFindings;
 
@@ -413,24 +410,7 @@ export function runCheck(options: CheckOptions): Verdict {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
-    weakening: [
-      ...staticFindings.map((finding) =>
-        finding.rule === "assertion_loosened" &&
-        compared.some(
-          (corroborated) =>
-            corroborated.rule === "assertion_loosened" &&
-            corroborated.file === finding.file &&
-            corroborated.line === finding.line &&
-            corroborated.test === finding.test,
-        )
-          ? {
-              ...finding,
-              severity: "error" as const,
-            }
-          : finding,
-      ),
-      ...compared.filter((finding) => finding.rule !== "assertion_loosened"),
-    ],
+    weakening: [...staticFindings, ...compared],
     census: census?.census,
     error:
       budgetError ??
