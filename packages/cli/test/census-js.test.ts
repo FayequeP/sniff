@@ -1078,6 +1078,17 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     });
   }, 30_000);
 
+  it("reports why a Jest test file could not run", () => {
+    const p = project("jest");
+    p.write("broken.test.cjs", "require('./missing-module');\ntest('one', () => {});\n");
+    expect(p.census("broken.test.cjs")).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(
+        /^Jest could not run (?:.*\/)?broken\.test\.cjs: Cannot find module '\.\/missing-module'/,
+      ),
+    });
+  }, 30_000);
+
   it.each(["skip", "todo"])(
     "does not attribute a later suite-level native assertion to a %s test",
     (mode) => {

@@ -1055,6 +1055,11 @@ function discoverJsFiles(
         const shown = run(["--showConfig", "--runInBand"]);
         if (shown.error || shown.status !== 0)
           throw new Error("Jest configuration could not be loaded");
+        const projects = (JSON.parse(shown.stdout) as { configs?: unknown[] }).configs?.length ?? 0;
+        if (projects > 1)
+          throw new Error(
+            `Jest configuration defines ${projects} projects; the census supports a single Jest project`,
+          );
         const config = z
           .object({
             configs: z
