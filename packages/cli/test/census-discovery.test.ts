@@ -495,7 +495,7 @@ export default {
       "package.json",
       JSON.stringify({
         type: "module",
-        scripts: { test: "vitest run --config custom.js" },
+        scripts: { test: "vitest run --globals" },
         devDependencies: { vitest: "*" },
       }),
     );
