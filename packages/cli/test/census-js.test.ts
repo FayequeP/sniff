@@ -300,6 +300,7 @@ describe("Vitest runtime census", () => {
     p.write("script.test.js", `import { test } from 'vitest'; test('case', () => {});`);
     p.write("other.test.js", `import { test } from 'vitest'; test('other', () => {});`);
     p.write("suite.mjs", "export default { test: { include: ['other.test.js'] } };\n");
+    p.write("tsconfig.json", '{ "compilerOptions": { "strict": true } }\n');
     p.write(
       "package.json",
       JSON.stringify({
