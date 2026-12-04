@@ -470,6 +470,23 @@ describe("sniff init", () => {
     }
   });
 
+  it("keeps a temp file it did not create", async () => {
+    vitestProject();
+    const marker = join(repo.dir, `${CHECK}.sniff-${process.pid}.tmp`);
+    const run = fake({
+      exec(_command, args) {
+        if (args[0] === "--version") return { status: 0, stdout: "1\n", stderr: "" };
+        mkdirSync(dirname(marker), { recursive: true });
+        writeFileSync(marker, "not sniff's\n");
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(await init({ yes: true, base: "HEAD" }, run.io)).toBe(2);
+    expect(run.output()).toContain(`Failed writing ${CHECK}`);
+    expect(readFileSync(marker, "utf8")).toBe("not sniff's\n");
+    expect(existsSync(join(repo.dir, CHECK))).toBe(false);
+  });
+
   it("never replaces a declared StrykerJS version that is not installed", async () => {
     vitestProject("package-lock.json", {
       devDependencies: {

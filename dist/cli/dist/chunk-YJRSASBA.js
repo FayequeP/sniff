@@ -17,10 +17,12 @@ import {
 var import_yaml = __toESM(require_dist(), 1);
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -958,7 +960,13 @@ ${result.stderr.trim().slice(-2e3)}
       let failure;
       try {
         mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(temp, file.content, { flag: "wx" });
+        const fd = openSync(temp, "wx");
+        step = "fill";
+        try {
+          writeFileSync(fd, file.content);
+        } finally {
+          closeSync(fd);
+        }
         step = "publish";
         linkSync(temp, target);
         step = "published";
@@ -968,7 +976,7 @@ ${result.stderr.trim().slice(-2e3)}
         failure = error;
       }
       try {
-        rmSync(temp, { force: true });
+        if (step !== "write") rmSync(temp, { force: true });
       } catch (error) {
         failure ??= error;
         inspect.push(posixPath(plan.root, temp));
