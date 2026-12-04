@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { renderMarkdown, serializeVerdict, Verdict } from "@sniffci/cli/output";
+import { waivableDeletions } from "./deletions.js";
 import { MAX_REPORT_BYTES } from "./report-limit.js";
 
 type Result = Verdict;
@@ -163,11 +164,15 @@ export async function updateCheck(
   verdict: Result,
   mode: "gate" | "advisory",
   report: ReturnType<typeof annotations>,
+  routed: Result["status"] = verdict.status,
+  routing = "",
 ): Promise<void> {
   const title = `Sniff: ${verdict.status} · ${verdict.score.survived} surviving mutants`;
-  const note = report.omitted
-    ? `_${report.omitted} annotations omitted; see the findings below and the complete verdict artifact._\n\n`
-    : "";
+  const note = `${routing}${
+    report.omitted
+      ? `_${report.omitted} annotations omitted; see the findings below and the complete verdict artifact._\n\n`
+      : ""
+  }`;
   const summary = renderMarkdown(verdict);
   const safeSummary = note
     ? `${note}${Buffer.from(summary)
@@ -182,7 +187,7 @@ export async function updateCheck(
       ...repository,
       check_run_id: checkRunId,
       ...(index === count - 1
-        ? { conclusion: conclusion(verdict.status, mode), status: "completed" as const }
+        ? { conclusion: conclusion(routed, mode), status: "completed" as const }
         : { status: "in_progress" as const }),
       output: { ...output, annotations: report.items.slice(index * 50, (index + 1) * 50) },
     });
@@ -204,7 +209,9 @@ export async function run(): Promise<void> {
     const concurrency = core.getInput("concurrency");
     const token = core.getInput("token", { required: reporting === "checks" });
     const directory = core.getInput("working-directory") || ".";
+    const deletions = core.getInput("deletions") || "inline";
     if (
+      !["inline", "separate"].includes(deletions) ||
       !Number.isFinite(Number(threshold)) ||
       Number(threshold) < 0 ||
       Number(threshold) > 1 ||
@@ -365,9 +372,16 @@ export async function run(): Promise<void> {
     core.setOutput("verdict-path", verdictPath);
     core.setOutput("comment-path", commentPath);
     core.setOutput("check-run-id", checkRunId ?? "");
+    const waived = deletions === "separate" ? waivableDeletions(verdict) : null;
+    const routed = waived ? "pass" : verdict.status;
+    core.setOutput("deletion-count", waived?.length ?? 0);
+    core.setOutput("deletion-findings", JSON.stringify({ version: 1, head: head.toLowerCase(), findings: waived ?? [] }));
+    const note = waived
+      ? `_${waived.length} blocking test deletions are reported by the separate **Sniff test deletions** check._\n\n`
+      : "";
     const report = annotations(verdict, cwd, head);
     if (fallback) {
-      await core.summary.addRaw(renderMarkdown(verdict)).write();
+      await core.summary.addRaw(`${note}${renderMarkdown(verdict)}`).write();
       let warnings = 0;
       let failures = 0;
       for (const item of report.items) {
@@ -385,9 +399,11 @@ export async function run(): Promise<void> {
         verdict,
         mode as "gate" | "advisory",
         report,
+        routed,
+        note,
       );
     }
-    if (conclusion(verdict.status, mode as "gate" | "advisory") === "failure") {
+    if (conclusion(routed, mode as "gate" | "advisory") === "failure") {
       core.setFailed("Sniff reported a failing or incomplete verdict.");
     }
   } catch {
@@ -396,6 +412,8 @@ export async function run(): Promise<void> {
     core.setOutput("verdict-path", "");
     core.setOutput("comment-path", "");
     core.setOutput("check-run-id", checkRunId ?? "");
+    core.setOutput("deletion-count", "");
+    core.setOutput("deletion-findings", "");
     if (octokit && repository && checkRunId !== undefined) {
       try {
         await octokit.rest.checks.update({

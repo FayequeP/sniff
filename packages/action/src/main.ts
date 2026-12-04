@@ -9,6 +9,9 @@ if (operation === "analysis") {
 } else if (operation === "gate-guard") {
   const { runGate } = await import("./gate.js");
   await runGate(fileURLToPath(new URL("./cli/dist/main.js", import.meta.url)));
+} else if (operation === "deletion-gate") {
+  const { runDeletionGate } = await import("./deletions.js");
+  await runDeletionGate();
 } else {
   process.stdout.write("::error::Unsupported Sniff Action operation.\n");
   process.exitCode = 1;
