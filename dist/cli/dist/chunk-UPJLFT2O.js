@@ -1456,6 +1456,7 @@ import { createRequire as createRequire3 } from "node:module";
 import { tmpdir as tmpdir3 } from "node:os";
 import path2 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 // ../cli/src/census/jest-transform.ts
 import { existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync } from "node:fs";
@@ -2488,6 +2489,10 @@ function runJest(cwd, files, directory, script, budget) {
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout));
+  if (config.success && config.data.configs.length > 1)
+    return unverified(
+      `Jest configuration defines ${config.data.configs.length} projects; the census supports a single Jest project`
+    );
   if (!config.success || config.data.configs.length !== 1)
     return unverified("Jest project configuration is unsupported");
   if (!/^(?:29|30)\./.test(config.data.version))
@@ -2565,8 +2570,12 @@ function runJest(cwd, files, directory, script, budget) {
   for (const file of report.data.testResults) {
     const key = createHash("sha256").update(file.name).digest("hex");
     const observationPath = path2.join(directory, `${key}.json`);
-    if (!existsSync4(observationPath))
-      return unverified("Jest Circus focus instrumentation did not run");
+    if (!existsSync4(observationPath)) {
+      const failure = stripVTControlCharacters(file.message ?? "").split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("\u25CF"));
+      return unverified(
+        failure ? `Jest could not run ${path2.relative(cwd, file.name).replaceAll("\\", "/")}: ${failure.slice(0, 300)}` : "Jest Circus focus instrumentation did not run"
+      );
+    }
     const observation = jestObservation.safeParse(readJson(observationPath));
     if (!observation.success || observation.data.file !== file.name || observation.data.hasFocusedTests !== observation.data.focused.length > 0) {
       return unverified("Jest Circus focus evidence was incomplete");
@@ -3891,6 +3900,11 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
         const shown = run2(["--showConfig", "--runInBand"]);
         if (shown.error || shown.status !== 0)
           throw new Error("Jest configuration could not be loaded");
+        const projects = JSON.parse(shown.stdout).configs?.length ?? 0;
+        if (projects > 1)
+          throw new Error(
+            `Jest configuration defines ${projects} projects; the census supports a single Jest project`
+          );
         const config = external_exports.object({
           configs: external_exports.array(
             external_exports.object({
@@ -4424,6 +4438,7 @@ function runCheck(options2) {
     });
   }
   let census;
+  let uncollected = [];
   let stryker;
   let mutmut;
   let weakening;
@@ -4463,6 +4478,17 @@ function runCheck(options2) {
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : void 0,
         budget
       });
+      if (!census) {
+        uncollected = diff.files.filter(
+          (file) => file.status !== "D" && classify2(file.path)?.role === "test" || file.status !== "A" && classifyBase(file.oldPath ?? file.path)?.role === "test"
+        ).map((file) => ({
+          file: file.path,
+          lines: file.ranges.flatMap(
+            ({ start, end }) => Array.from({ length: end - start + 1 }, (_, i) => start + i)
+          ),
+          reason: "The project's test runner does not collect this test file, so Sniff did not run it."
+        }));
+      }
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       const diagnostic = `Test census could not be verified: ${error.message}`;
@@ -4615,7 +4641,7 @@ function runCheck(options2) {
       excluded: total("excluded")
     },
     mutants: results.flatMap((result) => result.mutants),
-    skipped: results.flatMap((result) => result.skipped),
+    skipped: [...uncollected, ...results.flatMap((result) => result.skipped)],
     weakening: [...staticFindings, ...compared],
     census: census?.census,
     error: budgetError ?? analyzerError ?? (census?.error?.code === "test_failed" ? census.error : engineError ?? census?.error ?? null),
