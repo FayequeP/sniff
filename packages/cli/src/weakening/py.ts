@@ -125,6 +125,7 @@ interface MatcherFact {
   kind: string;
   position: number | null;
   dependencies: boolean;
+  primitive: boolean;
   context: string | null;
   line: number | null;
 }
@@ -651,6 +652,8 @@ function isDirectLoosening(
         certain &&
         first.dependencies &&
         second.dependencies &&
+        first.primitive &&
+        second.primitive &&
         first.context !== null &&
         first.context === second.context &&
         first.position !== null &&

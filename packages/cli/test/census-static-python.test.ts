@@ -39,7 +39,8 @@ describe.skipIf(!hasPytest)("Python runtime and static findings", { timeout: 60_
       );
       repo.write("app/__init__.py", "");
       const helper = 'import os\ndef reading():\n    return int(os.environ.get("PRICE", "2"))\n';
-      const test = "from app.calc import reading\ndef test_invoice():\n    assert reading() == 2\n";
+      const test =
+        "from app.calc import reading\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
       repo.write("app/calc.py", helper);
       repo.write("tests/test_invoice.py", test);
       const base = repo.commit("base");
@@ -53,7 +54,7 @@ describe.skipIf(!hasPytest)("Python runtime and static findings", { timeout: 60_
       );
       repo.write(
         "tests/test_invoice.py",
-        test.replace("assert reading() == 2", "assert reading()"),
+        test.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
       );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       expectPrices(repo, [0, 1], "tests/test_invoice.py");
@@ -152,14 +153,14 @@ def reading():
     return int(os.environ.get("PRICE", "2"))
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
       const after = before
         .replace(
           'return int(os.environ.get("PRICE", "2"))',
           'return int(os.environ.get("PRICE", "2")) == 2',
         )
-        .replace("assert reading() == 2", "assert reading()");
+        .replace("assert len([0] * reading()) == 2", "assert len([0] * reading())");
       repo.write("test_invoice.py", before);
       const base = repo.commit("base");
       expectPrices(repo, [0, 1]);
@@ -198,12 +199,15 @@ def reading():
     return int(os.environ.get("PRICE", "2"))
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
       repo.write("test_invoice.py", before);
       const base = repo.commit("base");
       expectPrices(repo, [0, 1]);
-      repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+      repo.write(
+        "test_invoice.py",
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       expectPrices(repo, [0, 0]);
       if (head) repo.write("test_invoice.py", "def test_invoice():\n    assert False\n");
@@ -278,7 +282,7 @@ ${helperPath.startsWith("test_") ? "\ndef test_helper_is_collected():\n    asser
     const test = `from ${helperPath.slice(0, -3)} import reading
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
     repo.write(helperPath, helper);
     repo.write("test_invoice.py", test);
@@ -291,7 +295,10 @@ def test_invoice():
         'return int(os.environ.get("PRICE", "2")) == 2',
       ),
     );
-    repo.write("test_invoice.py", test.replace("assert reading() == 2", "assert reading()"));
+    repo.write(
+      "test_invoice.py",
+      test.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     const head = mode === "fixed" ? repo.commit("head") : undefined;
     expectPrices(repo, [0, 1]);
     vi.stubEnv("PRICE", "2");
@@ -318,11 +325,14 @@ def test_invoice():
     (mode) => {
       repo = createRepo();
       const before =
-        "def reading():\n    return 2\ndef test_invoice():\n    assert reading() == 2\n";
+        "def reading():\n    return 2\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
       repo.write("test_invoice.py", before);
       repo.write("other.py", "VALUE = 2\n");
       const base = repo.commit("base");
-      repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+      repo.write(
+        "test_invoice.py",
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       repo.write("other.py", "VALUE = 3\n");
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       if (head) repo.write("test_invoice.py", "def test_invoice():\n    assert False\n");
@@ -346,7 +356,8 @@ def test_invoice():
     (mode) => {
       repo = createRepo();
       const values = 'import os\ndef price():\n    return int(os.environ.get("PRICE", "2"))\n';
-      const test = "from helpers import reading\ndef test_invoice():\n    assert reading() == 2\n";
+      const test =
+        "from helpers import reading\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
       repo.write("values.py", values);
       repo.write("helpers.py", "from values import price\ndef reading():\n    return price()\n");
       repo.write("test_invoice.py", test);
@@ -359,7 +370,10 @@ def test_invoice():
           'return int(os.environ.get("PRICE", "2")) == 2',
         ),
       );
-      repo.write("test_invoice.py", test.replace("assert reading() == 2", "assert reading()"));
+      repo.write(
+        "test_invoice.py",
+        test.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       expectPrices(repo, [0, 1]);
       vi.stubEnv("PRICE", "2");
@@ -396,7 +410,7 @@ def reading():
     return int(os.environ.get("PRICE", "2"))
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
       repo.write("conftest.py", `pytest_plugins = ${declaration}\n`);
       repo.write(
@@ -414,7 +428,10 @@ def pytest_runtest_setup(item):
       const base = repo.commit("base");
       expectPrices(repo, [0, 1]);
       repo.write("support_b.py", "ADAPT_ASSERTION = True\n");
-      repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+      repo.write(
+        "test_invoice.py",
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       expectPrices(repo, [0, 1]);
       if (head) {
@@ -452,7 +469,7 @@ def reading():
     return int(os.environ.get("PRICE", "2"))
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
     repo.write("conftest.py", 'pytest_plugins = ["plugin_a"]\n');
     repo.write(
@@ -472,7 +489,10 @@ def pytest_runtest_setup(item):
     const base = repo.commit("base");
     expectPrices(repo, [0, 1]);
     repo.write("plugin_b.py", "ADAPT_ASSERTION = True\n");
-    repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     expectPrices(repo, [0, 1]);
     vi.stubEnv("PRICE", "2");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
@@ -507,12 +527,15 @@ def value():
     return int(os.environ.get("PRICE", "2"))
 
 def test_invoice(value):
-    assert value == 2
+    assert len([0] * value) == 2
 `;
     repo.write("test_invoice.py", before);
     const base = repo.commit("base");
     expectPrices(repo, [0, 1]);
-    repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * value) == 2", "assert len([0] * value)"),
+    );
     expectPrices(repo, [0, 0]);
     vi.stubEnv("PRICE", "2");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
@@ -537,7 +560,7 @@ def reading():
     return int(os.environ.get("PRICE", "2"))
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
     const fixture = `import inspect
 import os
@@ -545,14 +568,17 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def adjust_reading(request, monkeypatch):
-    if inspect.getsource(request.function).splitlines()[-1].strip() == "assert reading()":
+    if inspect.getsource(request.function).splitlines()[-1].strip() == "assert len([0] * reading())":
         monkeypatch.setattr(request.module, "reading", lambda: int(os.environ.get("PRICE", "2")) == 2)
 `;
     const before = `${fixture}\n${invoice}`;
     repo.write("test_invoice.py", before);
     const base = repo.commit("base");
     expectPrices(repo, [0, 1]);
-    repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     expectPrices(repo, [0, 1]);
     vi.stubEnv("PRICE", "2");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
@@ -584,16 +610,19 @@ def matches():
 
 def test_setup():
     import inspect
-    if inspect.getsource(test_invoice).splitlines()[-1].strip() == "assert reading()":
+    if inspect.getsource(test_invoice).splitlines()[-1].strip() == "assert len([0] * reading())":
         reading.__code__ = matches.__code__
 
 def test_invoice():
-    assert reading() == 2
+    assert len([0] * reading()) == 2
 `;
     repo.write("test_invoice.py", before);
     const base = repo.commit("base");
     expectPrices(repo, [0, 1]);
-    repo.write("test_invoice.py", before.replace("assert reading() == 2", "assert reading()"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     expectPrices(repo, [0, 1]);
     vi.stubEnv("PRICE", "2");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
@@ -614,13 +643,17 @@ def test_invoice():
     );
   });
 
-  it("still blocks a local literal assertion with an unchanged pytest configuration", () => {
+  it("still blocks a local helper assertion with an unchanged pytest configuration", () => {
     repo = createRepo();
     repo.write("pytest.ini", "[pytest]\n");
-    const before = "def test_invoice():\n    value = 2\n    assert value == 2\n";
+    const before =
+      "def reading():\n    return 2\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
     repo.write("test_invoice.py", before);
     const base = repo.commit("base");
-    repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
       status: "fail",
@@ -645,6 +678,66 @@ def test_invoice():
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({ status: "pass", error: null });
     expect(result.weakening).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened" }),
+    );
+  });
+
+  it.each([
+    [
+      "shares a line with another assertion",
+      "pass",
+      "    assert True; assert len([0] * reading()) == 2\n",
+    ],
+    ["has its own line", "fail", "    assert True\n    assert len([0] * reading()) == 2\n"],
+  ] as const)("promotes a loosened site only when it %s", (_, status, body) => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\n");
+    const before = `def reading():\n    return 2\ndef test_invoice():\n${body}`;
+    repo.write("test_invoice.py", before);
+    const base = repo.commit("base");
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({
+      status,
+      error: null,
+      census: {
+        base: { tests: [{ name: "test_invoice", assertions: 2 }] },
+        head: { tests: [{ name: "test_invoice", assertions: 2 }] },
+      },
+    });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({
+        rule: "assertion_loosened",
+        severity: status === "fail" ? "error" : "warning",
+      }),
+    );
+  });
+
+  it.each([
+    [
+      "a boolean helper compared with True",
+      "def ready():\n    return True\ndef test_invoice():\n    assert ready() == True\n",
+      "assert ready() == True",
+      "assert ready()",
+    ],
+    [
+      "an overloaded equality subject",
+      "class Anything:\n    def __eq__(self, other):\n        return True\ndef make():\n    return Anything()\ndef test_invoice():\n    assert make() == 3\n",
+      "assert make() == 3",
+      "assert make()",
+    ],
+  ] as const)("never blocks %s rewritten as a truthiness check", (_, before, from, to) => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\n");
+    repo.write("test_invoice.py", before);
+    const base = repo.commit("base");
+    repo.write("test_invoice.py", before.replace(from, to));
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "pass", error: null });
+    expect(result.weakening).not.toContainEqual(
       expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
     );
   });
@@ -652,10 +745,14 @@ def test_invoice():
   it("keeps the census assertion sites out of the verdict", () => {
     repo = createRepo();
     repo.write("pytest.ini", "[pytest]\n");
-    const before = "def test_invoice():\n    value = 2\n    assert value == 2\n";
+    const before =
+      "def reading():\n    return 2\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
     repo.write("test_invoice.py", before);
     const base = repo.commit("base");
-    repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(JSON.stringify(result.census)).not.toContain("sites");
   });
@@ -668,10 +765,14 @@ def test_invoice():
       "import pytest\n@pytest.fixture(autouse=True)\ndef setup():\n    pass\n",
     );
     repo.write("proof_plugin.py", "def pytest_configure(config):\n    pass\n");
-    const before = "def test_invoice():\n    value = 2\n    assert value == 2\n";
+    const before =
+      "def reading():\n    return 2\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
     repo.write("test_invoice.py", before);
     const base = repo.commit("base");
-    repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+    repo.write(
+      "test_invoice.py",
+      before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+    );
     vi.stubEnv("PYTEST_PLUGINS", "proof_plugin");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
@@ -693,10 +794,13 @@ def test_invoice():
       repo = createRepo();
       repo.write("proof_plugin.py", "def pytest_configure(config):\n    pass\n");
       const before =
-        'pytest_plugins = ["proof_plugin"]\ndef test_invoice():\n    value = 2\n    assert value == 2\n';
+        'pytest_plugins = ["proof_plugin"]\ndef reading():\n    return 2\ndef test_invoice():\n    assert len([0] * reading()) == 2\n';
       repo.write("test_invoice.py", before);
       const base = repo.commit("base");
-      repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+      repo.write(
+        "test_invoice.py",
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
       expect(result).toMatchObject({
@@ -724,10 +828,14 @@ def test_invoice():
       repo.write("conftest.py", 'pytest_plugins = ["fixture_plugin"]\n');
       const plugin = "import pytest\n@pytest.fixture\ndef sample():\n    return 2\n";
       repo.write("fixture_plugin.py", plugin);
-      const before = "def test_invoice():\n    value = 2\n    assert value == 2\n";
+      const before =
+        "def reading():\n    return 2\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
       repo.write("test_invoice.py", before);
       const base = repo.commit("base");
-      repo.write("test_invoice.py", before.replace("assert value == 2", "assert value"));
+      repo.write(
+        "test_invoice.py",
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
+      );
       const unchanged = runCheck({ cwd: repo.dir, base, mutation: false });
       expect(unchanged).toMatchObject({ status: "fail", error: null });
       expect(unchanged.weakening).toContainEqual(
@@ -759,12 +867,12 @@ def test_invoice():
     (mode) => {
       repo = createRepo();
       const before =
-        'from packaging.version import Version\ndef test_version():\n    assert Version("2").major == 2\n';
+        'from packaging.version import Version\ndef test_version():\n    assert len(Version("2").release) == 1\n';
       repo.write("tests/test_version.py", before);
       const base = repo.commit("base");
       repo.write(
         "tests/test_version.py",
-        before.replace('assert Version("2").major == 2', 'assert Version("2").major'),
+        before.replace('assert len(Version("2").release) == 1', 'assert len(Version("2").release)'),
       );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
@@ -850,12 +958,12 @@ def test_invoice():
       expect(repo.git("check-ignore", ".venv").trim()).toBe(".venv");
 
       const before =
-        "from sniff_project_venv_probe import reading\ndef test_invoice():\n    assert reading() == 2\n";
+        "from sniff_project_venv_probe import reading\ndef test_invoice():\n    assert len([0] * reading()) == 2\n";
       repo.write("tests/test_invoice.py", before);
       const base = repo.commit("base");
       repo.write(
         "tests/test_invoice.py",
-        before.replace("assert reading() == 2", "assert reading()"),
+        before.replace("assert len([0] * reading()) == 2", "assert len([0] * reading())"),
       );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
@@ -878,8 +986,8 @@ def test_invoice():
   );
 
   it.each([
-    ["both", null, ["test_divide"], ["DivideCase::test_fraction"]],
-    ["pytest comparison", "    self.assertTrue(divide(1, 4))", ["test_divide"], []],
+    ["both", null, [], ["test_divide", "DivideCase::test_fraction"]],
+    ["pytest comparison", "    self.assertTrue(divide(1, 4))", [], ["test_divide"]],
     [
       "unittest comparison",
       "    assert divide(6, 3) is not None",
@@ -887,7 +995,7 @@ def test_invoice():
       ["DivideCase::test_fraction"],
     ],
   ] as const)(
-    "blocks only runtime-corroborated legacy fixture findings: %s",
+    "keeps legacy fixture loosenings with unproven operand types advisory: %s",
     (_, restore, blocked, advisory) => {
       const fixture = buildFixtureRepo("weakening-py-assertion-loosened");
       repo = fixture.repo;
@@ -946,22 +1054,22 @@ def test_invoice():
     );
   });
 
-  it("fails on a loosened matcher even when the runtime assertion count is unchanged", () => {
+  it("never blocks a constant arithmetic assertion rewritten as a truthiness check", () => {
     repo = createRepo();
     repo.write("tests/test_calc.py", "def test_value():\n    assert 2 + 2 == 4\n");
     const base = repo.commit("base");
     repo.write("tests/test_calc.py", "def test_value():\n    assert 2 + 2\n");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
-      status: "fail",
+      status: "pass",
       error: null,
       census: {
         base: { tests: [{ name: "test_value", assertions: 1 }] },
         head: { tests: [{ name: "test_value", assertions: 1 }] },
       },
     });
-    expect(result.weakening).toContainEqual(
-      expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    expect(result.weakening).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened" }),
     );
   });
 
@@ -1042,11 +1150,17 @@ def test_invoice():
       ["tests/test_second.py", "test_second"],
     ] as const;
     for (const [file, name] of sources) {
-      repo.write(file, `def reading():\n    return 2\ndef ${name}():\n    assert reading() == 2\n`);
+      repo.write(
+        file,
+        `def reading():\n    return 2\ndef ${name}():\n    assert len([0] * reading()) == 2\n`,
+      );
     }
     const base = repo.commit("base");
     for (const [file, name] of sources) {
-      repo.write(file, `def reading():\n    return 2\ndef ${name}():\n    assert reading()\n`);
+      repo.write(
+        file,
+        `def reading():\n    return 2\ndef ${name}():\n    assert len([0] * reading())\n`,
+      );
     }
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({ status: "fail", error: null });
