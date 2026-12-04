@@ -878,39 +878,49 @@ def test_invoice():
   );
 
   it.each([
-    ["both", null, ["test_divide", "DivideCase::test_fraction"]],
-    ["pytest comparison", "    self.assertTrue(divide(1, 4))", ["test_divide"]],
-    ["unittest comparison", "    assert divide(6, 3) is not None", ["DivideCase::test_fraction"]],
-  ] as const)("individually blocks legacy fixture findings: %s", (_, restore, names) => {
-    const fixture = buildFixtureRepo("weakening-py-assertion-loosened");
-    repo = fixture.repo;
-    if (restore) {
-      const file = "tests/test_calc.py";
-      const current = readFileSync(join(repo.dir, file), "utf8");
-      const strict = restore.includes("self.assertTrue")
-        ? "    self.assertEqual(divide(1, 4), 0.25)"
-        : "    assert divide(6, 3) == 2";
-      expect(current).toContain(restore);
-      repo.write(file, current.replace(restore, strict));
-    }
-    const result = runCheck({
-      cwd: repo.dir,
-      base: fixture.base,
-      head: restore ? undefined : fixture.head,
-      mutation: false,
-    });
-    expect(result).toMatchObject({ status: "fail", error: null });
-    const findings = result.weakening.filter((finding) => finding.rule === "assertion_loosened");
-    expect(findings).toHaveLength(names.length);
-    for (const name of names) {
-      expect(findings).toContainEqual(
-        expect.objectContaining({
-          severity: "error",
-          test: `tests/test_calc.py::${name}`,
-        }),
-      );
-    }
-  });
+    ["both", null, ["test_divide"], ["DivideCase::test_fraction"]],
+    ["pytest comparison", "    self.assertTrue(divide(1, 4))", ["test_divide"], []],
+    [
+      "unittest comparison",
+      "    assert divide(6, 3) is not None",
+      [],
+      ["DivideCase::test_fraction"],
+    ],
+  ] as const)(
+    "blocks only runtime-corroborated legacy fixture findings: %s",
+    (_, restore, blocked, advisory) => {
+      const fixture = buildFixtureRepo("weakening-py-assertion-loosened");
+      repo = fixture.repo;
+      if (restore) {
+        const file = "tests/test_calc.py";
+        const current = readFileSync(join(repo.dir, file), "utf8");
+        const strict = restore.includes("self.assertTrue")
+          ? "    self.assertEqual(divide(1, 4), 0.25)"
+          : "    assert divide(6, 3) == 2";
+        expect(current).toContain(restore);
+        repo.write(file, current.replace(restore, strict));
+      }
+      const result = runCheck({
+        cwd: repo.dir,
+        base: fixture.base,
+        head: restore ? undefined : fixture.head,
+        mutation: false,
+      });
+      expect(result).toMatchObject({ status: blocked.length > 0 ? "fail" : "pass", error: null });
+      const findings = result.weakening.filter((finding) => finding.rule === "assertion_loosened");
+      expect(findings).toHaveLength(blocked.length + advisory.length);
+      for (const [names, severity] of [
+        [blocked, "error"],
+        [advisory, "warning"],
+      ] as const) {
+        for (const name of names) {
+          expect(findings).toContainEqual(
+            expect.objectContaining({ severity, test: `tests/test_calc.py::${name}` }),
+          );
+        }
+      }
+    },
+  );
 
   it("keeps a parametrized matcher advisory when its execution is not statically proven", () => {
     repo = createRepo();
