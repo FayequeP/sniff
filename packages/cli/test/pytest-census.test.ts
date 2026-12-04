@@ -71,12 +71,6 @@ def test_no_assertions():
         status: "passed",
         assertions: 4,
         line: 10,
-        sites: [
-          "project/tests/helpers.py:2",
-          "project/tests/test_example.py:13",
-          "project/tests/test_example.py:6",
-          "project/tests/test_example.py:8",
-        ],
       },
       {
         file: "project/tests/test_example.py",
@@ -84,12 +78,6 @@ def test_no_assertions():
         status: "passed",
         assertions: 4,
         line: 10,
-        sites: [
-          "project/tests/helpers.py:2",
-          "project/tests/test_example.py:13",
-          "project/tests/test_example.py:6",
-          "project/tests/test_example.py:8",
-        ],
       },
       {
         file: "project/tests/test_example.py",
@@ -97,7 +85,6 @@ def test_no_assertions():
         status: "passed",
         assertions: 0,
         line: 15,
-        sites: [],
       },
     ]);
   });

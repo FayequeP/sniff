@@ -12,8 +12,6 @@ import sys
 import threading
 import _thread
 from collections import Counter
-
-SITE_LIMIT = 256
 from pathlib import Path
 
 sys.path.insert(0, os.getcwd())
@@ -74,7 +72,6 @@ class Census:
         self.focused = []
         self.reports = {}
         self.counts = Counter()
-        self.sites = {}
         self.issues = set()
         self.item_issues = {}
         self.count_issues = set()
@@ -370,12 +367,6 @@ class Census:
                         self.count_issue("an assertion ran outside the instrumented test files and helpers")
                     else:
                         self.counts[item.nodeid] += 1
-                        sites = self.sites.setdefault(item.nodeid, set())
-                        if sites is not None:
-                            if frame.f_lineno != lineno or len(sites) >= SITE_LIMIT:
-                                self.sites[item.nodeid] = None
-                            else:
-                                sites.add(f"{path.relative_to(self.root).as_posix()}:{lineno}")
                     return
             frame = frame.f_back
         self.count_issue("an assertion's source could not be identified")
@@ -537,7 +528,6 @@ class Census:
                 "status": status,
                 "assertions": None if status != "passed" or item.nodeid in self.item_issues else self.counts[item.nodeid],
                 "line": location + 1 if isinstance(location, int) and location >= 0 else None,
-                "sites": None if status != "passed" or item.nodeid in self.item_issues or self.sites.get(item.nodeid, set()) is None else sorted(self.sites.get(item.nodeid, set())),
             })
         if exit_code not in (0, 1, 5):
             self.issue("pytest did not complete normally")

@@ -11,7 +11,6 @@ export interface CensusCase<Runner extends CensusRunner = WireRunner> {
   status: "passed" | "failed" | "skipped" | "todo";
   assertions: number | null;
   line: number | null;
-  sites?: string[] | null;
 }
 
 export interface FocusedCase<Runner extends CensusRunner = WireRunner> {
