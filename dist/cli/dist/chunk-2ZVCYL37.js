@@ -2572,8 +2572,9 @@ function runJest(cwd, files, directory, script, budget) {
     const observationPath = path2.join(directory, `${key}.json`);
     if (!existsSync4(observationPath)) {
       const failure = stripVTControlCharacters(file.message ?? "").split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("\u25CF"));
+      const name = path2.relative(cwd, file.name).replaceAll("\\", "/");
       return unverified(
-        failure ? `Jest could not run ${path2.relative(cwd, file.name).replaceAll("\\", "/")}: ${failure.slice(0, 300)}` : "Jest Circus focus instrumentation did not run"
+        failure?.includes("Jest census environment was not installed") ? `Jest ran ${name} in another test environment, such as one selected with @jest-environment, which the census cannot instrument` : failure ? `Jest could not run ${name}: ${failure.slice(0, 300)}` : "Jest Circus focus instrumentation did not run"
       );
     }
     const observation = jestObservation.safeParse(readJson(observationPath));
