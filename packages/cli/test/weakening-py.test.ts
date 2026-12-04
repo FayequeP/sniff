@@ -358,7 +358,6 @@ class CartCase(unittest.TestCase):
   it.each([
     ["bare assert", "assert len(value()) == 2", "assert len(value())"],
     ["is not None", "assert len(value()) == 2", "assert len(value()) is not None"],
-    ["f-string", 'assert f"{value()}" == "ab"', 'assert f"{value()}"'],
     ["unittest truthiness", "self.assertEqual(len(value()), 2)", "self.assertTrue(len(value()))"],
   ])("reports a direct same-subject %s replacement as an error", (_, before, after) => {
     const source = `import unittest\n\ndef value():\n    return "ab"\n\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        ${before}\n`;
@@ -510,8 +509,8 @@ class CartCase(unittest.TestCase):
 
   it("recognizes an unchanged same-module literal pytest fixture", () => {
     const before =
-      'import pytest\n@pytest.fixture\ndef value():\n    return 2\ndef test_value(value):\n    assert f"{value}" == "2"\n';
-    const after = before.replace('assert f"{value}" == "2"', 'assert f"{value}"');
+      'import pytest\n@pytest.fixture\ndef value():\n    return "ab"\ndef test_value(value):\n    assert len(value) == 2\n';
+    const after = before.replace("assert len(value) == 2", "assert len(value)");
     const result = analyzePython([test(before, after)]);
     expect(result.findings).toContainEqual(
       expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
@@ -543,11 +542,46 @@ class CartCase(unittest.TestCase):
       "assert len(reading()) == 2",
       "assert len(reading())",
     ],
+    [
+      "a fixed-cardinality display",
+      "def reading():\n    return 2\ndef test_value():\n    assert len([reading()]) == 1\n",
+      "assert len([reading()]) == 1",
+      "assert len([reading()])",
+    ],
+    [
+      "a module constant",
+      'NAME = "abc"\ndef test_value():\n    assert len(NAME) == 3\n',
+      "assert len(NAME) == 3",
+      "assert len(NAME)",
+    ],
+    [
+      "a single-field f-string",
+      'def reading():\n    return "ab"\ndef test_value():\n    assert f"{reading()}" == "ab"\n',
+      'assert f"{reading()}" == "ab"',
+      'assert f"{reading()}"',
+    ],
+    [
+      "a reassigned parameter",
+      'def test_value(value):\n    value = "ab"\n    assert len(value) == 2\n',
+      "assert len(value) == 2",
+      "assert len(value)",
+    ],
   ])("keeps %s advisory because its operand domain is unproven", (_, before, from, to) => {
     const result = analyzePython([test(before, before.replace(from, to))]);
     expect(result.error).toBeNull();
     expect(result.findings).not.toContainEqual(
       expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+    );
+  });
+
+  it("does not report a constant unittest method rewrite as a loosening", () => {
+    const before =
+      "import unittest\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(2 + 2, 4)\n";
+    const after = before.replace("self.assertEqual(2 + 2, 4)", "self.assertTrue(2 + 2)");
+    const result = analyzePython([test(before, after)]);
+    expect(result.error).toBeNull();
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened" }),
     );
   });
 

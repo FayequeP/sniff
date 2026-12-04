@@ -104,52 +104,20 @@ describe("runtime census comparison", () => {
     expect(rules(before, after)).toEqual(["census_unverified"]);
   });
 
-  it("downgrades a pytest test replaced by passing parametrized cases of the same function", () => {
-    const file = "tests/test_commands.py";
-    const py = (name: string, status: CensusCase["status"] = "passed"): CensusCase => ({
-      ...test(name, null, status, file),
+  it("blocks a pytest test replaced by unrelated parametrized cases under the same name", () => {
+    const file = "tests/test_calc.py";
+    const py = (name: string): CensusCase => ({
+      ...test(name, 1, "passed", file),
       runner: "pytest",
     });
-    const before = run([py("test_other_command_invoke_with_defaults")]);
-    const after = run([
-      py("test_other_command_invoke_with_defaults[opt_params0-42]"),
-      py("test_other_command_invoke_with_defaults[opt_params1-15]"),
-      py("test_other_command_invoke_with_defaults[opt_params2-expected2]"),
+    const findings = compareCensus(
+      run([py("test_divide_by_zero")]),
+      run([py("test_divide_by_zero[hello]"), py("test_divide_by_zero[world]")]),
+      [],
+    ).filter((finding) => finding.rule === "test_deleted");
+    expect(findings).toEqual([
+      expect.objectContaining({ severity: "error", test: "test_divide_by_zero", file }),
     ]);
-    const deleted = compareCensus(before, after, []).filter(
-      (finding) => finding.rule === "test_deleted",
-    );
-    expect(deleted).toEqual([
-      expect.objectContaining({
-        severity: "warning",
-        file,
-        test: "test_other_command_invoke_with_defaults",
-        detail: expect.stringContaining("parametrized at head into 3 passing cases"),
-      }),
-    ]);
-  });
-
-  it("still blocks a pytest deletion without a passing parametrized successor", () => {
-    const file = "tests/test_commands.py";
-    const py = (name: string, status: CensusCase["status"] = "passed", at = file): CensusCase => ({
-      ...test(name, 1, status, at),
-      runner: "pytest",
-    });
-    const severity = (after: CensusCase[]) =>
-      compareCensus(run([py("test_defaults")]), run(after), [])
-        .filter((finding) => finding.rule === "test_deleted")
-        .map((finding) => finding.severity);
-    expect(severity([])).toEqual(["error"]);
-    expect(severity([py("test_defaults_extra[a]")])).toEqual(["error"]);
-    expect(severity([py("test_defaults[a]"), py("test_defaults[b]", "failed")])).toEqual(["error"]);
-    expect(severity([py("test_defaults[a]", "passed", "tests/test_other.py")])).toEqual(["error"]);
-    expect(
-      compareCensus(
-        run([{ ...test("defaults", 1), runner: "jest" }]),
-        run([{ ...test("defaults[a]", 1), runner: "jest" }]),
-        [],
-      ).map((finding) => [finding.rule, finding.severity]),
-    ).toEqual([["test_deleted", "error"]]);
   });
 
   it("does not pair unrelated tests from different languages", () => {

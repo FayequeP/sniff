@@ -742,6 +742,32 @@ def test_invoice():
     );
   });
 
+  it("blocks a test replaced by unrelated parametrized cases under its name", () => {
+    repo = createRepo();
+    repo.write("pytest.ini", "[pytest]\n");
+    const prefix = "import pytest\n\ndef divide(a, b):\n    return a / b\n\n";
+    repo.write(
+      "test_calc.py",
+      prefix +
+        "def test_divide_by_zero():\n    with pytest.raises(ZeroDivisionError):\n        divide(1, 0)\n",
+    );
+    const base = repo.commit("base");
+    repo.write(
+      "test_calc.py",
+      prefix +
+        '@pytest.mark.parametrize("value", ["hello", "world"])\ndef test_divide_by_zero(value):\n    assert value.isalpha()\n',
+    );
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "fail", error: null });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({
+        rule: "test_deleted",
+        severity: "error",
+        test: "test_divide_by_zero",
+      }),
+    );
+  });
+
   it("keeps the census assertion sites out of the verdict", () => {
     repo = createRepo();
     repo.write("pytest.ini", "[pytest]\n");
