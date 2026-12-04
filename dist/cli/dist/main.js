@@ -13,7 +13,8 @@ var USAGE = `Usage:
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
-  sniff init [--yes] [--workspace <dir>] [--package-manager npm|pnpm|yarn|bun]
+  sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
+             [--package-manager npm|pnpm|yarn|bun]
              [--python <path>] [--python-install <command>] [--base <ref>]
              [--runs-on <label>] [--check]
   sniff mcp
@@ -90,7 +91,7 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-MKP4JCWR.js"),
+    import("./chunk-5UJNWEBG.js"),
     import("./chunk-I22OK76M.js")
   ]);
   const verdict = runGate({
@@ -113,6 +114,7 @@ async function init(argv) {
       yes: { type: "boolean", short: "y", default: false },
       check: { type: "boolean", default: false },
       workspace: { type: "string" },
+      runner: { type: "string" },
       "package-manager": { type: "string" },
       python: { type: "string" },
       "python-install": { type: "string" },
@@ -125,13 +127,14 @@ async function init(argv) {
     process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
     return 2;
   }
-  const { defaultInitIO, runInit } = await import("./chunk-7VDIWOGS.js");
+  const { defaultInitIO, runInit } = await import("./chunk-5XJTL37A.js");
   return runInit(
     {
       cwd: process.cwd(),
       yes: values.yes,
       check: values.check,
       workspace: values.workspace,
+      runner: values.runner,
       packageManager: values["package-manager"],
       python: values.python,
       pythonInstall: values["python-install"],
