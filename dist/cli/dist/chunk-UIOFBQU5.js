@@ -3,16 +3,14 @@ import {
   GateTamperEvidence,
   Verdict,
   context,
-  getOctokit,
-  serializeVerdict
-} from "./chunk-W3APGVB2.js";
-import {
   getInput,
+  getOctokit,
   safeText,
+  serializeVerdict,
   setOutput,
   summary,
   warning
-} from "./chunk-7C4LA67W.js";
+} from "./chunk-OUQML7LI.js";
 
 // src/gate.ts
 import { spawnSync } from "node:child_process";

@@ -3,24 +3,24 @@ import {
   MAX_REPORT_BYTES
 } from "./cli/dist/chunk-I6JMYRS5.js";
 import {
+  MAX_MANIFEST_BYTES,
+  deletionManifest,
   waivableDeletions
-} from "./cli/dist/chunk-JR3BGQIG.js";
+} from "./cli/dist/chunk-6Q4N6KZY.js";
 import {
   Verdict,
   context,
-  getOctokit,
-  renderMarkdown,
-  serializeVerdict
-} from "./cli/dist/chunk-W3APGVB2.js";
-import "./cli/dist/chunk-EBUMQO4B.js";
-import {
   error,
   getInput,
+  getOctokit,
+  renderMarkdown,
+  serializeVerdict,
   setFailed,
   setOutput,
   summary,
   warning
-} from "./cli/dist/chunk-7C4LA67W.js";
+} from "./cli/dist/chunk-OUQML7LI.js";
+import "./cli/dist/chunk-EBUMQO4B.js";
 import "./cli/dist/chunk-WX5NAWU6.js";
 
 // src/run.ts
@@ -293,13 +293,11 @@ async function run() {
     setOutput("verdict-path", verdictPath);
     setOutput("comment-path", commentPath);
     setOutput("check-run-id", checkRunId ?? "");
-    const waived = deletions === "separate" ? waivableDeletions(verdict) : null;
+    const eligible = deletions === "separate" ? waivableDeletions(verdict) : null;
+    const waived = eligible && Buffer.byteLength(deletionManifest(head, eligible)) <= MAX_MANIFEST_BYTES ? eligible : null;
     const routed = waived ? "pass" : verdict.status;
     setOutput("deletion-count", waived?.length ?? 0);
-    setOutput(
-      "deletion-findings",
-      JSON.stringify({ version: 1, head: head.toLowerCase(), findings: waived ?? [] })
-    );
+    setOutput("deletion-findings", deletionManifest(head, waived ?? []));
     const note = waived ? `_${waived.length} blocking test deletions are reported by the separate **Sniff test deletions** check._
 
 ` : "";

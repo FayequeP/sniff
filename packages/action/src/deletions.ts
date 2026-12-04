@@ -8,7 +8,11 @@ export type Deletion = { id: string; rule: string; file: string; title: string }
 export type DeletionCheck = "evidence" | "deletions";
 
 const DELETION_RULES = new Set(["test_deleted", "test_file_deleted"]);
-const UNVERIFIED_RULES = new Set(["census_unverified", "weakening_unverified", "test_parse_failed"]);
+const UNVERIFIED_RULES = new Set([
+  "census_unverified",
+  "weakening_unverified",
+  "test_parse_failed",
+]);
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const ID = /^[0-9a-f]{16}$/;
 export const MAX_DELETIONS = 100;
@@ -70,7 +74,12 @@ function parseManifest(text: string, head: string): Deletion[] | null {
     const value: unknown = JSON.parse(text);
     if (typeof value !== "object" || value === null) return null;
     const { version, head: bound, findings } = value as Record<string, unknown>;
-    if (version !== 1 || bound !== head || !Array.isArray(findings) || findings.length > MAX_DELETIONS)
+    if (
+      version !== 1 ||
+      bound !== head ||
+      !Array.isArray(findings) ||
+      findings.length > MAX_DELETIONS
+    )
       return null;
     const valid = findings.every((item) => {
       const { id, rule, file, title, ...rest } = (item ?? {}) as Record<string, unknown>;
@@ -122,7 +131,10 @@ export function evaluateDeletions(
     };
   }
   if (findings.length === 0) {
-    return { pass: true, summary: `Sniff found no blocking test deletions at head \`${short}\`.\n` };
+    return {
+      pass: true,
+      summary: `Sniff found no blocking test deletions at head \`${short}\`.\n`,
+    };
   }
   return {
     pass: false,
