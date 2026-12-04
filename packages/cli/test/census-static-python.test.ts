@@ -461,7 +461,7 @@ def pytest_runtest_setup(item):
     },
   );
 
-  it("reports the accepted false block from a recursively registered changed plugin", () => {
+  it("keeps a recursively registered changed plugin rewrite advisory", () => {
     repo = createRepo();
     const before = `import os
 
@@ -497,7 +497,7 @@ def pytest_runtest_setup(item):
     vi.stubEnv("PRICE", "2");
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
-      status: "fail",
+      status: "pass",
       error: null,
       census: {
         base: { state: "ok", tests: [{ name: "test_invoice", assertions: 1 }] },
@@ -505,7 +505,7 @@ def pytest_runtest_setup(item):
       },
     });
     const finding = result.weakening.find((item) => item.rule === "assertion_loosened");
-    expect(finding).toMatchObject({ severity: "error", test: "test_invoice.py::test_invoice" });
+    expect(finding).toMatchObject({ severity: "warning", test: "test_invoice.py::test_invoice" });
     for (const limitation of [
       "test modules",
       "environment or options",
@@ -873,7 +873,7 @@ def test_invoice():
         expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       );
       expect(changed.weakening).not.toContainEqual(
-        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
+        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
       );
     },
   );

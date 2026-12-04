@@ -9,7 +9,6 @@ Stdlib only; run as "python3 -I sniff_pyscan.py" on Python 3.10 or newer.
 
 import ast
 import base64
-import builtins
 import configparser
 import fnmatch
 import hashlib
@@ -801,50 +800,6 @@ def subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dyn
     return True
 
 
-def primitive_subject(subject, fn, module_bindings):
-    names = local_names(fn)
-    if not (
-        isinstance(subject, ast.Call)
-        and isinstance(subject.func, ast.Name)
-        and subject.func.id == "len"
-        and "len" not in names
-        and "len" not in module_bindings
-        and len(subject.args) == 1
-        and not subject.keywords
-    ):
-        return False
-    arguments = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
-    stored = {node.id for node in ast.walk(fn) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
-
-    def variable(node):
-        if isinstance(node, ast.Name):
-            return node.id in arguments and node.id != "self" and node.id not in stored
-        if not isinstance(node, ast.Call):
-            return False
-        if isinstance(node.func, ast.Name):
-            return node.func.id not in names and node.func.id not in dir(builtins)
-        return isinstance(node.func, ast.Attribute)
-
-    operand = subject.args[0]
-    if (
-        isinstance(operand, ast.BinOp)
-        and isinstance(operand.op, ast.Mult)
-        and isinstance(operand.left, ast.List)
-        and len(operand.left.elts) == 1
-        and isinstance(operand.left.elts[0], ast.Constant)
-    ):
-        operand = operand.right
-    return variable(operand)
-
-
-def assertion_lines(fn):
-    lines = {}
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assert) or (isinstance(node, ast.Call) and method_matcher(node)):
-            lines[node.lineno] = lines.get(node.lineno, 0) + 1
-    return lines
-
-
 def standard_assertion_method(fn, tree, owners):
     owner = owners.get(id(fn))
     if owner is None or owner.decorator_list or owner.keywords or len(owner.bases) != 1:
@@ -907,9 +862,7 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
         not owner.decorator_list and not owner.keywords and (not owner.bases or method_safe)
     )
 
-    lines = assertion_lines(fn)
-
-    def add(subject, kind, position=None, method=False, line=None):
+    def add(subject, kind, position=None, method=False):
         dump = ast.dump(subject, include_attributes=False)
         if dump not in dependency_cache:
             dependency_cache[dump] = owner_safe and subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dynamic, setup_names)
@@ -918,21 +871,19 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
             "subject": hashlib.sha256(dump.encode()).hexdigest(), "kind": kind,
             "position": fact_position, "context": context,
             "dependencies": dependency_cache[dump] and (not method or method_safe),
-            "primitive": primitive_subject(subject, fn, module_bindings),
-            "line": line if lines.get(line) == 1 else None,
         })
 
     for node in ast.walk(fn):
         if isinstance(node, ast.Assert):
             subject, kind = matcher(node.test)
-            add(subject, kind, direct.get(id(node)), line=node.lineno)
+            add(subject, kind, direct.get(id(node)))
             for child in ast.walk(node.test):
                 if child is not node.test and isinstance(child, ast.Compare):
                     add(child.left, "other")
         elif isinstance(node, ast.Call):
             fact = method_matcher(node)
             if fact:
-                add(fact[0], fact[1], direct.get(id(node)), method=True, line=node.lineno)
+                add(fact[0], fact[1], direct.get(id(node)), method=True)
                 for arg in node.args:
                     for child in ast.walk(arg):
                         if isinstance(child, ast.Compare):
