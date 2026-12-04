@@ -1791,22 +1791,23 @@ function safeJestTransform({
 import { existsSync as existsSync3, readFileSync as readFileSync5 } from "node:fs";
 import { join as join4 } from "node:path";
 var MAX_DEPTH = 5;
-var TOOLS = /* @__PURE__ */ new Set([
-  "tsc",
-  "vue-tsc",
+var CHECKERS = /* @__PURE__ */ new Set([
   "tsd",
   "tstyche",
   "eslint",
   "oxlint",
   "biome",
   "prettier",
-  "oxfmt",
   "dprint",
+  "oxfmt",
   "stylelint",
   "publint",
   "attw",
   "knip",
-  "flow",
+  "flow"
+]);
+var TYPECHECKERS = /* @__PURE__ */ new Set(["tsc", "vue-tsc"]);
+var PREPARERS = /* @__PURE__ */ new Set([
   "rollup",
   "tsup",
   "tsdown",
@@ -1817,6 +1818,7 @@ var TOOLS = /* @__PURE__ */ new Set([
   "rimraf",
   "shx"
 ]);
+var WRITE_FLAGS = /* @__PURE__ */ new Set(["--write", "-w", "--fix", "--apply", "--apply-unsafe", "--unsafe"]);
 var UNSUPPORTED = {
   node: "--test",
   tsx: "--test",
@@ -1871,7 +1873,6 @@ var FLAGS = {
     booleans: /* @__PURE__ */ new Set([
       "coverage",
       "collectCoverage",
-      "ci",
       "verbose",
       "silent",
       "runInBand",
@@ -1964,14 +1965,25 @@ function expand(scripts, names, extra, depth, seen) {
     const body = scripts[name];
     if (typeof body !== "string") refuse(`refers to script \`${name}\`, which is missing`);
     if (seen.includes(name)) refuse(`refers to script \`${name}\` recursively`);
+    for (const hook of [`pre${name}`, `post${name}`]) {
+      if (typeof scripts[hook] === "string")
+        refuse(`has a \`${hook}\` lifecycle script, which Sniff cannot verify`);
+    }
     if (depth >= MAX_DEPTH) refuse("nests scripts too deeply");
     const parsed = steps(tokenizeScript(body));
     parsed.at(-1)?.push(...extra);
     return parsed.flatMap((step) => classify(scripts, step, depth + 1, [...seen, name]));
   });
 }
-function runArgs(args) {
-  return args[0] === "--" ? args.slice(1) : args;
+function npmArgs(args) {
+  if (args.length && args[0] !== "--")
+    refuse(`passes \`${args.join(" ")}\` to npm without \`--\`, so npm may consume it`);
+  return args.slice(1);
+}
+function forwardedArgs(command, args) {
+  if (args[0] === "--")
+    refuse(`passes \`--\` to ${command}, whose forwarding of it depends on the ${command} version`);
+  return args;
 }
 function classify(scripts, step, depth, seen) {
   const [command = "", ...args] = step;
@@ -1981,7 +1993,7 @@ function classify(scripts, step, depth, seen) {
     if (!name || name.startsWith("-"))
       refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
     const names = name?.startsWith("/") && name.endsWith("/") && (name?.length ?? 0) > 2 ? matchScripts(scripts, name, "regex") : [name];
-    return expand(scripts, names, runArgs(rest), depth, seen);
+    return expand(scripts, names, rest, depth, seen);
   };
   const silent = (rest) => {
     const index = rest.findIndex((arg) => !["-s", "--silent", "--if-present"].includes(arg));
@@ -1991,10 +2003,15 @@ function classify(scripts, step, depth, seen) {
     const [sub, ...rest] = silent(args);
     if (["run", "run-script", "rum", "urn"].includes(sub ?? "")) {
       const [name, ...more] = silent(rest);
-      return reference(name, more);
+      return reference(name, npmArgs(more));
     }
-    if (["test", "t", "tst"].includes(sub ?? "")) return reference("test", rest);
-    if (["exec", "x"].includes(sub ?? "")) return binary(runArgs(rest));
+    if (["test", "t", "tst"].includes(sub ?? "")) return reference("test", npmArgs(rest));
+    if (["exec", "x"].includes(sub ?? "")) {
+      if (rest[0] === "--") return binary(rest.slice(1));
+      if (rest.some((arg) => arg.startsWith("-")))
+        refuse(`passes options to npm ${sub} without \`--\`, so npm may consume them`);
+      return binary(rest);
+    }
     return refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
   }
   if (command === "pnpm" || command === "yarn") {
@@ -2003,27 +2020,33 @@ function classify(scripts, step, depth, seen) {
       refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
     if (sub === "run" || sub === "run-script") {
       const [name, ...more] = silent(rest);
-      return reference(name, more);
+      return reference(name, forwardedArgs(command, more));
     }
-    if (sub === "test" || sub === "t") return reference("test", rest);
-    if (sub === "exec") return binary(runArgs(rest));
-    if (typeof scripts[sub] === "string") return reference(sub, rest);
+    if (sub === "test" || sub === "t") return reference("test", forwardedArgs(command, rest));
+    if (sub === "exec") return binary(forwardedArgs(command, rest));
+    if (typeof scripts[sub] === "string")
+      return reference(sub, forwardedArgs(command, rest));
     return binary([sub, ...rest]);
   }
-  if (command === "nr") return reference(args[0], args.slice(1));
+  if (command === "nr") return reference(args[0], forwardedArgs(command, args.slice(1)));
   if (command === "run-s" || command === "run-p" || command === "npm-run-all") {
     const names = args.filter(
       (arg) => !["-s", "-p", "--serial", "--sequential", "--parallel"].includes(arg)
     );
     if (names.some((arg) => arg.startsWith("-")))
       refuse(`passes options to ${command} that Sniff cannot classify`);
-    return expand(
+    const leaves = expand(
       scripts,
       [...new Set(names.flatMap((name) => matchScripts(scripts, name, "glob")))],
       [],
       depth,
       seen
     );
+    const parallel = command === "run-p" || args.includes("-p") || args.includes("--parallel");
+    const prepared = leaves.find((leaf) => "tool" in leaf && leaf.prepares);
+    if (parallel && prepared && "prepares" in prepared && leaves.some((leaf) => "runner" in leaf))
+      refuse(`${prepared.prepares} in parallel, which can prepare files the tests read`);
+    return leaves;
   }
   if (command === "npx") {
     const index = args.findIndex((arg) => !["-y", "--yes", "--no-install", "--no"].includes(arg));
@@ -2035,8 +2058,11 @@ function classify(scripts, step, depth, seen) {
     const name = bin.split("/").at(-1) ?? bin;
     if (!bin || bin.startsWith("-"))
       refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
-    if (name === "vitest" || name === "jest" || name === "mocha")
-      return [{ runner: name, args: rest }];
+    const runner = name === "vitest" || name === "jest" || name === "mocha";
+    const known = runner || name in UNSUPPORTED || TYPECHECKERS.has(name) || CHECKERS.has(name) || PREPARERS.has(name) || name === "vite";
+    if (known && bin.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(bin))
+      refuse(`runs \`${bin}\` by path, which Sniff cannot verify is the installed ${name}`);
+    if (runner) return [{ runner: name, args: rest }];
     if (name in UNSUPPORTED) {
       const marker = UNSUPPORTED[name];
       if (marker === null || rest.includes(marker))
@@ -2044,7 +2070,20 @@ function classify(scripts, step, depth, seen) {
           `runs \`${name}${marker ? ` ${marker}` : ""}\`, which Sniff's census does not support`
         );
     }
-    if (TOOLS.has(name) || name === "vite" && rest[0] === "build") return [{ tool: name }];
+    if (TYPECHECKERS.has(name)) {
+      const index = rest.indexOf("--noEmit");
+      return index < 0 || rest[index + 1] === "false" ? [{ tool: name, prepares: `runs \`${name}\` without \`--noEmit\` before the tests` }] : [{ tool: name }];
+    }
+    if (CHECKERS.has(name)) {
+      return rest.some((arg) => WRITE_FLAGS.has(arg.split("=")[0])) || name === "dprint" && rest[0] !== "check" || name === "oxfmt" && !rest.includes("--check") && !rest.includes("--list-different") ? [
+        {
+          tool: name,
+          prepares: `runs \`${argv.join(" ")}\` before the tests`
+        }
+      ] : [{ tool: name }];
+    }
+    if (PREPARERS.has(name) || name === "vite" && rest[0] === "build")
+      return [{ tool: name, prepares: `runs \`${name}\` before the tests` }];
     return refuse(
       `runs \`${argv.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`
     );
@@ -2065,6 +2104,11 @@ function options(runner, args) {
     const inline = match?.[2];
     const name = raw.startsWith("no-") ? raw.slice(3).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : raw;
     if (runner === "vitest" && name.startsWith("coverage.")) continue;
+    if (runner === "jest" && name === "ci") {
+      if (inline !== void 0) refuse(`passes \`${arg}\` to jest, which Sniff cannot preserve`);
+      script.ci = !raw.startsWith("no-");
+      continue;
+    }
     if (table.booleans.has(name)) continue;
     const value = () => {
       if (inline !== void 0) return inline;
@@ -2100,6 +2144,9 @@ function resolveTestScript(scripts) {
     if (runners.length === 0) refuse("does not run Vitest, Jest or Mocha");
     if (runners.length > 1) refuse("runs the test runner more than once");
     const [leaf] = runners;
+    const prepared = leaves.slice(0, leaves.indexOf(leaf)).find((step) => "tool" in step && step.prepares);
+    if (prepared && "prepares" in prepared)
+      refuse(`${prepared.prepares}, which can prepare files the tests read`);
     return options(leaf?.runner, leaf?.args ?? []);
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
@@ -2136,6 +2183,7 @@ function vitestOptions(script) {
 function jestOptions(script) {
   return [
     ...script.config === void 0 ? [] : [`--config=${script.config}`],
+    ...script.ci === void 0 ? [] : [script.ci ? "--ci" : "--no-ci"],
     ...script.root === void 0 ? [] : [`--rootDir=${script.root}`]
   ];
 }
@@ -2572,10 +2620,15 @@ function runJest(cwd, files, directory, script, budget) {
     const observationPath = path2.join(directory, `${key}.json`);
     if (!existsSync4(observationPath)) {
       const failure = stripVTControlCharacters(file.message ?? "").split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("\u25CF"));
-      const name = path2.relative(cwd, file.name).replaceAll("\\", "/");
-      return unverified(
-        failure?.includes("Jest census environment was not installed") ? `Jest ran ${name} in another test environment, such as one selected with @jest-environment, which the census cannot instrument` : failure ? `Jest could not run ${name}: ${failure.slice(0, 300)}` : "Jest Circus focus instrumentation did not run"
-      );
+      const name = files.get(file.name) ?? path2.basename(file.name);
+      if (failure?.includes("Jest census environment was not installed"))
+        return unverified(
+          `Jest ran ${name} in another test environment, such as one selected with @jest-environment, which the census cannot instrument`
+        );
+      if (!failure) return unverified("Jest Circus focus instrumentation did not run");
+      process.stderr.write(`Sniff: Jest could not run ${name}: ${failure}
+`);
+      return unverified(`Jest could not load ${name}; see the local Sniff output for Jest's error`);
     }
     const observation = jestObservation.safeParse(readJson(observationPath));
     if (!observation.success || observation.data.file !== file.name || observation.data.hasFocusedTests !== observation.data.focused.length > 0) {

@@ -24,24 +24,21 @@ def inside(path, root):
 def redirect_to_snapshot(root, origin, runtime):
     if origin == root:
         return False
-    redirected = []
+    live = False
     for index, entry in enumerate(sys.path):
         if not entry:
             continue
         path = Path(entry).resolve()
         if not inside(path, origin) or inside(path, root) or inside(path, runtime):
             continue
+        live = True
         target = root / path.relative_to(origin)
         if target.is_dir():
             sys.path[index] = str(target)
-            redirected.append(str(target))
-    if redirected:
-        inherited = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
-        os.environ["PYTHONPATH"] = os.pathsep.join(redirected + inherited)
-    return bool(redirected)
+    return live
 
 
-SNAPSHOT_PATHS = redirect_to_snapshot(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), Path(sys.prefix).resolve())
+ORIGIN_PATHS = redirect_to_snapshot(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), Path(sys.prefix).resolve())
 
 try:
     import pytest
@@ -163,15 +160,10 @@ class Census:
             self.project_files[filename] = path is not None and inside(path, self.root) and not inside(path, self.runtime_dir)
         return self.project_files[filename]
 
-    def check_child_environment(self, executable, args, env):
-        if not SNAPSHOT_PATHS:
-            return
-        if env is not None and env.get("PYTHONPATH", env.get(b"PYTHONPATH")) not in (os.environ["PYTHONPATH"], os.fsencode(os.environ["PYTHONPATH"])):
-            self.issue("a subprocess replaced the environment that points Python at the snapshot")
-        argv = [os.fsdecode(arg) for arg in (args if isinstance(args, (list, tuple)) else [args]) if isinstance(arg, (str, bytes, os.PathLike))]
-        program = os.path.basename(os.fsdecode(executable) if isinstance(executable, (str, bytes, os.PathLike)) else (argv[0] if argv else "")).lower()
-        if program.startswith("python") and any(arg in ("-I", "-E") for arg in argv[1:]):
-            self.issue("a Python subprocess ignores the environment that points it at the snapshot")
+    def subprocess_started(self, frame=None):
+        if ORIGIN_PATHS:
+            self.issue("a subprocess can import code from the original checkout, because the Python path points into it")
+        self.count_issue("assertions in subprocesses cannot be instrumented", frame or sys._getframe(1))
 
     def check_live_path(self, filename):
         if self.origin == self.root or not isinstance(filename, (str, bytes, os.PathLike)):
@@ -189,11 +181,7 @@ class Census:
         elif event == "import" and len(args) > 1 and args[1]:
             self.check_live_path(args[1])
         elif event in ("os.fork", "os.forkpty", "os.posix_spawn", "os.system", "os.spawn", "subprocess.Popen", "_posixsubprocess.fork_exec"):
-            if event == "subprocess.Popen" and len(args) == 4:
-                self.check_child_environment(args[0], args[1], args[3])
-            elif event == "os.posix_spawn" and len(args) == 3:
-                self.check_child_environment(args[0], args[1], args[2])
-            self.count_issue("assertions in subprocesses cannot be instrumented")
+            self.subprocess_started()
         elif event == "_thread.start_new_thread":
             self.issue("assertions in spawned threads cannot be instrumented")
         elif event == "sys.setprofile" and not self.setting_profile:
@@ -212,7 +200,7 @@ class Census:
         if event == "c_call" and arg in self.thread_calls or event == "call" and frame.f_code is self.thread_start:
             self.issue("assertions in spawned threads cannot be instrumented")
         elif event == "c_call" and arg in self.process_calls or event == "call" and frame.f_code in (self.subprocess_start, self.multiprocessing_start):
-            self.count_issue("assertions in subprocesses cannot be instrumented", frame)
+            self.subprocess_started(frame)
 
     def check_loaded_modules(self):
         for module in list(sys.modules.values()):
