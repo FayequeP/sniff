@@ -1078,9 +1078,15 @@ def test_invoice():
     ["an unrelated subject", "assert six()"],
   ])("keeps %s advisory when the runtime assertion count is unchanged", (_, after) => {
     repo = createRepo();
-    repo.write("tests/test_calc.py", "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n");
+    repo.write(
+      "tests/test_calc.py",
+      "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n",
+    );
     const base = repo.commit("base");
-    repo.write("tests/test_calc.py", `def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    ${after}\n`);
+    repo.write(
+      "tests/test_calc.py",
+      `def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    ${after}\n`,
+    );
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
       status: "pass",
@@ -1122,7 +1128,8 @@ def test_invoice():
 
   it("keeps two changed matchers in one test advisory with real pytest counts", () => {
     repo = createRepo();
-    const before = "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n    assert six() == 6\n";
+    const before =
+      "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n    assert six() == 6\n";
     repo.write("tests/test_calc.py", before);
     const base = repo.commit("base");
     repo.write("tests/test_calc.py", before.replace(" == 4", "").replace(" == 6", ""));
