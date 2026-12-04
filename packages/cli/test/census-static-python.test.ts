@@ -1074,13 +1074,13 @@ def test_invoice():
   });
 
   it.each([
-    ["an equivalent bool wrapper", "assert bool(2 + 2 == 4)"],
-    ["an unrelated subject", "assert 3 + 3"],
+    ["an equivalent bool wrapper", "assert bool(total() == 4)"],
+    ["an unrelated subject", "assert six()"],
   ])("keeps %s advisory when the runtime assertion count is unchanged", (_, after) => {
     repo = createRepo();
-    repo.write("tests/test_calc.py", "def test_value():\n    assert 2 + 2 == 4\n");
+    repo.write("tests/test_calc.py", "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n");
     const base = repo.commit("base");
-    repo.write("tests/test_calc.py", `def test_value():\n    ${after}\n`);
+    repo.write("tests/test_calc.py", `def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    ${after}\n`);
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
       status: "pass",
@@ -1099,12 +1099,12 @@ def test_invoice():
     repo = createRepo();
     repo.write(
       "tests/test_calc.py",
-      "def test_value():\n    assert 2 + 2 == 4\n    assert 2 + 2 == 4\n",
+      "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n    assert total() == 4\n",
     );
     const base = repo.commit("base");
     repo.write(
       "tests/test_calc.py",
-      "def test_value():\n    assert 2 + 2 == 4\n    assert 2 + 2\n",
+      "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n    assert total()\n",
     );
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
@@ -1122,7 +1122,7 @@ def test_invoice():
 
   it("keeps two changed matchers in one test advisory with real pytest counts", () => {
     repo = createRepo();
-    const before = "def test_value():\n    assert 2 + 2 == 4\n    assert 3 + 3 == 6\n";
+    const before = "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    assert total() == 4\n    assert six() == 6\n";
     repo.write("tests/test_calc.py", before);
     const base = repo.commit("base");
     repo.write("tests/test_calc.py", before.replace(" == 4", "").replace(" == 6", ""));
@@ -1190,12 +1190,12 @@ def test_invoice():
     repo = createRepo();
     repo.write(
       "tests/test_calc.py",
-      "def test_value():\n    if False:\n        assert 2 + 2 == 4\n    assert True\n",
+      "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    if False:\n        assert total() == 4\n    assert True\n",
     );
     const base = repo.commit("base");
     repo.write(
       "tests/test_calc.py",
-      "def test_value():\n    if False:\n        assert 2 + 2\n    assert True\n",
+      "def total():\n    return 4\ndef six():\n    return 6\ndef test_value():\n    if False:\n        assert total()\n    assert True\n",
     );
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
@@ -1214,10 +1214,10 @@ def test_invoice():
   it("keeps a class-skipped matcher change advisory with real pytest", () => {
     repo = createRepo();
     const source =
-      'import pytest\n@pytest.mark.skip(reason="not yet")\nclass TestValue:\n    def test_value(self):\n        assert 2 + 2 == 4\n';
+      'import pytest\ndef total():\n    return 4\n@pytest.mark.skip(reason="not yet")\nclass TestValue:\n    def test_value(self):\n        assert total() == 4\n';
     repo.write("tests/test_calc.py", source);
     const base = repo.commit("base");
-    repo.write("tests/test_calc.py", source.replace("assert 2 + 2 == 4", "assert 2 + 2"));
+    repo.write("tests/test_calc.py", source.replace("assert total() == 4", "assert total()"));
     const result = runCheck({ cwd: repo.dir, base, mutation: false });
     expect(result).toMatchObject({
       status: "pass",
