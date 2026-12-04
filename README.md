@@ -57,6 +57,18 @@ Commit the project's `bun.lock` or legacy `bun.lockb` and check that it exists b
 
 Bun runs the project's install lifecycle scripts, so only install trusted project code without exposing sensitive credentials. Node must meet Sniff's version requirement above and the selected runner's own requirements. Do not force Sniff to run under Bun with `bun --bun`, `bunx --bun`, or Bun's `run.bun` setting: the Bun-hosted CLI is unsupported. Native `bun:test` is also unsupported; use a supported Vitest or Jest suite, not `bun test`. A skipped or otherwise successful result does not establish coverage for an unsupported runner.
 
+### Set up a project with `sniff init`
+
+This checkout adds `sniff init`, which `@sniffci/cli@1.0.1` does not include. Run it from the package you want to check. It detects the Git root, the package and its lockfile, the package manager, the test runner, the Node range and, for pytest, the active Python environment. It shows what it will change and asks before it does anything:
+
+- For Vitest, Jest, or Mocha it installs exact `@stryker-mutator/core@10.1.1` and the matching runner as development dependencies through the project's package manager. For pytest it installs `mutmut==3.8.1` into the verified active virtualenv or conda environment. It never installs globally, never creates a virtual environment, and never upgrades an existing engine.
+- It writes `.github/workflows/sniff.yml` (read-only analysis) and `.github/workflows/sniff-comment.yml` (the trusted sticky-comment publisher). Both pin the Action to a reviewed full commit SHA and run on `ubuntu-latest`; use `--runs-on <label>` for another runner. It never overwrites an existing file that differs, and it never edits tests, source, unrelated manifests, or branch protection.
+- After a successful setup it runs one `sniff check` against `origin/HEAD` or `--base <ref>`. A clean tree can be `skipped`; that is not a mutation result.
+
+A package with both JavaScript tests and pytest needs both engines, because the pinned check sends changed sources to both; init asks before setting up both, or stops and asks for `--runner all`. When a choice is ambiguous, such as conflicting lockfiles, init asks, or stops and names the flag to pass: `--workspace`, `--runner`, `--package-manager`, `--python`, `--python-install`, `--base`, and `--runs-on` (a Linux or macOS runner label). Init asks before it runs the project's Python interpreter or package-manager shim to inspect the environment, and before any edit; `--yes` accepts only unambiguous choices, and without a terminal init stops with instructions. If an install or write fails partway, init lists the completed steps and the files to check, and it never replaces a workflow that appeared after the preview. Rerunning it on an unchanged project changes nothing; add `--check` to run the check again. Yarn Plug'n'Play, native `bun:test`, and runner setups that Sniff cannot tell apart are reported as unsupported instead of guessed.
+
+The pinned Action runs project tests on its own Node 24, so init refuses a project whose Node range excludes it. For pytest, the generated workflow installs the project's test dependencies (from a single `requirements-dev.txt`, `requirements-test.txt` or `requirements.txt`, or from `--python-install "<command>"`) and mutmut into one prepared virtual environment on `PATH`. It fails the job if a project `.venv` would replace that environment. For uv or Poetry projects, init prints the exact `uv add --dev mutmut==3.8.1` or `poetry add --group dev mutmut==3.8.1` command for you to run instead of using pip.
+
 ### CLI options and exit codes
 
 | Option                                    | Meaning                                                                   |
