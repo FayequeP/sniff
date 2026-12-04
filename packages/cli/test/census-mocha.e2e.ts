@@ -278,6 +278,53 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     }
   });
 
+  it("fails closed when npm passes package config to the tests", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.config = { locale: "fr" };
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+        repo.write(
+          "project/test/locale.js",
+          '(process.env.npm_package_config_locale === "fr" ? it : it.skip)("formats in French", function () {});\n',
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const native = spawnSync("npm", ["test"], {
+      cwd: join(fixture.repo.dir, "project"),
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(native.status, native.stderr).toBe(0);
+    expect(native.stdout).not.toContain("pending");
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+  });
+
+  it("fails closed when .npmrc sets node-options for the tests", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write("project/.npmrc", "node-options=--require ./preload.cjs\n");
+        repo.write("project/preload.cjs", "globalThis.alternateProfile = true;\n");
+        repo.write(
+          "project/test/profile.js",
+          '(globalThis.alternateProfile ? it.skip : it)("default profile", function () {});\n',
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const native = spawnSync("npm", ["test"], {
+      cwd: join(fixture.repo.dir, "project"),
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(native.status, native.stderr).toBe(0);
+    expect(native.stdout).toContain("1 pending");
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+  });
+
   it.each(["pretest", "posttest"] as const)(
     "treats a changed %s lifecycle script as runner configuration",
     (script) => {

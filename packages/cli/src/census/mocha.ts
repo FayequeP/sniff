@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
+import { launchEnvironment } from "./environment.js";
 import { isPlainScript, resolveTestScript } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
@@ -85,6 +86,7 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
       "The Mocha test script selects files or options Sniff's Mocha census does not model",
     );
   }
+  const env = launchEnvironment(root, cwd, script);
   for (const start of [cwd, ...(originRoot ? [dirname(realpathSync(originRoot))] : [])]) {
     for (let dir = start; ; dir = dirname(dir)) {
       budget?.check();
@@ -125,7 +127,7 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
       return file;
     });
   if (!files.length) throw new Error("Mocha did not discover any test files");
-  return { root, files, runner: require.resolve("mocha") };
+  return { root, files, runner: require.resolve("mocha"), env };
 }
 
 export function discoverMochaFiles(request: CensusRequest): string[] {
@@ -238,7 +240,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
       {
         cwd: request.cwd,
         env: {
-          ...process.env,
+          ...selected.env,
           SNIFF_MOCHA_CENSUS: JSON.stringify({
             runner: selected.runner,
             files: selected.files,

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { launchEnvironment } from "./environment.js";
 
 export type ScriptRunner = "vitest" | "jest" | "mocha";
 
@@ -11,10 +12,11 @@ export interface TestScript {
   projects: string[];
   root?: string;
   dir?: string;
+  event?: string;
 }
 
 type Scripts = Record<string, unknown>;
-type Leaf = { runner: ScriptRunner; args: string[] } | { tool: string };
+type Leaf = { runner: ScriptRunner; args: string[]; event: string } | { tool: string };
 
 const MAX_DEPTH = 5;
 const TOOLS = new Set([
@@ -276,7 +278,7 @@ function classify(scripts: Scripts, step: string[], depth: number, seen: string[
     const known = runner || name in UNSUPPORTED || TOOLS.has(name) || name === "vite";
     if (known && bin.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(bin))
       refuse(`runs \`${bin}\` by path, which Sniff cannot verify is the installed ${name}`);
-    if (runner) return [{ runner: name, args: rest }];
+    if (runner) return [{ runner: name, args: rest, event: seen.at(-1) as string }];
     if (name in UNSUPPORTED) {
       const marker = UNSUPPORTED[name];
       if (marker === null || rest.includes(marker as string))
@@ -355,7 +357,7 @@ export function resolveTestScript(
     const before = leaves.slice(0, leaves.indexOf(leaf as Leaf)).find((step) => "tool" in step);
     if (before && "tool" in before)
       refuse(`runs \`${before.tool}\` before the tests, which Sniff does not run`);
-    return options(leaf?.runner as ScriptRunner, leaf?.args ?? []);
+    return { ...options(leaf?.runner as ScriptRunner, leaf?.args ?? []), event: leaf?.event };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -371,7 +373,14 @@ export function isPlainScript(script: TestScript): boolean {
   );
 }
 
-export function projectTestScript(cwd: string, runner: ScriptRunner): TestScript {
+export type ProjectScript = TestScript & { env: NodeJS.ProcessEnv };
+
+export function projectTestScript(root: string, cwd: string, runner: ScriptRunner): ProjectScript {
+  const script = testScript(cwd, runner);
+  return { ...script, env: launchEnvironment(root, cwd, script) };
+}
+
+function testScript(cwd: string, runner: ScriptRunner): TestScript {
   const packagePath = join(cwd, "package.json");
   if (!existsSync(packagePath)) return { runner, projects: [] };
   const parsed = z
