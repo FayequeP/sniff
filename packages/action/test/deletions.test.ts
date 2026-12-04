@@ -1,28 +1,44 @@
 import { ASSERTION_CONTRACT, buildVerdict, type WeakeningFinding } from "@sniffci/cli";
 import { describe, expect, it } from "vitest";
-import { deletionId, evaluateDeletionGate, waivableDeletions } from "../src/deletions.js";
+import {
+  type DeletionCheck,
+  deletionId,
+  deletionManifest,
+  evaluateDeletions,
+  MAX_MANIFEST_BYTES,
+  waivableDeletions,
+} from "../src/deletions.js";
 
 const HEAD = "a".repeat(40);
-const run = (state: "ok" | "failed" | "unverified" = "ok") => ({
-  tests: [],
+const FILE = "test/flags.test.js";
+const NAME = "rejects bad flag";
+const test = (name: string) => ({
+  file: FILE,
+  name,
+  status: "passed" as const,
+  assertions: 1,
+  line: 1,
+});
+const run = (names: string[], state: "ok" | "failed" | "unverified" = "ok") => ({
+  tests: names.map(test),
   focused: [],
   state,
   reason: state === "ok" ? null : "reason",
 });
-const census = (base = run(), head = run()) => ({
+const census = (base = run([NAME, "keeps good flag"]), head = run(["keeps good flag"])) => ({
   assertionContract: ASSERTION_CONTRACT,
   base,
   head,
 });
 const finding = (
   rule: WeakeningFinding["rule"],
-  test: string | null = "rejects bad flag",
+  name: string | null = NAME,
 ): WeakeningFinding => ({
   rule,
   severity: "error",
-  file: "test/flags.test.js",
+  file: FILE,
   line: 3,
-  test,
+  test: name,
   detail: "removed",
 });
 const verdict = (overrides: Partial<Parameters<typeof buildVerdict>[0]> = {}) =>
@@ -34,158 +50,147 @@ const verdict = (overrides: Partial<Parameters<typeof buildVerdict>[0]> = {}) =>
     durationMs: 1,
     ...overrides,
   });
+const tamper = (kind: "violation" | "advisory") => ({
+  version: 1 as const,
+  anchor: "local" as const,
+  repository: null,
+  pullRequest: null,
+  baseSha: null,
+  headSha: null,
+  candidateSha: null,
+  policy: "enrolled" as const,
+  coverage: "incomplete" as const,
+  findings: [{ kind, surface: "sniff" as const, path: "x", detail: "y" }],
+});
 
 describe("waivable test deletions", () => {
-  it("routes a failure caused only by unambiguous deletions", () => {
+  it("routes a failure caused only by unambiguous deletions, with masked display titles", () => {
     const result = waivableDeletions(verdict());
     expect(result).toEqual([
       {
-        id: deletionId("test_deleted", "test/flags.test.js", "rejects bad flag"),
+        id: deletionId("test_deleted", FILE, NAME),
         rule: "test_deleted",
-        file: "test/flags.test.js",
-        test: "rejects bad flag",
+        file: FILE,
+        title: `${FILE} (dynamic test name)`,
       },
       {
-        id: deletionId("test_file_deleted", "test/flags.test.js", null),
+        id: deletionId("test_file_deleted", FILE, null),
         rule: "test_file_deleted",
-        file: "test/flags.test.js",
-        test: null,
+        file: FILE,
+        title: "(whole file)",
       },
     ]);
-    expect(result?.[0]?.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(result)).not.toContain(NAME);
   });
 
   it("derives stable IDs from rule, file and test, not the line", () => {
     expect(deletionId("test_deleted", "a.js", "x")).toBe(deletionId("test_deleted", "a.js", "x"));
-    expect(deletionId("test_deleted", "a.js", "x")).not.toBe(
-      deletionId("test_deleted", "a.js", "y"),
-    );
+    expect(deletionId("test_deleted", "a.js", "x")).not.toBe(deletionId("test_deleted", "a.js", "y"));
     expect(deletionId("test_deleted", "a.js", null)).not.toBe(
       deletionId("test_file_deleted", "a.js", null),
     );
+    expect(deletionId("test_deleted", "a.js", "x")).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it.each([
     ["a passing verdict", { weakening: [] }],
     ["a kill-rate failure", { counts: { killed: 1, survived: 9, noCoverage: 0, excluded: 0 } }],
-    [
-      "another blocking rule",
-      { weakening: [finding("test_deleted"), finding("assertions_removed")] },
-    ],
+    ["another blocking rule", { weakening: [finding("test_deleted"), finding("assertions_removed")] }],
     [
       "an unverified census finding",
-      {
-        weakening: [
-          finding("test_deleted"),
-          { ...finding("census_unverified"), severity: "warning" as const },
-        ],
-      },
+      { weakening: [finding("test_deleted"), { ...finding("census_unverified"), severity: "warning" as const }] },
     ],
     ["a test_deleted finding without a test", { weakening: [finding("test_deleted", null)] }],
+    ["duplicate IDs", { weakening: [finding("test_deleted"), { ...finding("test_deleted"), line: 9 }] }],
     [
-      "duplicate IDs",
-      { weakening: [finding("test_deleted"), { ...finding("test_deleted"), line: 9 }] },
+      "one of two same-titled base tests removed",
+      { weakening: [finding("test_deleted", "same")], census: census(run(["same", "same"]), run(["same"])) },
     ],
-    ["an incomplete head census", { census: census(run(), run("unverified")) }],
-    ["a failed base census", { census: census(run("failed"), run()) }],
+    [
+      "a deleted title still present at head",
+      { weakening: [finding("test_deleted", "same")], census: census(run(["same"]), run(["same"])) },
+    ],
+    [
+      "a deletion the census never observed",
+      { weakening: [finding("test_deleted", "static only")] },
+    ],
+    ["an incomplete head census", { census: census(undefined, run([], "unverified")) }],
+    ["a failed base census", { census: census(run([NAME], "failed"), run([])) }],
     ["no census", { census: undefined }],
     ["an engine error", { error: { code: "engine_failed" as const, message: "x" } }],
     ["a budget error", { error: { code: "budget_exceeded" as const, message: "x" } }],
-    [
-      "a gate-tamper violation",
-      {
-        gateTamper: {
-          version: 1 as const,
-          anchor: "local" as const,
-          repository: null,
-          pullRequest: null,
-          baseSha: null,
-          headSha: null,
-          candidateSha: null,
-          policy: "enrolled" as const,
-          coverage: "incomplete" as const,
-          findings: [
-            { kind: "violation" as const, surface: "sniff" as const, path: "x", detail: "y" },
-          ],
-        },
-      },
-    ],
+    ["a gate-tamper violation", { gateTamper: tamper("violation") }],
     [
       "too many deletions",
-      { weakening: Array.from({ length: 101 }, (_, i) => finding("test_deleted", `t${i}`)) },
+      {
+        weakening: Array.from({ length: 101 }, (_, i) => finding("test_deleted", `t${i}`)),
+        census: census(run(Array.from({ length: 101 }, (_, i) => `t${i}`)), run([])),
+      },
     ],
   ])("keeps %s in Sniff analysis", (_name, overrides) => {
     expect(waivableDeletions(verdict(overrides))).toBeNull();
   });
 
   it("accepts a kill rate at the threshold and advisory-only tamper evidence", () => {
-    const advisory = {
-      version: 1 as const,
-      anchor: "local" as const,
-      repository: null,
-      pullRequest: null,
-      baseSha: null,
-      headSha: null,
-      candidateSha: null,
-      policy: "not_enrolled" as const,
-      coverage: "incomplete" as const,
-      findings: [
-        { kind: "advisory" as const, surface: "workflow" as const, path: "x", detail: "y" },
-      ],
-    };
     const result = waivableDeletions(
       verdict({
         counts: { killed: 8, survived: 2, noCoverage: 0, excluded: 0 },
-        gateTamper: advisory,
+        gateTamper: tamper("advisory"),
       }),
     );
     expect(result).toHaveLength(2);
   });
 });
 
-describe("Sniff test deletions gate", () => {
-  const payload = (findings: unknown[], head = HEAD) =>
-    JSON.stringify({ version: 1, head, findings });
+describe("deletion evidence and deletion checks", () => {
   const routed = waivableDeletions(verdict()) ?? [];
+  const valid = deletionManifest(HEAD, routed);
+  const both = (result: string, count: string, manifest: string, head = HEAD) =>
+    (["evidence", "deletions"] as DeletionCheck[]).map(
+      (check) => evaluateDeletions(check, result, count, manifest, head).pass,
+    );
 
-  it("passes only with a successful analysis and no deletions", () => {
-    const result = evaluateDeletionGate("success", "0", payload([]));
-    expect(result.pass).toBe(true);
-    expect(result.summary).toContain("aaaaaaa");
+  it("keeps evidence green and only the bypassable check red for valid deletions", () => {
+    expect(both("success", "2", valid)).toEqual([true, false]);
+    const { summary } = evaluateDeletions("deletions", "success", "2", valid, HEAD);
+    for (const item of routed) expect(summary).toContain(item.id);
+    expect(summary).toContain("accept exactly these 2 deletions at head `aaaaaaa`");
+    expect(summary).not.toContain(NAME);
   });
 
-  it("fails and lists each routed deletion with its head", () => {
-    const result = evaluateDeletionGate("success", "2", payload(routed));
-    expect(result.pass).toBe(false);
-    for (const item of routed) expect(result.summary).toContain(item.id);
-    expect(result.summary).toContain("accept exactly these 2 deletions at head `aaaaaaa`");
-    expect(result.summary).toContain("(whole file)");
+  it("passes both checks with a complete empty manifest", () => {
+    expect(both("success", "0", deletionManifest(HEAD, []))).toEqual([true, true]);
   });
 
-  it("escapes PR-controlled names in the summary", () => {
-    const hostile = { ...routed[0], test: "<img src=x> @admin [link](http://x)" };
-    const { summary } = evaluateDeletionGate("success", "1", payload([hostile]));
+  it.each([
+    ["a failed analysis", "failure", "0", deletionManifest(HEAD, [])],
+    ["a cancelled analysis", "cancelled", "0", deletionManifest(HEAD, [])],
+    ["a skipped analysis", "skipped", "0", deletionManifest(HEAD, [])],
+    ["missing outputs", "success", "", ""],
+    ["a count mismatch", "success", "0", valid],
+    ["a manifest for another head", "success", "2", deletionManifest("b".repeat(40), routed)],
+    ["an unknown rule", "success", "1", deletionManifest(HEAD, [{ ...routed[0], rule: "assertions_removed" }])],
+    ["a malformed ID", "success", "1", deletionManifest(HEAD, [{ ...routed[0], id: "zz" }])],
+    ["duplicate IDs", "success", "2", deletionManifest(HEAD, [routed[0], routed[0]])],
+    ["an extra field", "success", "1", deletionManifest(HEAD, [{ ...routed[0], test: NAME }])],
+    ["an oversized manifest", "success", "0", `${deletionManifest(HEAD, [])}${" ".repeat(MAX_MANIFEST_BYTES)}`],
+    ["invalid JSON", "success", "0", "{"],
+  ])("fails the non-bypassable evidence check on %s", (_name, result, count, manifest) => {
+    expect(both(result, count, manifest as string)).toEqual([false, false]);
+    expect(evaluateDeletions("deletions", result, count, manifest as string, HEAD).summary).toContain(
+      "not a deletion to accept",
+    );
+  });
+
+  it("fails both checks outside a pull request", () => {
+    expect(both("success", "0", deletionManifest(HEAD, []), "")).toEqual([false, false]);
+  });
+
+  it("escapes PR-controlled text in the summary", () => {
+    const hostile = { ...routed[0], file: "<img src=x>", title: "@admin [link](http://x)" };
+    const { summary } = evaluateDeletions("deletions", "success", "1", deletionManifest(HEAD, [hostile]), HEAD);
     expect(summary).not.toContain("<img");
     expect(summary).not.toContain("@admin");
     expect(summary).not.toContain("](http");
-  });
-
-  it.each(["failure", "cancelled", "skipped", ""])(
-    "fails when the analysis job result is %j",
-    (result) => {
-      expect(evaluateDeletionGate(result, "0", payload([])).pass).toBe(false);
-    },
-  );
-
-  it.each([
-    ["missing outputs", "", ""],
-    ["a count mismatch", "0", payload(routed)],
-    ["an invalid head", "0", payload([], "main")],
-    ["an unknown rule", "1", payload([{ ...routed[0], rule: "assertions_removed" }])],
-    ["a malformed ID", "1", payload([{ ...routed[0], id: "zz" }])],
-    ["duplicate IDs", "2", payload([routed[0], routed[0]])],
-    ["invalid JSON", "0", "{"],
-  ])("fails closed on %s", (_name, count, json) => {
-    expect(evaluateDeletionGate("success", count, json).pass).toBe(false);
   });
 });
