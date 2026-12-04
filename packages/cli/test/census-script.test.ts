@@ -21,29 +21,34 @@ describe("test script classifier", () => {
   });
 
   it("accepts direct runners, runner-only aliases and steps strictly after the runner", () => {
-    expect(resolve("jest --coverage --verbose")).toEqual({ runner: "jest", projects: [] });
+    expect(resolve("jest --coverage --verbose")).toEqual({
+      runner: "jest",
+      projects: [],
+      event: "test",
+    });
     expect(resolve("jest --config ./scripts/jest/jest.config.js")).toEqual({
       runner: "jest",
       config: "./scripts/jest/jest.config.js",
       projects: [],
+      event: "test",
     });
     expect(
       resolve("vitest run --coverage && pnpm lint && pnpm test:types", {
         lint: "oxlint . && oxfmt --check src test",
         "test:types": "tsc --noEmit",
       }),
-    ).toEqual({ runner: "vitest", projects: [] });
+    ).toEqual({ runner: "vitest", projects: [], event: "test" });
     expect(
       resolve("npm run test:vi && npm run lint", { lint: "eslint .", "test:vi": "vitest run" }),
-    ).toEqual({ runner: "vitest", projects: [] });
+    ).toEqual({ runner: "vitest", projects: [], event: "test:vi" });
     expect(
       resolve("jest && npm run check:type:ts", {
         "check:type:ts": "tsd && tsc -p tsconfig.ts.json",
       }),
-    ).toEqual({ runner: "jest", projects: [] });
+    ).toEqual({ runner: "jest", projects: [], event: "test" });
     expect(
       resolve("nr test:unit --project=server", { "test:unit": "vitest --project unit" }),
-    ).toEqual({ runner: "vitest", projects: ["unit", "server"] });
+    ).toEqual({ runner: "vitest", projects: ["unit", "server"], event: "test:unit" });
   });
 
   it.each([
@@ -112,12 +117,19 @@ describe("test script classifier", () => {
   it("passes config-selecting flags through script arguments", () => {
     expect(
       resolve("pnpm test:unit --config vitest.unit.ts", { "test:unit": "vitest run --dir src" }),
-    ).toEqual({ runner: "vitest", config: "vitest.unit.ts", dir: "src", projects: [] });
+    ).toEqual({
+      runner: "vitest",
+      config: "vitest.unit.ts",
+      dir: "src",
+      projects: [],
+      event: "test:unit",
+    });
     expect(resolve("npm run unit -- --rootDir packages", { unit: "jest --ci" })).toEqual({
       runner: "jest",
       ci: true,
       root: "packages",
       projects: [],
+      event: "unit",
     });
   });
 
@@ -149,19 +161,23 @@ describe("test script classifier", () => {
       runner: "jest",
       config: "alt.cjs",
       projects: [],
+      event: "unit",
     });
     expect(resolveTestScript({ test: "jest && tsc -p tsconfig.json && tsup" })).toEqual({
       runner: "jest",
       projects: [],
+      event: "test",
     });
     expect(resolveTestScript({ test: "node_modules/.bin/vitest run" })).toEqual({
       runner: "vitest",
       projects: [],
+      event: "test",
     });
     expect(resolveTestScript({ test: "jest --ci" })).toEqual({
       runner: "jest",
       ci: true,
       projects: [],
+      event: "test",
     });
   });
 
@@ -171,6 +187,7 @@ describe("test script classifier", () => {
       runner: "jest",
       config: "alt.cjs",
       projects: [],
+      event: "/^unit/",
     });
   });
 });
