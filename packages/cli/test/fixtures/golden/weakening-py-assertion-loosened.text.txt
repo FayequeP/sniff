@@ -9,8 +9,8 @@ Weakening errors
 - None reported.
 
 Verify
-- tests/test_calc.py:13 — assertion_loosened (warning): an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified
+- tests/test_calc.py:13 — assertion_loosened (warning): an equality assertion was replaced by a weaker direct check of the same expression; this assumes unchanged pytest setup and may miss changed plugins loaded through test modules, environment or options, dynamic or non-literal declarations, transitive registrations, or entry-point aliases
   Test: tests/test_calc.py (dynamic test name)
 - tests/test_calc.py:17 — assertion_count_unverified (warning): ASSERTION_CONTRACT: Unobservable assertion counts were observed on the base and head sides. The listed executed tests have counts that could not be observed reliably or attributed to a test; unsupported assertion access, uncertain ownership, runner count limitations, or source-integrity barriers may be responsible. Assertion loss cannot be verified from an unobservable count.
-- tests/test_calc.py:28 — assertion_loosened (warning): an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified
+- tests/test_calc.py:28 — assertion_loosened (warning): an equality assertion was replaced by a weaker direct check of the same expression; this assumes unchanged pytest setup and may miss changed plugins loaded through test modules, environment or options, dynamic or non-literal declarations, transitive registrations, or entry-point aliases
   Test: tests/test_calc.py (dynamic test name)

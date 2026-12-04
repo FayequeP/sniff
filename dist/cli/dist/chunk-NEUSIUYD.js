@@ -197,8 +197,6 @@ function assertionCountWarnings(base, head, files) {
 function compareCensus(base, head, files, losses = [], matches = matchCensus(base, head, files)) {
   const { old, current, ambiguous, destination } = matches;
   const findings = countWarnings(base, head, matches);
-  const corroborated = /* @__PURE__ */ new Set();
-  const pytestName = (proof, name) => name === proof.identity || proof.parameterized === true && name.startsWith(`${proof.identity}[`) && name.endsWith("]");
   const finding = (rule, test, detail, file = test.file, severity = "error") => {
     findings.push({ rule, severity, file, line: test.line ?? 1, test: test.name, detail });
   };
@@ -209,8 +207,7 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
         (candidate) => candidate.file === test.file && sameRunner(candidate, test) && identity(candidate) === identity(test)
       ).length === 1;
       const proofMatches = losses.filter((proof) => {
-        if (proof.loosened || proof.baseFile !== before.file || proof.file !== after.file)
-          return false;
+        if (proof.baseFile !== before.file || proof.file !== after.file) return false;
         if (proof.language === "js") {
           if (proof.parameterized) {
             const within2 = (line, registration) => line !== null && registration !== void 0 && line >= registration.startLine && line <= registration.endLine;
@@ -219,23 +216,10 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
           return before.runner !== "pytest" && after.runner !== "pytest" && before.identity === proof.identity && after.identity === proof.identity;
         }
         if (before.runner !== "pytest" || after.runner !== "pytest") return false;
-        return pytestName(proof, before.name) && before.name === after.name;
+        const nameMatches = (name) => name === proof.identity || proof.parameterized === true && name.startsWith(`${proof.identity}[`) && name.endsWith("]");
+        return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
       });
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      for (const proof of losses) {
-        const site = proof.loosened;
-        if (!site || corroborated.has(proof) || proof.baseFile !== before.file || proof.file !== after.file || before.runner !== "pytest" || after.runner !== "pytest" || before.name !== after.name || !pytestName(proof, before.name) || !unique(base, before) || !unique(head, after) || !before.sites?.includes(`${proof.baseFile}:${site.baseLine}`) || !after.sites?.includes(`${proof.file}:${site.line}`))
-          continue;
-        corroborated.add(proof);
-        findings.push({
-          rule: "assertion_loosened",
-          severity: "error",
-          file: proof.file,
-          line: site.testLine,
-          test: `${proof.file}::${proof.identity}`,
-          detail: "An equality assertion was replaced by a weaker direct check of the same expression, and the census observed both the base and head assertions pass in this test."
-        });
-      }
       if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${staticLoss ? " The test's static assertion loss is corroborated." : " Static assertion loss could not be verified."}` : "The test's static assertion loss was not corroborated by an observable runtime count drop.";
         finding(
@@ -1010,21 +994,7 @@ function testFindings(sources, scanned, losses) {
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`
       });
     }
-    const loosening = isDirectLoosening(before, after);
-    const directLoosening = loosening?.strength ?? null;
-    if (losses && loosening?.sites && before.test.name === test.name) {
-      const [first, second] = loosening.sites;
-      if (first.line !== null && second.line !== null) {
-        losses.push({
-          baseFile: before.file,
-          file,
-          language: "py",
-          identity: test.name,
-          ...test.params.length > 0 ? { parameterized: true } : {},
-          loosened: { baseLine: first.line, line: second.line, testLine: test.line }
-        });
-      }
-    }
+    const directLoosening = isDirectLoosening(before, after);
     if (directLoosening || test.strict < before.test.strict && test.loose > before.test.loose) {
       findings.push({
         rule: "assertion_loosened",
@@ -1077,12 +1047,12 @@ function isDirectLoosening(before, after) {
     const second = next[0];
     if (!first || !second) continue;
     if (weaker(first, second)) {
-      if (certain && first.dependencies && second.dependencies && first.primitive && second.primitive && first.context !== null && first.context === second.context && first.position !== null && first.position === second.position)
-        return { strength: "proven", sites: [first, second] };
+      if (certain && first.dependencies && second.dependencies && first.context !== null && first.context === second.context && first.position !== null && first.position === second.position)
+        return "proven";
       possible = true;
     }
   }
-  return possible ? { strength: "possible" } : null;
+  return possible ? "possible" : null;
 }
 function newItems(before, after) {
   const remaining = [...before];
@@ -2625,8 +2595,7 @@ var reportSchema = external_exports.object({
       name: external_exports.string().min(1),
       status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
       assertions: external_exports.number().int().nonnegative().nullable(),
-      line: external_exports.number().int().positive().nullable(),
-      sites: external_exports.array(external_exports.string()).nullable().optional()
+      line: external_exports.number().int().positive().nullable()
     })
   ),
   focused: external_exports.array(
@@ -2748,7 +2717,7 @@ function wireRun(run2) {
   return {
     ...run2,
     tests: run2.tests.map(
-      ({ runner, sites: _sites, ...test }) => runner === "mocha" ? test : { ...test, ...runner ? { runner } : {} }
+      ({ runner, ...test }) => runner === "mocha" ? test : { ...test, ...runner ? { runner } : {} }
     ),
     focused: run2.focused.map(
       ({ runner, ...focus }) => runner === "mocha" ? focus : { ...focus, ...runner ? { runner } : {} }
@@ -4265,9 +4234,7 @@ function runCheck(options) {
       diff.files,
       [...jsLosses, ...pyLosses],
       census.matches
-    ).filter(
-      (finding) => finding.rule === "assertions_removed" || finding.rule === "assertion_loosened"
-    )
+    ).filter((finding) => finding.rule === "assertions_removed")
   ] : censusFindings;
   const input = {
     ...common,
@@ -4282,17 +4249,7 @@ function runCheck(options) {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: results.flatMap((result) => result.skipped),
-    weakening: [
-      ...staticFindings.map(
-        (finding) => finding.rule === "assertion_loosened" && compared.some(
-          (corroborated) => corroborated.rule === "assertion_loosened" && corroborated.file === finding.file && corroborated.line === finding.line && corroborated.test === finding.test
-        ) ? {
-          ...finding,
-          severity: "error"
-        } : finding
-      ),
-      ...compared.filter((finding) => finding.rule !== "assertion_loosened")
-    ],
+    weakening: [...staticFindings, ...compared],
     census: census?.census,
     error: budgetError ?? analyzerError ?? (census?.error?.code === "test_failed" ? census.error : engineError ?? census?.error ?? null),
     durationMs: elapsed()
