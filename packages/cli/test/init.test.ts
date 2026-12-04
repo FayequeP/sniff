@@ -238,7 +238,18 @@ describe("sniff init", () => {
       expect(run.installs[0]?.args.slice(0, 3)).toEqual(args);
       expect(read(CHECK)).toContain(`- run: ${ci}`);
       if (command === "pnpm") expect(read(CHECK)).toContain("pnpm/action-setup@");
-      if (command === "bun") expect(read(CHECK)).toContain("oven-sh/setup-bun@");
+      if (command === "bun") {
+        const bun = parse(read(CHECK)).jobs.analysis.steps.find((s: { uses?: string }) =>
+          s.uses?.startsWith("oven-sh/setup-bun@"),
+        );
+        expect(bun.with["no-cache"]).toBe(true);
+      }
+      if (command === "pnpm") {
+        const pnpm = parse(read(CHECK)).jobs.analysis.steps.find((s: { uses?: string }) =>
+          s.uses?.startsWith("pnpm/action-setup@"),
+        );
+        expect(pnpm.with).toEqual({ version: "9.15.0" });
+      }
     },
   );
 
@@ -345,7 +356,7 @@ describe("sniff init", () => {
       }),
     );
     const mixed = fake();
-    expect(await init({ yes: true, runner: "mocha" }, mixed.io)).toBe(2);
+    expect(await init({ yes: true }, mixed.io)).toBe(2);
     expect(mixed.output()).toContain("declares Mocha and Vitest or Jest");
   });
 
@@ -393,6 +404,100 @@ describe("sniff init", () => {
     });
     expect(await init({ yes: true }, failing.io)).toBe(2);
     expect(failing.output()).toContain("ETARGET offline");
+    expect(failing.output()).toContain("package.json, package-lock.json");
+    expect(failing.output()).not.toContain("Nothing was changed");
+    expect(existsSync(join(repo.dir, ".github"))).toBe(false);
+  });
+
+  it("refuses a runner the pinned StrykerJS would not use", async () => {
+    repo.write(
+      "package.json",
+      JSON.stringify({
+        scripts: { test: "jest" },
+        devDependencies: { jest: "30.0.0", vitest: "5.1.2" },
+      }),
+    );
+    repo.write("package-lock.json", "{}\n");
+    installPackage(repo.dir, "jest", "30.0.0");
+    repo.commit("base");
+    const run = fake();
+    expect(await init({ yes: true, base: "HEAD" }, run.io)).toBe(2);
+    expect(run.output()).toContain("StrykerJS would run vitest");
+    expect(run.installs).toEqual([]);
+
+    repo.write("stryker.config.json", JSON.stringify({ testRunner: "jest" }));
+    const configured = fake();
+    expect(await init({ yes: true, base: "HEAD" }, configured.io)).toBe(0);
+    expect(configured.installs[0]?.args).toContain("@stryker-mutator/jest-runner@10.1.1");
+  });
+
+  it("never replaces a declared StrykerJS version that is not installed", async () => {
+    vitestProject("package-lock.json", {
+      devDependencies: {
+        vitest: "5.1.2",
+        "@stryker-mutator/core": "9.0.0",
+        "@stryker-mutator/vitest-runner": "9.0.0",
+      },
+    });
+    const run = fake();
+    expect(await init({ yes: true, base: "HEAD" }, run.io)).toBe(2);
+    expect(run.output()).toContain("will not replace the declared version");
+    expect(run.installs).toEqual([]);
+  });
+
+  it("pins pnpm from a nested workspace manifest", async () => {
+    repo.write(
+      "web/package.json",
+      JSON.stringify({ packageManager: "pnpm@9.15.0", devDependencies: { vitest: "5.1.2" } }),
+    );
+    repo.write("web/pnpm-lock.yaml", "lockfileVersion: 9\n");
+    installPackage(join(repo.dir, "web"), "vitest", "5.1.2");
+    repo.commit("base");
+    expect(await init({ yes: true, workspace: "web", base: "HEAD" }, fake().io)).toBe(0);
+    const pnpm = parse(read(CHECK)).jobs.analysis.steps.find((s: { uses?: string }) =>
+      s.uses?.startsWith("pnpm/action-setup@"),
+    );
+    expect(pnpm.with).toEqual({ package_json_file: "web/package.json" });
+  });
+
+  it("warns instead of guessing when a Node range depends on the runner's Node 24 patch", async () => {
+    for (const range of ["^24.22.0", "24.11.0"]) {
+      rmSync(join(repo.dir, ".github"), { recursive: true, force: true });
+      vitestProject("package-lock.json", { engines: { node: range } });
+      const run = fake({ nodeVersion: "v24.22.1" });
+      expect(await init({ yes: true, base: "HEAD" }, run.io), range).toBe(0);
+      expect(run.output()).toContain("accepts only some Node 24 releases");
+    }
+  });
+
+  it("does not overwrite a workflow created after the preview", async () => {
+    vitestProject();
+    const run = fake({
+      exec(_command, args) {
+        if (args[0] === "--version") return { status: 0, stdout: "1\n", stderr: "" };
+        mkdirSync(join(repo.dir, ".github/workflows"), { recursive: true });
+        writeFileSync(join(repo.dir, CHECK), "name: mine\n");
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(await init({ yes: true, base: "HEAD" }, run.io)).toBe(2);
+    expect(read(CHECK)).toBe("name: mine\n");
+    expect(run.output()).toContain("created after the preview");
+    expect(run.output()).toContain("Already completed: Install");
+    expect(readdirSync(join(repo.dir, ".github/workflows"))).toEqual(["sniff.yml"]);
+    expect(run.checks).toEqual([]);
+  });
+
+  it("verifies --base and rejects Windows runners before any edit", async () => {
+    vitestProject();
+    const missing = fake();
+    expect(await init({ yes: true, base: "no-such-branch" }, missing.io)).toBe(2);
+    expect(missing.output()).toContain("--base no-such-branch is not a commit");
+    expect(missing.installs).toEqual([]);
+
+    const windows = fake();
+    expect(await init({ yes: true, runsOn: "windows-latest" }, windows.io)).toBe(2);
+    expect(windows.output()).toContain("needs a Linux or macOS runner");
     expect(existsSync(join(repo.dir, ".github"))).toBe(false);
   });
 
@@ -404,6 +509,11 @@ describe("sniff init", () => {
     expect(await init({ yes: true, base: "HEAD" }, edited.io)).toBe(0);
     expect(edited.output()).toContain("Keeping .github/workflows/sniff.yml");
     expect(read(CHECK)).toMatch(/# mine\n$/);
+    expect(edited.output()).not.toContain("will not see its runs");
+    writeFileSync(join(repo.dir, CHECK), read(CHECK).replace("name: Sniff analysis", "name: Mine"));
+    const renamed = fake();
+    expect(await init({ yes: true, base: "HEAD" }, renamed.io)).toBe(0);
+    expect(renamed.output()).toContain("will not see its runs");
 
     rmSync(join(repo.dir, ".github"), { recursive: true });
     const outside = mkdtempSync(join(tmpdir(), "sniff-init-outside-"));
@@ -544,11 +654,81 @@ describe("sniff init for pytest", () => {
     expect(read(CHECK)).toContain("uv export --frozen --dev");
   });
 
-  it("asks which runner to set up in a mixed project", async () => {
+  it("sets up both engines in a mixed JavaScript and pytest package", async () => {
     repo.write("package.json", JSON.stringify({ devDependencies: { vitest: "5.1.2" } }));
-    const run = fake();
-    expect(await init({ yes: true }, run.io)).toBe(2);
-    expect(run.output()).toContain("--runner <vitest|pytest>");
+    repo.write("package-lock.json", "{}\n");
+    installPackage(repo.dir, "vitest", "5.1.2");
+    const run = fake({ env: { VIRTUAL_ENV: env }, python: python([3, 12]) });
+    expect(
+      await init({ yes: true, python: join(env, "bin", "python"), base: "HEAD" }, run.io),
+    ).toBe(0);
+    expect(run.installs.map((install) => install.args.at(-1))).toEqual([
+      "@stryker-mutator/vitest-runner@10.1.1",
+      "mutmut==3.8.1",
+    ]);
+    const steps = parse(read(CHECK)).jobs.analysis.steps;
+    expect(steps.some((s: { run?: string }) => s.run === "npm ci")).toBe(true);
+    expect(steps.some((s: { id?: string }) => s.id === "python")).toBe(true);
+  });
+
+  it("accepts a venv whose launcher links to the base interpreter", async () => {
+    const linked = mkdtempSync(join(tmpdir(), "sniff-init-venv-"));
+    const base = mkdtempSync(join(tmpdir(), "sniff-init-base-"));
+    try {
+      writeFileSync(join(base, "python"), "");
+      try {
+        symlinkSync(base, join(linked, "bin"), "junction");
+      } catch {
+        return;
+      }
+      const run = fake({ python: python([3, 12], linked) });
+      expect(
+        await init({ yes: true, python: join(linked, "bin", "python"), base: "HEAD" }, run.io),
+      ).toBe(0);
+      expect(run.output()).not.toContain("does not run from its own environment");
+      expect(run.installs[0]?.args).toEqual(["-m", "pip", "install", "mutmut==3.8.1"]);
+    } finally {
+      rmSync(join(linked, "bin"), { force: true, recursive: false });
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("asks before running the project's interpreter", async () => {
+    const venv = join(repo.dir, ".venv");
+    mkdirSync(venv);
+    const calls: string[][] = [];
+    const spy = (isTTY: boolean, confirm: () => Promise<boolean>) =>
+      fake({
+        isTTY,
+        confirm,
+        python: (args) => {
+          calls.push(args);
+          return python([3, 12], venv)(args);
+        },
+      });
+    const refused = spy(false, async () => true);
+    expect(await init({ base: "HEAD" }, refused.io)).toBe(2);
+    expect(calls).toEqual([]);
+    expect(refused.output()).toContain("-I -c <read-only environment check>");
+    expect(refused.output()).toContain("sniff init --yes");
+
+    const declined = spy(true, async () => false);
+    expect(await init({ base: "HEAD" }, declined.io)).toBe(2);
+    expect(calls).toEqual([]);
+
+    const prompts: string[] = [];
+    const allowed = fake({
+      isTTY: true,
+      confirm: async (question) => {
+        prompts.push(question);
+        return true;
+      },
+      python: python([3, 12], venv),
+    });
+    expect(await init({ base: "HEAD" }, allowed.io)).toBe(0);
+    expect(prompts).toEqual(["Run them?", "Proceed?"]);
+    expect(allowed.installs[0]?.args).toEqual(["-m", "pip", "install", "mutmut==3.8.1"]);
   });
 });
 

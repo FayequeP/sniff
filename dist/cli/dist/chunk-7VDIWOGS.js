@@ -12,11 +12,12 @@ import "./chunk-WX5NAWU6.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,7 +28,10 @@ var SNIFF_ACTION_SHA = "a6331f35ba5c09b04d7f05f6770bd2f99d4dfd1e";
 var STRYKER_VERSION = "10.1.1";
 var MUTMUT_VERSION = "3.8.1";
 var SNIFF_NODE = "^22.18.0 || >=24.11.0";
-var ACTION_NODE = "24.11.0";
+var ACTION_NODE_RELEASES = Array.from({ length: 50 }, (_, i) => [
+  `24.${i + 11}.0`,
+  `24.${i + 11}.99`
+]).flat();
 var CHECK_WORKFLOW = ".github/workflows/sniff.yml";
 var COMMENT_WORKFLOW = ".github/workflows/sniff-comment.yml";
 var CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1";
@@ -43,6 +47,12 @@ var LOCKFILES = {
   bun: ["bun.lock", "bun.lockb"]
 };
 var SUPPORTED_MAJORS = { vitest: [5], jest: [29, 30], mocha: [11] };
+var STRYKER_CONFIGS = [
+  "stryker.conf",
+  ".stryker.conf",
+  "stryker.config",
+  ".stryker.config"
+].flatMap((name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`));
 var PYTHON_PROBE = "import json, os, sys; print(json.dumps({'executable': sys.executable, 'prefix': sys.prefix, 'base': sys.base_prefix, 'version': list(sys.version_info[:2])}))";
 var MUTMUT_PROBE = "import importlib.metadata as m; print(m.version('mutmut'))";
 var Stop = class extends Error {
@@ -120,6 +130,12 @@ function ancestors(from, root) {
   }
   return dirs;
 }
+function symlinkOnPath(root, target) {
+  for (let at = target; at !== root; at = dirname(at)) {
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return posixPath(root, at);
+  }
+  return void 0;
+}
 function posixPath(root, path) {
   return relative(root, path).split(sep).join("/") || ".";
 }
@@ -188,15 +204,16 @@ function checkWorkflow(input) {
   if (node) {
     if (node.manager === "pnpm") {
       steps.push(
-        `      - uses: ${SETUP_PNPM}${node.pnpmVersion ? `
+        `      - uses: ${SETUP_PNPM}${node.pnpm ? `
         with:
-          version: "${node.pnpmVersion}"` : ""}`
+          ${node.pnpm}` : ""}`
       );
     }
     if (node.manager === "bun") {
       steps.push(
-        `      - uses: ${SETUP_BUN}${node.bunVersion ? `
+        `      - uses: ${SETUP_BUN}
         with:
+          no-cache: true${node.bunVersion ? `
           bun-version: "${node.bunVersion}"` : ""}`
       );
     }
@@ -365,9 +382,17 @@ function gitOutput(cwd, args) {
     return void 0;
   }
 }
-function planInit(options, io) {
+function planInit(options, io, allowProbe) {
   const blockers = [];
   const questions = [];
+  const probes = [];
+  const probe = (command, args, cwd) => {
+    if (allowProbe) return io.exec(command, args, cwd);
+    probes.push(
+      `${command} ${args[0] === "-I" ? "-I -c <read-only environment check>" : args.join(" ")}`
+    );
+    return void 0;
+  };
   const warnings = [];
   const installs = [];
   const top = gitOutput(options.cwd, ["rev-parse", "--show-toplevel"]);
@@ -391,6 +416,11 @@ function planInit(options, io) {
   const runsOn = options.runsOn ?? "ubuntu-latest";
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runsOn))
     throw new Stop(`--runs-on must be a single runner label, got "${runsOn}".`);
+  if (runsOn.toLowerCase().startsWith("windows")) {
+    throw new Stop(
+      `The Sniff Action needs a Linux or macOS runner, so a workflow on ${runsOn} would fail on every pull request.`
+    );
+  }
   const pkg = readJson(join(workspace, "package.json"));
   const js = pkg ? detectJsRunner(workspace, pkg) : void 0;
   const pyConfigs = Object.fromEntries(
@@ -399,35 +429,23 @@ function planInit(options, io) {
       return existsSync(path) ? [[name, readFileSync(path, "utf8")]] : [];
     })
   );
-  const detected = [];
+  const runners = [];
   if (js?.includes(" ")) blockers.push(js);
-  else if (js) detected.push(js);
-  if (hasPytestConfig(pyConfigs)) detected.push("pytest");
-  let runner;
-  if (options.runner !== void 0) {
-    if (!detected.includes(options.runner)) {
-      blockers.push(
-        `--runner ${options.runner} does not match what Sniff detects in ${workspaceRel} (${detected.join(", ") || "no supported runner"}). Sniff picks the runner from the project's own configuration, so change that configuration instead.`
-      );
-    } else runner = options.runner;
-  } else if (detected.length > 1) {
-    questions.push({
-      flag: "--runner",
-      text: "Which test runner should Sniff set up?",
-      options: detected
-    });
-  } else runner = detected[0];
-  if (!runner && detected.length === 0 && blockers.length === 0) {
+  else if (js) runners.push(js);
+  if (hasPytestConfig(pyConfigs)) runners.push("pytest");
+  if (runners.length === 0 && blockers.length === 0) {
     const workspaces = pkg?.workspaces !== void 0 || existsSync(join(workspace, "pnpm-workspace.yaml"));
     blockers.push(
       workspaces ? "This is a workspace root without its own test runner. Run sniff init from the package to check, or pass --workspace <dir>." : `No supported test runner was found in ${workspaceRel}. Sniff supports Vitest, Jest, Mocha, and pytest.`
     );
   }
+  const jsRunner = runners.find((name) => name !== "pytest");
   let checkPath;
   let localNodeOk = true;
   let node;
   let python;
-  if (runner && runner !== "pytest" && pkg) {
+  if (jsRunner && pkg) {
+    const runner = jsRunner;
     const dirs = ancestors(workspace, root);
     const installDir = dirs.find(
       (dir) => Object.values(LOCKFILES).flat().some((name) => existsSync(join(dir, name)))
@@ -435,7 +453,10 @@ function planInit(options, io) {
     const locked = installDir ? Object.keys(LOCKFILES).filter(
       (pm) => LOCKFILES[pm].some((name) => existsSync(join(installDir, name)))
     ) : [];
-    const declaredField = dirs.map((dir) => readJson(join(dir, "package.json"))?.packageManager).find((value) => typeof value === "string");
+    const declaredDir = dirs.find(
+      (dir) => typeof readJson(join(dir, "package.json"))?.packageManager === "string"
+    );
+    const declaredField = declaredDir ? readJson(join(declaredDir, "package.json"))?.packageManager : void 0;
     const declared = declaredField?.split("@")[0];
     let manager;
     const candidates = [
@@ -470,21 +491,29 @@ function planInit(options, io) {
         );
       }
       const version = (cmd) => {
-        const result = io.exec(cmd, ["--version"], installDir);
+        const result = probe(cmd, ["--version"], installDir);
+        if (!result) return null;
         return result.status === 0 ? result.stdout.trim() : void 0;
       };
-      const pnpmVersion = manager === "pnpm" && !declaredField?.startsWith("pnpm@") ? version("pnpm") : void 0;
-      if (manager === "pnpm" && !declaredField?.startsWith("pnpm@") && !pnpmVersion) {
-        blockers.push(
-          "pnpm is not on PATH and package.json declares no packageManager, so CI cannot pin pnpm. Add a packageManager field or install pnpm locally."
-        );
+      let pnpm;
+      if (manager === "pnpm" && declaredDir && declaredField?.startsWith("pnpm@")) {
+        if (declaredDir !== root)
+          pnpm = `package_json_file: ${posixPath(root, declaredDir)}/package.json`;
+      } else if (manager === "pnpm") {
+        const local = version("pnpm");
+        if (local) pnpm = `version: "${local}"`;
+        else if (local === void 0) {
+          blockers.push(
+            "pnpm is not on PATH and package.json declares no packageManager, so CI cannot pin pnpm. Add a packageManager field or install pnpm locally."
+          );
+        }
       }
       node = {
         manager,
         installDir: posixPath(root, installDir),
         berry,
-        pnpmVersion,
-        bunVersion: manager === "bun" ? version("bun") : void 0
+        pnpm,
+        bunVersion: manager === "bun" ? version("bun") ?? void 0 : void 0
       };
       const runnerPkg = installedPackage(workspace, runner);
       if (!runnerPkg) {
@@ -507,17 +536,21 @@ function planInit(options, io) {
           ]
         ].filter((entry) => typeof entry[1] === "string");
         for (const [who, range] of ranges) {
-          const action = satisfies(ACTION_NODE, range);
+          const action = ACTION_NODE_RELEASES.map((version2) => satisfies(version2, range));
           const local = satisfies(io.nodeVersion, range);
-          if (action === void 0 || local === void 0) {
+          if (action.includes(void 0) || local === void 0) {
             warnings.push(
               `Cannot evaluate the Node range "${range}" from ${who}; check it yourself.`
             );
             continue;
           }
-          if (!action) {
+          if (!action.includes(true)) {
             blockers.push(
               `${who} requires Node ${range}, but the Sniff Action runs tests on its bundled Node 24. Sniff cannot run this project in CI.`
+            );
+          } else if (action.includes(false)) {
+            warnings.push(
+              `${who} accepts only some Node 24 releases (${range}). The Action runs tests on the runner's bundled Node 24, whose exact version init cannot see; check that your runner's Node satisfies it.`
             );
           }
           if (!local) {
@@ -532,7 +565,26 @@ function planInit(options, io) {
       const plugin = `@stryker-mutator/${runner}-runner`;
       const runnerPlugin = installedPackage(workspace, plugin);
       const packages = [];
-      if (!core) {
+      const declaredDeps = {
+        ...pkg.dependencies,
+        ...pkg.devDependencies
+      };
+      const strykerConfig = STRYKER_CONFIGS.find((name) => existsSync(join(workspace, name)));
+      const configured = strykerConfig?.endsWith(".json") ? readJson(join(workspace, strykerConfig))?.testRunner : void 0;
+      const engineRunner = strykerConfig ? typeof configured === "string" ? configured.toLowerCase() : void 0 : ["vitest", "jest", "mocha"].find((name) => name in declaredDeps);
+      if (strykerConfig && engineRunner === void 0 && (!core || !runnerPlugin)) {
+        blockers.push(
+          `init cannot tell which test runner ${strykerConfig} gives StrykerJS. Install @stryker-mutator/core@${STRYKER_VERSION} and the runner plugin that config uses yourself, then rerun.`
+        );
+      } else if (engineRunner !== void 0 && engineRunner !== runner) {
+        blockers.push(
+          `Sniff's test census uses ${runner}, but StrykerJS would run ${engineRunner} ${strykerConfig ? `(from ${strykerConfig})` : "(the first of vitest, jest, mocha in package.json)"}. Sniff cannot make both use one runner here; add a Stryker config with testRunner "${runner}" or keep one runner per package.`
+        );
+      } else if (!core && "@stryker-mutator/core" in declaredDeps || !runnerPlugin && plugin in declaredDeps) {
+        blockers.push(
+          `package.json already declares StrykerJS, but it is not installed. Install the project's dependencies with ${manager} first; Sniff will not replace the declared version.`
+        );
+      } else if (!core) {
         packages.push(`@stryker-mutator/core@${STRYKER_VERSION}`);
         if (runnerPlugin)
           blockers.push(
@@ -577,12 +629,17 @@ function planInit(options, io) {
           label: `Install ${packages.join(" and ")} as exact dev dependencies with ${manager}`,
           command: manager,
           args: [...args, ...packages],
-          cwd: manager === "npm" ? installDir : workspace
+          cwd: manager === "npm" ? installDir : workspace,
+          touches: [
+            posixPath(root, join(workspace, "package.json")),
+            ...LOCKFILES[manager].map((name) => posixPath(root, join(installDir, name))),
+            "node_modules"
+          ]
         });
       }
     }
   }
-  if (runner === "pytest") {
+  if (runners.includes("pytest")) {
     const projectVenv = ancestors(workspace, root).map((dir) => join(dir, ".venv")).find((path) => existsSync(path));
     const active = io.env.VIRTUAL_ENV || io.env.CONDA_PREFIX;
     let interpreter;
@@ -602,13 +659,14 @@ function planInit(options, io) {
       );
     }
     if (interpreter && blockers.length === 0) {
-      const probe = io.exec(interpreter, ["-I", "-c", PYTHON_PROBE], workspace);
+      const result = probe(interpreter, ["-I", "-c", PYTHON_PROBE], workspace);
       let info;
       try {
-        info = probe.status === 0 ? JSON.parse(probe.stdout) : void 0;
+        info = result?.status === 0 ? JSON.parse(result.stdout) : void 0;
       } catch {
       }
-      if (!info) blockers.push(`Cannot run ${interpreter}.`);
+      if (!result) {
+      } else if (!info) blockers.push(`Cannot run ${interpreter}.`);
       else {
         const conda = existsSync(join(info.prefix, "conda-meta"));
         if (info.version[0] < 3 || info.version[0] === 3 && info.version[1] < 10) {
@@ -619,7 +677,7 @@ function planInit(options, io) {
           blockers.push(
             `${interpreter} is not a virtualenv or a named conda environment. Sniff never installs into a base or system Python.`
           );
-        } else if (!inside(realpathSync.native(info.prefix), realpathSync.native(info.executable))) {
+        } else if (!inside(resolve(info.prefix), resolve(info.executable))) {
           blockers.push(`${interpreter} does not run from its own environment (${info.prefix}).`);
         } else {
           checkPath = dirname(info.executable);
@@ -642,7 +700,8 @@ function planInit(options, io) {
               label: `Install mutmut==${MUTMUT_VERSION} into ${info.prefix}`,
               command: interpreter,
               args: ["-m", "pip", "install", `mutmut==${MUTMUT_VERSION}`],
-              cwd: workspace
+              cwd: workspace,
+              touches: [`the Python environment at ${info.prefix}`]
             });
           }
           let install = options.pythonInstall?.trim();
@@ -679,23 +738,32 @@ function planInit(options, io) {
   const planned = [];
   for (const file of files) {
     const target = join(root, file.path);
-    for (let at = target; at !== root; at = dirname(at)) {
-      if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        blockers.push(
-          `${posixPath(root, at)} is a symbolic link; Sniff will not write through it.`
-        );
-      }
-    }
+    const link = symlinkOnPath(root, target);
+    if (link) blockers.push(`${link} is a symbolic link; Sniff will not write through it.`);
     const current = existsSync(target) ? readFileSync(target, "utf8") : void 0;
     planned.push({
       ...file,
       state: current === void 0 ? "new" : current === file.content ? "identical" : "different"
     });
   }
-  const base = options.base ?? (gitOutput(root, ["rev-parse", "--verify", "--quiet", "origin/HEAD"]) ? "origin/HEAD" : void 0);
+  const kept = planned.find((file) => file.path === CHECK_WORKFLOW && file.state === "different");
+  if (kept && !/^name: Sniff analysis\s*$/m.test(readFileSync(join(root, kept.path), "utf8"))) {
+    warnings.push(
+      `The kept ${CHECK_WORKFLOW} is not named "Sniff analysis", so ${COMMENT_WORKFLOW} will not see its runs. Wire the publisher's workflow_run list and producer-workflow to it yourself.`
+    );
+  }
+  const commit = (ref) => gitOutput(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  if (options.base !== void 0 && !commit(options.base)) {
+    blockers.push(
+      `--base ${options.base} is not a commit in this repository. Fetch it or pass another ref.`
+    );
+  }
+  const base = options.base ?? (commit("origin/HEAD") ? "origin/HEAD" : void 0);
   return {
     blockers: [...new Set(blockers)],
     questions,
+    probes: [...new Set(probes)],
+    root,
     warnings,
     installs,
     files: planned,
@@ -708,7 +776,6 @@ function planInit(options, io) {
 function flagsFor(options) {
   const flags = [
     ["--workspace", options.workspace],
-    ["--runner", options.runner],
     ["--package-manager", options.packageManager],
     ["--python", options.python],
     ["--python-install", options.pythonInstall],
@@ -719,30 +786,49 @@ function flagsFor(options) {
 }
 async function runInit(options, io) {
   try {
-    let plan = planInit(options, io);
-    while (plan.blockers.length === 0 && plan.questions.length > 0) {
-      if (options.yes || !io.isTTY) {
-        io.out("Sniff init needs an explicit choice before it changes anything:\n");
-        for (const question2 of plan.questions) {
-          io.out(
-            `  ${question2.text}
+    let allowProbe = Boolean(options.yes);
+    let plan = planInit(options, io, allowProbe);
+    for (; ; ) {
+      if (plan.blockers.length === 0 && plan.questions.length > 0) {
+        if (options.yes || !io.isTTY) {
+          io.out("Sniff init needs an explicit choice before it changes anything:\n");
+          for (const question2 of plan.questions) {
+            io.out(
+              `  ${question2.text}
     Rerun with ${question2.flag} <${question2.options.join("|")}>
 `
-          );
+            );
+          }
+          return 2;
         }
+        const question = plan.questions[0];
+        options = { ...options, packageManager: await io.choose(question.text, question.options) };
+        plan = planInit(options, io, allowProbe);
+        continue;
+      }
+      if (plan.blockers.length > 0) {
+        io.out("Sniff init stopped before changing anything:\n");
+        for (const blocker of plan.blockers) io.out(`  - ${blocker}
+`);
         return 2;
       }
-      const question = plan.questions[0];
-      const answer = await io.choose(question.text, question.options);
-      const key = { "--runner": "runner", "--package-manager": "packageManager" }[question.flag];
-      options = { ...options, [key]: answer };
-      plan = planInit(options, io);
-    }
-    if (plan.blockers.length > 0) {
-      io.out("Sniff init stopped before changing anything:\n");
-      for (const blocker of plan.blockers) io.out(`  - ${blocker}
+      if (plan.probes.length === 0) break;
+      io.out("To inspect this project's environment, sniff init needs to run:\n");
+      for (const command of plan.probes) io.out(`  - ${command}
 `);
-      return 2;
+      if (!io.isTTY) {
+        io.out(
+          `No terminal is available to confirm. Review the list above, then rerun: sniff init --yes ${flagsFor(options)}
+`
+        );
+        return 2;
+      }
+      if (!await io.confirm("Run them?")) {
+        io.out("No changes made.\n");
+        return 2;
+      }
+      allowProbe = true;
+      plan = planInit(options, io, allowProbe);
     }
     for (const warning of plan.warnings) io.out(`Warning: ${warning}
 `);
@@ -779,30 +865,53 @@ async function runInit(options, io) {
       }
     }
     const done = [];
+    const inspect = [];
+    const fail = (message) => {
+      io.out(message);
+      if (done.length > 0) io.out(`Already completed: ${done.join("; ")}.
+`);
+      if (inspect.length > 0) {
+        io.out(
+          `Check these with git status and git diff, and revert them if needed: ${[...new Set(inspect)].join(", ")}.
+`
+        );
+      } else io.out("Nothing was changed.\n");
+      return 2;
+    };
     for (const install of plan.installs) {
+      inspect.push(...install.touches);
       const result = io.exec(install.command, install.args, install.cwd);
       if (result.error || result.status !== 0) {
-        io.out(`Failed: ${install.label}.
+        return fail(`Failed: ${install.label}.
 ${result.stderr.trim().slice(-2e3)}
 `);
-        io.out(
-          done.length > 0 ? `Already completed: ${done.join("; ")}. Review your manifest and lockfile with git diff, and revert them with git if needed. No workflow was written.
-` : "Nothing was changed.\n"
-        );
-        return 2;
       }
       done.push(install.label);
     }
     for (const file of writes) {
-      const target = join(
-        realpathSync.native(gitOutput(options.cwd, ["rev-parse", "--show-toplevel"])),
-        file.path
-      );
+      const target = join(plan.root, file.path);
+      const link = symlinkOnPath(plan.root, target);
+      if (link)
+        return fail(
+          `Not writing ${file.path}: ${link} became a symbolic link after the preview.
+`
+        );
       mkdirSync(dirname(target), { recursive: true });
       const temp = `${target}.sniff-${process.pid}.tmp`;
       writeFileSync(temp, file.content, { flag: "wx" });
-      renameSync(temp, target);
+      try {
+        linkSync(temp, target);
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        return fail(
+          `Not writing ${file.path}: it was created after the preview, so Sniff kept it.
+`
+        );
+      } finally {
+        unlinkSync(temp);
+      }
       done.push(`wrote ${file.path}`);
+      inspect.push(file.path);
     }
     io.out(`Setup complete. Commit the changes, then open a pull request to run Sniff in CI.
 `);
