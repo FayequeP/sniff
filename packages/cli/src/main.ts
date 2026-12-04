@@ -8,9 +8,9 @@ const USAGE = `Usage:
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
-  sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest]
-             [--package-manager npm|pnpm|yarn|bun] [--python <path>] [--python-install <command>]
-             [--base <ref>] [--runs-on <label>] [--check]
+  sniff init [--yes] [--workspace <dir>] [--package-manager npm|pnpm|yarn|bun]
+             [--python <path>] [--python-install <command>] [--base <ref>]
+             [--runs-on <label>] [--check]
   sniff mcp
   sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
@@ -109,7 +109,6 @@ async function init(argv: string[]): Promise<number> {
       yes: { type: "boolean", short: "y", default: false },
       check: { type: "boolean", default: false },
       workspace: { type: "string" },
-      runner: { type: "string" },
       "package-manager": { type: "string" },
       python: { type: "string" },
       "python-install": { type: "string" },
@@ -129,7 +128,6 @@ async function init(argv: string[]): Promise<number> {
       yes: values.yes,
       check: values.check,
       workspace: values.workspace,
-      runner: values.runner,
       packageManager: values["package-manager"],
       python: values.python,
       pythonInstall: values["python-install"],
