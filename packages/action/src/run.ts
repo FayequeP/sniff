@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { renderMarkdown, serializeVerdict, Verdict } from "@sniffci/cli/output";
-import { waivableDeletions } from "./deletions.js";
+import { deletionManifest, MAX_MANIFEST_BYTES, waivableDeletions } from "./deletions.js";
 import { MAX_REPORT_BYTES } from "./report-limit.js";
 
 type Result = Verdict;
@@ -372,13 +372,14 @@ export async function run(): Promise<void> {
     core.setOutput("verdict-path", verdictPath);
     core.setOutput("comment-path", commentPath);
     core.setOutput("check-run-id", checkRunId ?? "");
-    const waived = deletions === "separate" ? waivableDeletions(verdict) : null;
+    const eligible = deletions === "separate" ? waivableDeletions(verdict) : null;
+    const waived =
+      eligible && Buffer.byteLength(deletionManifest(head, eligible)) <= MAX_MANIFEST_BYTES
+        ? eligible
+        : null;
     const routed = waived ? "pass" : verdict.status;
     core.setOutput("deletion-count", waived?.length ?? 0);
-    core.setOutput(
-      "deletion-findings",
-      JSON.stringify({ version: 1, head: head.toLowerCase(), findings: waived ?? [] }),
-    );
+    core.setOutput("deletion-findings", deletionManifest(head, waived ?? []));
     const note = waived
       ? `_${waived.length} blocking test deletions are reported by the separate **Sniff test deletions** check._\n\n`
       : "";

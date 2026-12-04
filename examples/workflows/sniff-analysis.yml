@@ -25,9 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      deletion-count: ${{ steps.sniff.outputs.deletion-count }}
-      deletion-findings: ${{ steps.sniff.outputs.deletion-findings }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +40,6 @@ jobs:
         uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
         with:
           reporting: summary
-          deletions: separate
       - name: Upload report for the optional publisher
         if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && steps.sniff.outputs.comment-path != '' }}
         continue-on-error: true
@@ -53,17 +49,3 @@ jobs:
           path: ${{ steps.sniff.outputs.comment-path }}
           if-no-files-found: warn
           retention-days: 1
-
-  deletions:
-    name: Sniff test deletions
-    needs: analysis
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
-        with:
-          operation: deletion-gate
-          analysis-result: ${{ needs.analysis.result }}
-          deletion-count: ${{ needs.analysis.outputs.deletion-count }}
-          deletion-findings: ${{ needs.analysis.outputs.deletion-findings }}

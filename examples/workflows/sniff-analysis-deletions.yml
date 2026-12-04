@@ -1,0 +1,85 @@
+# Opt-in variant of sniff-analysis.yml for docs/deletion-override.md. Install both rulesets before
+# switching to it, and save it as .github/workflows/sniff-analysis.yml so the publisher still matches.
+name: Sniff analysis
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  guard:
+    name: Sniff static guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - id: guard
+        uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          operation: gate-guard
+
+  analysis:
+    name: Sniff analysis
+    needs: guard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      deletion-count: ${{ steps.sniff.outputs.deletion-count }}
+      deletion-findings: ${{ steps.sniff.outputs.deletion-findings }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci
+      - id: sniff
+        uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          reporting: summary
+          deletions: separate
+      - name: Upload report for the optional publisher
+        if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && steps.sniff.outputs.comment-path != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sniff-report-${{ github.run_attempt }}-default
+          path: ${{ steps.sniff.outputs.comment-path }}
+          if-no-files-found: warn
+          retention-days: 1
+
+  deletions:
+    name: Sniff test deletions
+    needs: analysis
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          operation: deletion-gate
+          analysis-result: ${{ needs.analysis.result }}
+          deletion-count: ${{ needs.analysis.outputs.deletion-count }}
+          deletion-findings: ${{ needs.analysis.outputs.deletion-findings }}
+
+  evidence:
+    name: Sniff deletion evidence
+    needs: analysis
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: FayequeP/sniff@<REVIEWED_SNIFF_COMMIT_SHA>
+        with:
+          operation: deletion-evidence
+          analysis-result: ${{ needs.analysis.result }}
+          deletion-count: ${{ needs.analysis.outputs.deletion-count }}
+          deletion-findings: ${{ needs.analysis.outputs.deletion-findings }}
