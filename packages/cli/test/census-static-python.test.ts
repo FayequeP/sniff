@@ -898,7 +898,10 @@ def test_invoice():
       const base = repo.commit("base");
       repo.write(
         "tests/test_version.py",
-        before.replace('assert len(canonicalize_name("Ab")) == 2', 'assert len(canonicalize_name("Ab"))'),
+        before.replace(
+          'assert len(canonicalize_name("Ab")) == 2',
+          'assert len(canonicalize_name("Ab"))',
+        ),
       );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });
