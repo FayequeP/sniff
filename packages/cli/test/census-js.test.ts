@@ -1086,9 +1086,10 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     expect(p.census("broken.test.cjs")).toMatchObject({
       state: "unverified",
       reason: expect.stringMatching(
-        /^Jest could not run (?:.*\/)?broken\.test\.cjs: Cannot find module '\.\/missing-module'/,
+        /^Jest could not load (?:.*\/)?broken\.test\.cjs; see the local Sniff output/,
       ),
     });
+    expect(p.census("broken.test.cjs").reason).not.toContain("missing-module");
   }, 30_000);
 
   it.each(["skip", "todo"])(

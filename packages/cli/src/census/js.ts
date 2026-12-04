@@ -528,14 +528,14 @@ function runJest(
         .split("\n")
         .map((line) => line.trim())
         .find((line) => line && !line.startsWith("●"));
-      const name = path.relative(cwd, file.name).replaceAll("\\", "/");
-      return unverified(
-        failure?.includes("Jest census environment was not installed")
-          ? `Jest ran ${name} in another test environment, such as one selected with @jest-environment, which the census cannot instrument`
-          : failure
-            ? `Jest could not run ${name}: ${failure.slice(0, 300)}`
-            : "Jest Circus focus instrumentation did not run",
-      );
+      const name = files.get(file.name) ?? path.basename(file.name);
+      if (failure?.includes("Jest census environment was not installed"))
+        return unverified(
+          `Jest ran ${name} in another test environment, such as one selected with @jest-environment, which the census cannot instrument`,
+        );
+      if (!failure) return unverified("Jest Circus focus instrumentation did not run");
+      process.stderr.write(`Sniff: Jest could not run ${name}: ${failure}\n`);
+      return unverified(`Jest could not load ${name}; see the local Sniff output for Jest's error`);
     }
     const observation = jestObservation.safeParse(readJson(observationPath));
     if (
