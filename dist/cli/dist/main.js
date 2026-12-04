@@ -41,7 +41,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-GALQ3QPL.js");
+      const { runHook } = await import("./chunk-4BS7UWFU.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -54,7 +54,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-ZLLPQOJP.js");
+      const { serveMcp } = await import("./chunk-ZROX6GQN.js");
       await serveMcp();
       return 0;
     } catch {
@@ -91,7 +91,7 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-5UJNWEBG.js"),
+    import("./chunk-VZF674BG.js"),
     import("./chunk-I22OK76M.js")
   ]);
   const verdict = runGate({
@@ -127,7 +127,7 @@ async function init(argv) {
     process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
     return 2;
   }
-  const { defaultInitIO, runInit } = await import("./chunk-YJRSASBA.js");
+  const { defaultInitIO, runInit } = await import("./chunk-NV2Q5L2M.js");
   return runInit(
     {
       cwd: process.cwd(),
@@ -201,7 +201,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-ID6IQ7LL.js"),
+    import("./chunk-6KXK2HOI.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),

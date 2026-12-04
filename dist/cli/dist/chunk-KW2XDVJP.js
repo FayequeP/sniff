@@ -4,7 +4,7 @@ import {
   createTestMatcher,
   isDefaultJsTest,
   isTestRunnerConfig
-} from "./chunk-7YUSURJ2.js";
+} from "./chunk-QLZZSZFS.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -12,7 +12,10 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-QLQKKV3H.js";
+} from "./chunk-2QA6WAB7.js";
+import {
+  require_dist
+} from "./chunk-5DZHMI64.js";
 import {
   matchCensusFacts,
   readCensusModule,
@@ -47,10 +50,13 @@ import {
   RunBudget,
   spawnWithBudget
 } from "./chunk-GDPUUGRM.js";
+import {
+  __toESM
+} from "./chunk-WX5NAWU6.js";
 
 // ../cli/src/check.ts
-import { readFileSync as readFileSync9, statSync as statSync4 } from "node:fs";
-import { join as join8, posix as posix2 } from "node:path";
+import { readFileSync as readFileSync10, statSync as statSync4 } from "node:fs";
+import { join as join9, posix as posix3 } from "node:path";
 
 // ../cli/src/census/compare.ts
 var identity = (test) => test.identity ?? test.name;
@@ -295,10 +301,10 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
 }
 
 // ../cli/src/census/index.ts
-import { existsSync as existsSync7, mkdtempSync as mkdtempSync6, readdirSync as readdirSync4, readFileSync as readFileSync8, realpathSync as realpathSync6, rmSync as rmSync6 } from "node:fs";
+import { existsSync as existsSync8, mkdtempSync as mkdtempSync6, readdirSync as readdirSync4, readFileSync as readFileSync9, realpathSync as realpathSync6, rmSync as rmSync6 } from "node:fs";
 import { createRequire as createRequire5 } from "node:module";
 import { tmpdir as tmpdir6 } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute5, join as join6, posix, relative as relative5, sep as sep5 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute5, join as join7, posix as posix2, relative as relative6, sep as sep5 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // ../cli/src/engines/stryker.ts
@@ -894,10 +900,10 @@ function workspaceTarget(root, live) {
 // ../cli/src/census/js.ts
 import { createHash } from "node:crypto";
 import {
-  existsSync as existsSync4,
+  existsSync as existsSync5,
   lstatSync as lstatSync2,
   mkdtempSync as mkdtempSync3,
-  readFileSync as readFileSync5,
+  readFileSync as readFileSync6,
   realpathSync as realpathSync3,
   rmSync as rmSync3,
   statSync as statSync2
@@ -1067,8 +1073,8 @@ function safeBabelFiles(cwd) {
   const visited = /* @__PURE__ */ new Set();
   const visit = (directory) => {
     const resolved = realpathSync2(directory);
-    const relative7 = path.relative(cwd, resolved);
-    if (relative7 === ".." || relative7.startsWith(`..${path.sep}`) || path.isAbsolute(relative7))
+    const relative8 = path.relative(cwd, resolved);
+    if (relative8 === ".." || relative8.startsWith(`..${path.sep}`) || path.isAbsolute(relative8))
       return false;
     if (visited.has(resolved)) return true;
     visited.add(resolved);
@@ -1179,8 +1185,8 @@ function safeJestTransform({
 }) {
   try {
     cwd = realpathSync2(cwd);
-    const relative7 = path.relative(cwd, realpathSync2(file));
-    if (relative7 === ".." || relative7.startsWith(`..${path.sep}`) || path.isAbsolute(relative7))
+    const relative8 = path.relative(cwd, realpathSync2(file));
+    if (relative8 === ".." || relative8.startsWith(`..${path.sep}`) || path.isAbsolute(relative8))
       return false;
     const manifest = JSON.parse(readFileSync3(path.join(cwd, "package.json"), "utf8"));
     if (!object(manifest)) return false;
@@ -1238,8 +1244,353 @@ function safeJestTransform({
 }
 
 // ../cli/src/census/script.ts
+import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
+import { join as join4 } from "node:path";
+
+// ../cli/src/census/environment.ts
+var import_yaml = __toESM(require_dist(), 1);
 import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
-import { join as join3 } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname as dirname3, join as join3, posix, relative as relative3 } from "node:path";
+var NPMRC_KEYS = /* @__PURE__ */ new Set([
+  "registry",
+  "prefix",
+  "globalconfig",
+  "userconfig",
+  "python",
+  "unsafe-perm",
+  "umask",
+  "init-module",
+  "always-auth",
+  "strict-ssl",
+  "ca",
+  "cafile",
+  "cert",
+  "key",
+  "proxy",
+  "https-proxy",
+  "noproxy",
+  "no-proxy",
+  "local-address",
+  "maxsockets",
+  "fetch-retries",
+  "fetch-retry-factor",
+  "fetch-retry-mintimeout",
+  "fetch-retry-maxtimeout",
+  "fetch-timeout",
+  "prefer-offline",
+  "prefer-online",
+  "offline",
+  "cache",
+  "audit",
+  "audit-level",
+  "fund",
+  "update-notifier",
+  "loglevel",
+  "progress",
+  "save",
+  "save-exact",
+  "save-prefix",
+  "package-lock",
+  "package-lock-only",
+  "lockfile-version",
+  "engine-strict",
+  "legacy-peer-deps",
+  "strict-peer-deps",
+  "install-strategy",
+  "install-links",
+  "include",
+  "omit",
+  "ignore-scripts",
+  "foreground-scripts",
+  "bin-links",
+  "git-tag-version",
+  "sign-git-tag",
+  "tag-version-prefix",
+  "message",
+  "access",
+  "provenance",
+  "init-author-name",
+  "init-author-email",
+  "init-author-url",
+  "init-license",
+  "init-version",
+  "auto-install-peers",
+  "strict-peer-dependencies",
+  "shamefully-hoist",
+  "public-hoist-pattern",
+  "hoist",
+  "hoist-pattern",
+  "hoist-workspace-packages",
+  "node-linker",
+  "link-workspace-packages",
+  "prefer-workspace-packages",
+  "shared-workspace-lockfile",
+  "save-workspace-protocol",
+  "inject-workspace-packages",
+  "dedupe-peer-dependents",
+  "dedupe-direct-deps",
+  "dedupe-injected-deps",
+  "resolution-mode",
+  "resolve-peers-from-workspace-root",
+  "store-dir",
+  "virtual-store-dir",
+  "virtual-store-dir-max-length",
+  "package-import-method",
+  "lockfile",
+  "prefer-frozen-lockfile",
+  "ignore-workspace-root-check",
+  "enable-pre-post-scripts",
+  "side-effects-cache",
+  "child-concurrency",
+  "network-concurrency",
+  "verify-store-integrity",
+  "git-checks",
+  "publish-branch",
+  "minimum-release-age",
+  "trust-policy",
+  "strict-dep-builds",
+  "manage-package-manager-versions",
+  "package-manager-strict",
+  "package-manager-strict-version"
+]);
+var WORKSPACE_KEYS = /* @__PURE__ */ new Set([
+  "packages",
+  "catalog",
+  "catalogs",
+  "catalogMode",
+  "cleanupUnusedCatalogs",
+  "onlyBuiltDependencies",
+  "onlyBuiltDependenciesFile",
+  "ignoredBuiltDependencies",
+  "neverBuiltDependencies",
+  "allowBuilds",
+  "strictDepBuilds",
+  "overrides",
+  "patchedDependencies",
+  "allowNonAppliedPatches",
+  "allowUnusedPatches",
+  "peerDependencyRules",
+  "packageExtensions",
+  "allowedDeprecatedVersions",
+  "auditConfig",
+  "updateConfig",
+  "supportedArchitectures",
+  "ignoredOptionalDependencies",
+  "linkWorkspacePackages",
+  "preferWorkspacePackages",
+  "sharedWorkspaceLockfile",
+  "saveWorkspaceProtocol",
+  "injectWorkspacePackages",
+  "dedupePeerDependents",
+  "dedupeDirectDeps",
+  "dedupeInjectedDeps",
+  "autoInstallPeers",
+  "strictPeerDependencies",
+  "resolvePeersFromWorkspaceRoot",
+  "shamefullyHoist",
+  "publicHoistPattern",
+  "hoist",
+  "hoistPattern",
+  "hoistWorkspacePackages",
+  "nodeLinker",
+  "savePrefix",
+  "saveExact",
+  "minimumReleaseAge",
+  "minimumReleaseAgeExclude",
+  "trustPolicy",
+  "trustPolicyExclude",
+  "blockExoticSubdeps",
+  "resolutionMode",
+  "registry",
+  "storeDir",
+  "virtualStoreDir",
+  "virtualStoreDirMaxLength",
+  "packageImportMethod",
+  "lockfile",
+  "preferFrozenLockfile",
+  "ignoreWorkspaceRootCheck",
+  "engineStrict",
+  "enablePrePostScripts",
+  "gitChecks",
+  "publishBranch",
+  "sideEffectsCache",
+  "childConcurrency",
+  "networkConcurrency",
+  "verifyStoreIntegrity",
+  "managePackageManagerVersions",
+  "packageManagerStrict",
+  "packageManagerStrictVersion"
+]);
+var PNPM_FIELD_KEYS = /* @__PURE__ */ new Set([
+  "overrides",
+  "patchedDependencies",
+  "allowNonAppliedPatches",
+  "onlyBuiltDependencies",
+  "onlyBuiltDependenciesFile",
+  "ignoredBuiltDependencies",
+  "neverBuiltDependencies",
+  "peerDependencyRules",
+  "packageExtensions",
+  "allowedDeprecatedVersions",
+  "auditConfig",
+  "updateConfig",
+  "supportedArchitectures",
+  "ignoredOptionalDependencies"
+]);
+var YARN_FILES = ["yarn.lock", ".yarnrc", ".yarnrc.yml", ".pnp.cjs", ".env.yarn"];
+var refuse = (message) => {
+  throw new Error(message);
+};
+var isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+function npmrcKeys(file) {
+  return readFileSync4(file, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !/^[;#]/.test(line)).map((line) => line.split("=")[0].trim().toLowerCase().replace(/_/g, "-"));
+}
+function checkNpmrc(file, label) {
+  if (!existsSync3(file)) return;
+  for (const key of npmrcKeys(file)) {
+    if (!NPMRC_KEYS.has(key) && !key.startsWith("//") && !/^@[^:]+:registry$/.test(key))
+      refuse(
+        `${label} sets \`${key}\`, which npm can apply to the test run and Sniff does not reproduce`
+      );
+  }
+}
+function userConfigFiles() {
+  const home = homedir();
+  const env = process.env;
+  const prefix = env.npm_config_prefix ?? (process.platform === "win32" ? dirname3(process.execPath) : dirname3(dirname3(process.execPath)));
+  const pnpmDirs = [
+    join3(env.XDG_CONFIG_HOME ?? join3(home, ".config"), "pnpm"),
+    join3(home, "Library", "Preferences", "pnpm"),
+    ...env.LOCALAPPDATA ? [join3(env.LOCALAPPDATA, "pnpm", "config")] : []
+  ];
+  return [
+    env.npm_config_userconfig ?? env.NPM_CONFIG_USERCONFIG ?? join3(home, ".npmrc"),
+    env.npm_config_globalconfig ?? env.NPM_CONFIG_GLOBALCONFIG ?? join3(prefix, "etc", "npmrc"),
+    ...pnpmDirs.map((dir) => join3(dir, "rc"))
+  ];
+}
+function unixify(ref) {
+  return ref.replace(/\\|:/g, "/");
+}
+function binValue(manifest) {
+  const { bin, name } = manifest;
+  if (!bin) {
+    if (isObject(manifest.directories) && manifest.directories.bin)
+      refuse(
+        "The package sets `directories.bin`, which npm expands in a way Sniff does not reproduce"
+      );
+    return void 0;
+  }
+  if (Array.isArray(bin) || typeof bin !== "string" && !isObject(bin))
+    refuse("The package sets `bin` in a form Sniff does not reproduce");
+  if (typeof bin === "string" && typeof name !== "string") return bin;
+  const entries = typeof bin === "string" ? { [name]: bin } : bin;
+  const result = {};
+  for (const [key, target] of Object.entries(entries)) {
+    if (typeof target !== "string") continue;
+    const secure = (ref) => {
+      const value = unixify(posix.join(".", posix.join("/", unixify(ref))));
+      return value.startsWith("./") ? "" : value;
+    };
+    const base = posix.basename(secure(key));
+    const resolved = secure(target);
+    if (!base || !resolved) continue;
+    result[base] = resolved;
+  }
+  return result;
+}
+function packageVariables(value, prefix, env) {
+  if (value === void 0) return;
+  if (value === null || value === false) env[prefix] = "";
+  else if (Array.isArray(value))
+    value.forEach((item, index) => {
+      packageVariables(item, `${prefix}_${index}`, env);
+    });
+  else if (isObject(value))
+    for (const [key, item] of Object.entries(value))
+      packageVariables(item, `${prefix}_${key}`, env);
+  else env[prefix] = String(value);
+}
+function launchEnvironment(root, cwd, script) {
+  const packagePath = join3(cwd, "package.json");
+  const manifest = existsSync3(packagePath) ? JSON.parse(readFileSync4(packagePath, "utf8")) : {};
+  if (manifest.config !== void 0)
+    refuse(
+      "The package sets `config`, which npm passes to the tests as npm_package_config_* variables"
+    );
+  if (isObject(manifest.pnpm)) {
+    for (const key of Object.keys(manifest.pnpm))
+      if (!PNPM_FIELD_KEYS.has(key))
+        refuse(
+          `The package sets \`pnpm.${key}\`, which pnpm can apply to the test run and Sniff does not reproduce`
+        );
+  }
+  if (isObject(manifest.devEngines) && manifest.devEngines.runtime !== void 0)
+    refuse(
+      "The package sets `devEngines.runtime`, which can change the Node.js that runs the tests"
+    );
+  const directories = [];
+  for (let dir = cwd; ; dir = dirname3(dir)) {
+    directories.push(dir);
+    if (dir === root || dir === dirname3(dir)) break;
+  }
+  for (const dir of directories) {
+    const yarn = YARN_FILES.find((file) => existsSync3(join3(dir, file)));
+    const manager = dir === cwd ? manifest.packageManager : void 0;
+    if (yarn || typeof manager === "string" && manager.startsWith("yarn@"))
+      refuse(
+        `The project uses Yarn (${yarn ?? "packageManager"}), whose script environment Sniff does not reproduce`
+      );
+    if (existsSync3(join3(dir, "bunfig.toml")))
+      refuse("The project has bunfig.toml, which can change how Bun runs the test script");
+    checkNpmrc(join3(dir, ".npmrc"), relative3(root, join3(dir, ".npmrc")));
+    const workspace = join3(dir, "pnpm-workspace.yaml");
+    if (existsSync3(workspace)) {
+      const settings = (0, import_yaml.parse)(readFileSync4(workspace, "utf8"));
+      for (const key of isObject(settings) ? Object.keys(settings) : [])
+        if (!WORKSPACE_KEYS.has(key))
+          refuse(
+            `${relative3(root, workspace) || "pnpm-workspace.yaml"} sets \`${key}\`, which pnpm can apply to the test run and Sniff does not reproduce`
+          );
+    }
+  }
+  for (const file of userConfigFiles())
+    checkNpmrc(file, `The user or global configuration ${file}`);
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(?:npm|pnpm)_config_node_options$/i.test(key) && value)
+      refuse(`The environment sets ${key}, which npm applies to the test run as NODE_OPTIONS`);
+    if (!/^(?:npm_|pnpm_|INIT_CWD$|PNPM_SCRIPT_SRC_DIR$|PROJECT_CWD$|NODE$)/i.test(key))
+      env[key] = value;
+  }
+  const bins = ancestors(cwd).map((dir) => join3(dir, "node_modules", ".bin"));
+  for (const key of Object.keys(env).filter((key2) => /^path$/i.test(key2)))
+    env[key] = [...bins, env[key]].join(delimiter);
+  env.INIT_CWD = cwd;
+  env.NODE = process.execPath;
+  env.npm_node_execpath = process.execPath;
+  const scripts = isObject(manifest.scripts) ? manifest.scripts : {};
+  const body = script.event === void 0 ? void 0 : scripts[script.event];
+  if (script.event === void 0 || typeof body !== "string") return env;
+  env.npm_lifecycle_event = script.event;
+  env.npm_lifecycle_script = body;
+  env.npm_package_json = packagePath;
+  packageVariables(manifest.name, "npm_package_name", env);
+  packageVariables(manifest.version, "npm_package_version", env);
+  packageVariables(manifest.engines, "npm_package_engines", env);
+  packageVariables(binValue(manifest), "npm_package_bin", env);
+  return env;
+}
+function ancestors(start) {
+  const result = [];
+  for (let dir = start; ; dir = dirname3(dir)) {
+    result.push(dir);
+    if (dir === dirname3(dir)) return result;
+  }
+}
+
+// ../cli/src/census/script.ts
 var MAX_DEPTH = 5;
 var TOOLS = /* @__PURE__ */ new Set([
   "tsc",
@@ -1345,7 +1696,7 @@ var FLAGS = {
 };
 var Refusal = class extends Error {
 };
-var refuse = (message) => {
+var refuse2 = (message) => {
   throw new Refusal(message);
 };
 function tokenizeScript(script) {
@@ -1356,9 +1707,9 @@ function tokenizeScript(script) {
     const char = script[index];
     if (char === "'" || char === '"') {
       const end = script.indexOf(char, index + 1);
-      if (end < 0) refuse("has an unterminated quote");
+      if (end < 0) refuse2("has an unterminated quote");
       const quoted = script.slice(index + 1, end);
-      if (char === '"' && /[\\$`]/.test(quoted)) refuse("uses shell expansion inside quotes");
+      if (char === '"' && /[\\$`]/.test(quoted)) refuse2("uses shell expansion inside quotes");
       current += quoted;
       started = true;
       index = end;
@@ -1373,7 +1724,7 @@ function tokenizeScript(script) {
       started = false;
       index++;
     } else if (/[|;&<>()$`\\]/.test(char)) {
-      refuse(`uses shell syntax \`${char}\` that Sniff cannot classify`);
+      refuse2(`uses shell syntax \`${char}\` that Sniff cannot classify`);
     } else {
       current += char;
       started = true;
@@ -1388,20 +1739,20 @@ function steps(tokens) {
     if (token === "&&") result.push([]);
     else result.at(-1)?.push(token);
   }
-  if (result.some((step) => step.length === 0)) refuse("has an empty command");
+  if (result.some((step) => step.length === 0)) refuse2("has an empty command");
   return result;
 }
 function expand(scripts, names, extra, depth, seen) {
-  if (extra.length && names.length !== 1) refuse("passes arguments to several scripts at once");
+  if (extra.length && names.length !== 1) refuse2("passes arguments to several scripts at once");
   return names.flatMap((name) => {
     const body = scripts[name];
-    if (typeof body !== "string") refuse(`refers to script \`${name}\`, which is missing`);
-    if (seen.includes(name)) refuse(`refers to script \`${name}\` recursively`);
+    if (typeof body !== "string") refuse2(`refers to script \`${name}\`, which is missing`);
+    if (seen.includes(name)) refuse2(`refers to script \`${name}\` recursively`);
     for (const hook of [`pre${name}`, `post${name}`]) {
       if (typeof scripts[hook] === "string")
-        refuse(`has a \`${hook}\` lifecycle script, which Sniff cannot verify`);
+        refuse2(`has a \`${hook}\` lifecycle script, which Sniff cannot verify`);
     }
-    if (depth >= MAX_DEPTH) refuse("nests scripts too deeply");
+    if (depth >= MAX_DEPTH) refuse2("nests scripts too deeply");
     const parsed = steps(tokenizeScript(body));
     parsed.at(-1)?.push(...extra);
     return parsed.flatMap((step) => classify(scripts, step, depth + 1, [...seen, name]));
@@ -1409,23 +1760,23 @@ function expand(scripts, names, extra, depth, seen) {
 }
 function npmArgs(args) {
   if (args.length && args[0] !== "--")
-    refuse(`passes \`${args.join(" ")}\` to npm without \`--\`, so npm may consume it`);
+    refuse2(`passes \`${args.join(" ")}\` to npm without \`--\`, so npm may consume it`);
   return args.slice(1);
 }
 function forwardedArgs(command, args) {
   if (args[0] === "--")
-    refuse(`passes \`--\` to ${command}, whose forwarding of it depends on the ${command} version`);
+    refuse2(`passes \`--\` to ${command}, whose forwarding of it depends on the ${command} version`);
   return args;
 }
 function classify(scripts, step, depth, seen) {
   const [command = "", ...args] = step;
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command))
-    refuse(`sets the environment variable ${command.split("=")[0]}`);
+    refuse2(`sets the environment variable ${command.split("=")[0]}`);
   const reference = (name, rest) => {
     if (!name || name.startsWith("-"))
-      refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
+      refuse2(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
     if (command !== "npm" && /^\/.+\/$/.test(name))
-      refuse(`selects scripts with the pattern \`${name}\`, which pnpm can run concurrently`);
+      refuse2(`selects scripts with the pattern \`${name}\`, which pnpm can run concurrently`);
     return expand(scripts, [name], rest, depth, seen);
   };
   const silent = (rest) => {
@@ -1442,15 +1793,15 @@ function classify(scripts, step, depth, seen) {
     if (["exec", "x"].includes(sub ?? "")) {
       if (rest[0] === "--") return binary(rest.slice(1));
       if (rest.some((arg) => arg.startsWith("-")))
-        refuse(`passes options to npm ${sub} without \`--\`, so npm may consume them`);
+        refuse2(`passes options to npm ${sub} without \`--\`, so npm may consume them`);
       return binary(rest);
     }
-    return refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
+    return refuse2(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
   }
   if (command === "pnpm" || command === "yarn") {
     const [sub, ...rest] = silent(args);
     if (!sub || sub.startsWith("-"))
-      refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
+      refuse2(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
     if (sub === "run" || sub === "run-script") {
       const [name, ...more] = silent(rest);
       return reference(name, forwardedArgs(command, more));
@@ -1463,7 +1814,7 @@ function classify(scripts, step, depth, seen) {
   }
   if (command === "nr") return reference(args[0], forwardedArgs(command, args.slice(1)));
   if (command === "run-s" || command === "run-p" || command === "npm-run-all")
-    refuse(`runs scripts through \`${command}\`, whose order or concurrency Sniff cannot certify`);
+    refuse2(`runs scripts through \`${command}\`, whose order or concurrency Sniff cannot certify`);
   if (command === "npx") {
     const index = args.findIndex((arg) => !["-y", "--yes", "--no-install", "--no"].includes(arg));
     return binary(index < 0 ? [] : args.slice(index));
@@ -1473,22 +1824,22 @@ function classify(scripts, step, depth, seen) {
     const [bin = "", ...rest] = argv;
     const name = bin.split("/").at(-1) ?? bin;
     if (!bin || bin.startsWith("-"))
-      refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
+      refuse2(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
     const runner = name === "vitest" || name === "jest" || name === "mocha";
     const known = runner || name in UNSUPPORTED || TOOLS.has(name) || name === "vite";
     if (known && bin.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(bin))
-      refuse(`runs \`${bin}\` by path, which Sniff cannot verify is the installed ${name}`);
-    if (runner) return [{ runner: name, args: rest }];
+      refuse2(`runs \`${bin}\` by path, which Sniff cannot verify is the installed ${name}`);
+    if (runner) return [{ runner: name, args: rest, event: seen.at(-1) }];
     if (name in UNSUPPORTED) {
       const marker = UNSUPPORTED[name];
       if (marker === null || rest.includes(marker))
-        refuse(
+        refuse2(
           `runs \`${name}${marker ? ` ${marker}` : ""}\`, which Sniff's census does not support`
         );
     }
     if (TOOLS.has(name) || name === "vite" && rest[0] === "build")
       return [{ tool: argv.join(" ") }];
-    return refuse(
+    return refuse2(
       `runs \`${argv.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`
     );
   }
@@ -1501,7 +1852,7 @@ function options(runner, args) {
     const arg = args[index];
     if (!arg.startsWith("-")) {
       if (positional++ === 0 && index === 0 && table.subcommands.has(arg)) continue;
-      refuse(`passes \`${arg}\` to ${runner}, which filters the tests it runs`);
+      refuse2(`passes \`${arg}\` to ${runner}, which filters the tests it runs`);
     }
     const match = /^--?([^=]+)(?:=(.*))?$/.exec(arg);
     const raw = match?.[1] ?? "";
@@ -1509,7 +1860,7 @@ function options(runner, args) {
     const name = raw.startsWith("no-") ? raw.slice(3).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : raw;
     if (runner === "vitest" && name.startsWith("coverage.")) continue;
     if (runner === "jest" && name === "ci") {
-      if (inline !== void 0) refuse(`passes \`${arg}\` to jest, which Sniff cannot preserve`);
+      if (inline !== void 0) refuse2(`passes \`${arg}\` to jest, which Sniff cannot preserve`);
       script.ci = !raw.startsWith("no-");
       continue;
     }
@@ -1518,7 +1869,7 @@ function options(runner, args) {
       if (inline !== void 0) return inline;
       const next = args[index + 1];
       if (next === void 0 || next.startsWith("-"))
-        refuse(`passes \`${arg}\` to ${runner} without a value`);
+        refuse2(`passes \`${arg}\` to ${runner} without a value`);
       index++;
       return next;
     };
@@ -1527,11 +1878,11 @@ function options(runner, args) {
       continue;
     }
     const key = table.pass[raw];
-    if (!key) refuse(`passes \`${arg}\` to ${runner}, which Sniff cannot preserve`);
+    if (!key) refuse2(`passes \`${arg}\` to ${runner}, which Sniff cannot preserve`);
     const selected = value();
     if (key === "projects") script.projects.push(selected);
     else if (script[key] !== void 0)
-      refuse(`passes \`--${raw}\` to ${runner} more than once`);
+      refuse2(`passes \`--${raw}\` to ${runner} more than once`);
     else script[key] = selected;
   }
   return script;
@@ -1540,18 +1891,18 @@ function resolveTestScript(scripts) {
   const script = scripts?.test;
   if (script === void 0) return void 0;
   try {
-    if (typeof script !== "string") refuse("is not a string");
+    if (typeof script !== "string") refuse2("is not a string");
     const leaves = expand({ ...scripts }, ["test"], [], 0, []);
     const runners = leaves.filter(
       (leaf2) => "runner" in leaf2
     );
-    if (runners.length === 0) refuse("does not run Vitest, Jest or Mocha");
-    if (runners.length > 1) refuse("runs the test runner more than once");
+    if (runners.length === 0) refuse2("does not run Vitest, Jest or Mocha");
+    if (runners.length > 1) refuse2("runs the test runner more than once");
     const [leaf] = runners;
     const before = leaves.slice(0, leaves.indexOf(leaf)).find((step) => "tool" in step);
     if (before && "tool" in before)
-      refuse(`runs \`${before.tool}\` before the tests, which Sniff does not run`);
-    return options(leaf?.runner, leaf?.args ?? []);
+      refuse2(`runs \`${before.tool}\` before the tests, which Sniff does not run`);
+    return { ...options(leaf?.runner, leaf?.args ?? []), event: leaf?.event };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -1560,10 +1911,14 @@ function resolveTestScript(scripts) {
 function isPlainScript(script) {
   return script.config === void 0 && script.root === void 0 && script.dir === void 0 && script.projects.length === 0;
 }
-function projectTestScript(cwd, runner) {
-  const packagePath = join3(cwd, "package.json");
-  if (!existsSync3(packagePath)) return { runner, projects: [] };
-  const parsed = external_exports.object({ scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional() }).safeParse(JSON.parse(readFileSync4(packagePath, "utf8")));
+function projectTestScript(root, cwd, runner) {
+  const script = testScript(cwd, runner);
+  return { ...script, env: launchEnvironment(root, cwd, script) };
+}
+function testScript(cwd, runner) {
+  const packagePath = join4(cwd, "package.json");
+  if (!existsSync4(packagePath)) return { runner, projects: [] };
+  const parsed = external_exports.object({ scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional() }).safeParse(JSON.parse(readFileSync5(packagePath, "utf8")));
   if (!parsed.success) throw new Error("Cannot read the runner's package configuration");
   const script = resolveTestScript(parsed.data.scripts);
   if (!script) return { runner, projects: [] };
@@ -1716,7 +2071,7 @@ function removeScratch2(directory, expired) {
   }
 }
 function readJson(file) {
-  return JSON.parse(readFileSync5(file, "utf8"));
+  return JSON.parse(readFileSync6(file, "utf8"));
 }
 function run(command, args, cwd, budget, env = process.env) {
   return spawnWithBudget(
@@ -1734,12 +2089,12 @@ function run(command, args, cwd, budget, env = process.env) {
   );
 }
 function within(root, file) {
-  const relative7 = path2.relative(root, file);
-  return relative7 === "" || !relative7.startsWith(`..${path2.sep}`) && relative7 !== ".." && !path2.isAbsolute(relative7);
+  const relative8 = path2.relative(root, file);
+  return relative8 === "" || !relative8.startsWith(`..${path2.sep}`) && relative8 !== ".." && !path2.isAbsolute(relative8);
 }
 function sourceUnchanged(file, source) {
   try {
-    return readFileSync5(file, "utf8") === source;
+    return readFileSync6(file, "utf8") === source;
   } catch {
     return false;
   }
@@ -1812,7 +2167,7 @@ function scanFacts(source, file, cwd, budget) {
   return parsed.success ? parsed.data : null;
 }
 function sourceEvidence(file, cwd, budget) {
-  const source = readFileSync5(file, "utf8");
+  const source = readFileSync6(file, "utf8");
   const fallback = scanFacts(source, file, cwd, budget);
   let writes = !fallback || fallback.sourceWrites === null ? null : [];
   for (const target of fallback?.sourceWrites ?? []) {
@@ -1837,13 +2192,13 @@ function runVitest(cwd, files, directory, script, budget) {
   const output = path2.join(directory, "vitest.json");
   const driver = helper("vitest-driver.mjs");
   const setup = helper("vitest-setup.mjs");
-  if (!existsSync4(driver) || !existsSync4(setup))
+  if (!existsSync5(driver) || !existsSync5(setup))
     return unverified("Vitest census helpers are missing");
   const evidence = new Map(
     [...files.keys()].map((file) => [file, sourceEvidence(file, cwd, budget)])
   );
   const result = run(driver, [], cwd, budget, {
-    ...process.env,
+    ...script.env,
     SNIFF_CENSUS_INPUT: JSON.stringify({
       runner: require2.resolve("vitest/node"),
       files: [...files.keys()],
@@ -1852,7 +2207,7 @@ function runVitest(cwd, files, directory, script, budget) {
     }),
     SNIFF_CENSUS_VITEST_API: path2.join(path2.dirname(pkgPath), "dist/index.js")
   });
-  if (result.error || result.status !== 0 || !existsSync4(output)) {
+  if (result.error || result.status !== 0 || !existsSync5(output)) {
     return unverified("Vitest could not complete census collection");
   }
   const raw = readJson(output);
@@ -1935,7 +2290,13 @@ function runJest(cwd, files, directory, script, budget) {
   );
   const cacheDirectory = path2.join(directory, "jest-cache");
   const cacheOptions = [...jestOptions(script), "--no-cache", `--cacheDirectory=${cacheDirectory}`];
-  const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd, budget);
+  const configResult = run(
+    binary,
+    ["--showConfig", "--runInBand", ...cacheOptions],
+    cwd,
+    budget,
+    script.env
+  );
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout));
@@ -1975,7 +2336,7 @@ function runJest(cwd, files, directory, script, budget) {
   const environment = helper("jest-environment.cjs");
   const setup = helper("jest-setup.cjs");
   const resolver = helper("jest-resolver.cjs");
-  if (!existsSync4(environment) || !existsSync4(setup) || !existsSync4(resolver))
+  if (!existsSync5(environment) || !existsSync5(setup) || !existsSync5(resolver))
     return unverified("Jest census helper is missing");
   const output = path2.join(directory, "jest.json");
   const result = run(
@@ -1997,13 +2358,13 @@ function runJest(cwd, files, directory, script, budget) {
     cwd,
     budget,
     {
-      ...process.env,
+      ...script.env,
       SNIFF_CENSUS_ENVIRONMENT: project.testEnvironment,
       SNIFF_CENSUS_OUTPUT: directory,
       SNIFF_CENSUS_ACTIVE_FILE: void 0
     }
   );
-  if (result.error || !existsSync4(output))
+  if (result.error || !existsSync5(output))
     return unverified("Jest could not complete census collection");
   const report = jestReport.safeParse(readJson(output));
   if (!report.success || report.data.wasInterrupted) {
@@ -2020,7 +2381,7 @@ function runJest(cwd, files, directory, script, budget) {
   for (const file of report.data.testResults) {
     const key = createHash("sha256").update(file.name).digest("hex");
     const observationPath = path2.join(directory, `${key}.json`);
-    if (!existsSync4(observationPath)) {
+    if (!existsSync5(observationPath)) {
       const failure = stripVTControlCharacters(file.message ?? "").split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("\u25CF"));
       const name = files.get(file.name) ?? path2.basename(file.name);
       if (failure?.includes("Jest census environment was not installed"))
@@ -2056,7 +2417,7 @@ function runJest(cwd, files, directory, script, budget) {
     const otherSourcesSafe = [...evidence.entries()].every(
       ([name, item]) => name === file.name || !mayWriteSource(item, fileEvidence.realFile) && initialTransforms.get(name) && transformSafe(name) && sourceUnchanged(name, item.source)
     );
-    const attributable = otherSourcesSafe && Array.isArray(project.setupFiles) && project.setupFiles.length === 0 && project.setupFilesAfterEnv.length === 0 && Array.isArray(project.moduleNameMapper) && project.moduleNameMapper.length === 0 && initialTransforms.get(file.name) && transformSafe(file.name) && sourceUnchanged(file.name, fileEvidence.source) && !mayWriteSource(fileEvidence, fileEvidence.realFile) && standardEnvironment !== void 0 && project.testEnvironment === standardEnvironment && (!observation.data.nativeAssertion || fallback?.collectionUnsupported === true) && !observation.data.concurrent && !project.resolver && !existsSync4(path2.join(directory, "unsupported-all")) && !existsSync4(path2.join(directory, `unsupported-${key}`));
+    const attributable = otherSourcesSafe && Array.isArray(project.setupFiles) && project.setupFiles.length === 0 && project.setupFilesAfterEnv.length === 0 && Array.isArray(project.moduleNameMapper) && project.moduleNameMapper.length === 0 && initialTransforms.get(file.name) && transformSafe(file.name) && sourceUnchanged(file.name, fileEvidence.source) && !mayWriteSource(fileEvidence, fileEvidence.realFile) && standardEnvironment !== void 0 && project.testEnvironment === standardEnvironment && (!observation.data.nativeAssertion || fallback?.collectionUnsupported === true) && !observation.data.concurrent && !project.resolver && !existsSync5(path2.join(directory, "unsupported-all")) && !existsSync5(path2.join(directory, `unsupported-${key}`));
     const masks = matchCensusFacts(
       fallback,
       file.assertionResults.map((test) => ({
@@ -2079,7 +2440,7 @@ function runJest(cwd, files, directory, script, budget) {
         status,
         assertions: assertionCountsSupported && observation.data.nativeInstrumentation && attributable && !masks.has(index) && !observation.data.nativeAssertionTests.includes(
           JSON.stringify([...test.ancestorTitles, test.title])
-        ) && !observation.data.concurrent && !observation.data.hookAssertionFailures.includes(test.fullName) && !project.resolver && !existsSync4(path2.join(directory, "unsupported-all")) && !existsSync4(path2.join(directory, `unsupported-${key}`)) && status === "passed" ? test.numPassingAsserts ?? null : null,
+        ) && !observation.data.concurrent && !observation.data.hookAssertionFailures.includes(test.fullName) && !project.resolver && !existsSync5(path2.join(directory, "unsupported-all")) && !existsSync5(path2.join(directory, `unsupported-${key}`)) && status === "passed" ? test.numPassingAsserts ?? null : null,
         line: test.location?.line ?? null
       });
     }
@@ -2119,7 +2480,7 @@ function runJsCensus(request) {
       return unverified("Project directory is outside the repository");
     let script;
     try {
-      script = projectTestScript(cwd, request.runner);
+      script = projectTestScript(root, cwd, request.runner);
     } catch (error) {
       return unverified(error.message);
     }
@@ -2152,17 +2513,17 @@ function runJsCensus(request) {
 
 // ../cli/src/census/mocha.ts
 import {
-  existsSync as existsSync5,
+  existsSync as existsSync6,
   lstatSync as lstatSync3,
   mkdtempSync as mkdtempSync4,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync6,
+  readFileSync as readFileSync7,
   realpathSync as realpathSync4,
   rmSync as rmSync4
 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { tmpdir as tmpdir4 } from "node:os";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep3 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute3, join as join5, relative as relative4, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var mochaReport = external_exports.object({
   tests: external_exports.array(
@@ -2183,7 +2544,7 @@ var mochaReport = external_exports.object({
   reason: external_exports.string().nullable()
 });
 function inside(root, file) {
-  const local = relative3(root, file);
+  const local = relative4(root, file);
   return local === "" || local !== ".." && !local.startsWith(`..${sep3}`) && !isAbsolute3(local);
 }
 function present(file) {
@@ -2205,11 +2566,11 @@ function selection(root, cwd, budget, originRoot) {
   if (!inside(root, cwd)) throw new Error("Mocha project directory is outside the repository");
   if (process.env.MOCHA_OPTIONS?.trim())
     throw new Error("Mocha environment options cannot be verified");
-  const manifestPath = join4(cwd, "package.json");
+  const manifestPath = join5(cwd, "package.json");
   const manifest = external_exports.object({
     mocha: external_exports.unknown().optional(),
     scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-  }).parse(JSON.parse(readFileSync6(manifestPath, "utf8")));
+  }).parse(JSON.parse(readFileSync7(manifestPath, "utf8")));
   if (manifest.mocha !== void 0) {
     throw new Error("Mocha configuration in package.json cannot be verified");
   }
@@ -2226,46 +2587,47 @@ function selection(root, cwd, budget, originRoot) {
       "The Mocha test script selects files or options Sniff's Mocha census does not model"
     );
   }
-  for (const start of [cwd, ...originRoot ? [dirname3(realpathSync4(originRoot))] : []]) {
-    for (let dir = start; ; dir = dirname3(dir)) {
+  const env = launchEnvironment(root, cwd, script);
+  for (const start of [cwd, ...originRoot ? [dirname4(realpathSync4(originRoot))] : []]) {
+    for (let dir = start; ; dir = dirname4(dir)) {
       budget?.check();
       if (["js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"].some(
-        (extension) => present(join4(dir, `.mocharc.${extension}`))
-      ) || present(join4(dir, "mocha.opts"))) {
+        (extension) => present(join5(dir, `.mocharc.${extension}`))
+      ) || present(join5(dir, "mocha.opts"))) {
         throw new Error("Mocha configuration cannot be verified");
       }
-      if (dir === dirname3(dir)) break;
+      if (dir === dirname4(dir)) break;
     }
   }
   let dependencyDir = cwd;
-  while (!existsSync5(join4(dependencyDir, "node_modules", "mocha", "package.json"))) {
+  while (!existsSync6(join5(dependencyDir, "node_modules", "mocha", "package.json"))) {
     if (dependencyDir === root || !inside(root, dependencyDir)) {
       throw new Error("The Mocha dependency is not installed in the repository");
     }
-    dependencyDir = dirname3(dependencyDir);
+    dependencyDir = dirname4(dependencyDir);
   }
   const require2 = createRequire4(manifestPath);
-  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(require2.resolve("mocha/package.json"), "utf8")));
+  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(require2.resolve("mocha/package.json"), "utf8")));
   if (!/^11\./.test(metadata.version))
     throw new Error("Unsupported Mocha version; Mocha 11 is required");
-  const testDir = join4(cwd, "test");
+  const testDir = join5(cwd, "test");
   if (!lstatSync3(testDir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("Mocha default test directory could not be verified");
   }
   const files = readdirSync3(testDir, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && /\.(?:js|cjs|mjs)$/.test(entry.name)).map((entry) => {
-    const file = join4(testDir, entry.name);
+    const file = join5(testDir, entry.name);
     if (!entry.isFile() || realpathSync4(file) !== file)
       throw new Error("Mocha test files must be regular files inside the snapshot");
     return file;
   });
   if (!files.length) throw new Error("Mocha did not discover any test files");
-  return { root, files, runner: require2.resolve("mocha") };
+  return { root, files, runner: require2.resolve("mocha"), env };
 }
 function discoverMochaFiles(request) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
   const selected = new Set(files);
   return request.files.filter((file) => {
-    const absolute = join4(root, file);
+    const absolute = join5(root, file);
     if (!inside(root, absolute) || realpathSync4(absolute) !== absolute) {
       throw new Error("Affected files must resolve to their snapshot paths");
     }
@@ -2274,11 +2636,11 @@ function discoverMochaFiles(request) {
 }
 function listMochaFiles(request) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
-  return files.map((file) => relative3(root, file).split(sep3).join("/"));
+  return files.map((file) => relative4(root, file).split(sep3).join("/"));
 }
 function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
   const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
-  const require2 = createRequire4(join4(request.cwd, "package.json"));
+  const require2 = createRequire4(join5(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
     let metadata;
     try {
@@ -2286,7 +2648,7 @@ function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
     } catch {
       continue;
     }
-    const version = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(metadata, "utf8")));
+    const version = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(metadata, "utf8")));
     if (version.version !== "10.1.1") {
       throw new Error("Unsupported Stryker or Mocha runner version for verified selection");
     }
@@ -2294,21 +2656,21 @@ function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
   const configNames = ["stryker.conf", ".stryker.conf", "stryker.config", ".stryker.config"];
   if (configNames.some(
     (name) => ["json", "js", "mjs", "cjs"].some(
-      (extension) => present(join4(request.cwd, `${name}.${extension}`))
+      (extension) => present(join5(request.cwd, `${name}.${extension}`))
     )
-  ) || present(join4(request.cwd, "test", "mocha.opts"))) {
+  ) || present(join5(request.cwd, "test", "mocha.opts"))) {
     throw new Error("Stryker or Mocha options cannot be verified");
   }
   if (files.some((file) => !file.endsWith(".js"))) {
     throw new Error("Mocha and Stryker select different test extensions");
   }
-  const selected = files.map((file) => relative3(root, file).split(sep3).join("/"));
+  const selected = files.map((file) => relative4(root, file).split(sep3).join("/"));
   if (!checkNested) return selected;
   const visit = (dir) => {
     request.budget?.check();
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue;
-      const file = join4(dir, entry.name);
+      const file = join5(dir, entry.name);
       if (entry.isSymbolicLink()) {
         throw new Error("Stryker test selection contains a symlink");
       }
@@ -2318,10 +2680,10 @@ function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
       }
     }
   };
-  for (const entry of readdirSync3(join4(request.cwd, "test"), { withFileTypes: true })) {
+  for (const entry of readdirSync3(join5(request.cwd, "test"), { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     if (entry.isSymbolicLink()) throw new Error("Stryker test selection contains a symlink");
-    if (entry.isDirectory()) visit(join4(request.cwd, "test", entry.name));
+    if (entry.isDirectory()) visit(join5(request.cwd, "test", entry.name));
   }
   return selected;
 }
@@ -2342,14 +2704,14 @@ function runMochaCensus(request) {
         if (!file || file.includes("\\") || isAbsolute3(file) || file.split("/").includes("..")) {
           throw new Error("Mocha test paths must be repository-relative");
         }
-        return [join4(selected.root, file), file];
+        return [join5(selected.root, file), file];
       })
     );
     if (wanted.size !== request.files.length || [...wanted.keys()].some((file) => !selected.files.includes(file))) {
       return unverified3("Affected files are not uniquely selected by Mocha");
     }
-    directory = mkdtempSync4(join4(tmpdir4(), "sniff-mocha-census-"));
-    const output = join4(directory, "census.json");
+    directory = mkdtempSync4(join5(tmpdir4(), "sniff-mocha-census-"));
+    const output = join5(directory, "census.json");
     const driver = fileURLToPath2(new URL("../../census/mocha-driver.cjs", import.meta.url));
     const result = spawnWithBudget(
       process.execPath,
@@ -2357,7 +2719,7 @@ function runMochaCensus(request) {
       {
         cwd: request.cwd,
         env: {
-          ...process.env,
+          ...selected.env,
           SNIFF_MOCHA_CENSUS: JSON.stringify({
             runner: selected.runner,
             files: selected.files,
@@ -2372,10 +2734,10 @@ function runMochaCensus(request) {
       },
       request.budget
     );
-    if (result.error || result.status !== 0 || !existsSync5(output)) {
+    if (result.error || result.status !== 0 || !existsSync6(output)) {
       return unverified3("Mocha census did not complete");
     }
-    const report = mochaReport.safeParse(JSON.parse(readFileSync6(output, "utf8")));
+    const report = mochaReport.safeParse(JSON.parse(readFileSync7(output, "utf8")));
     if (!report.success) return unverified3("Mocha returned invalid census evidence");
     const allFiles = new Set(selected.files);
     if (report.data.tests.some((test) => !wanted.has(test.file)) || report.data.focused.some((focus) => !allFiles.has(focus.file))) {
@@ -2386,7 +2748,7 @@ function runMochaCensus(request) {
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
-        file: relative3(selected.root, focus.file).split(sep3).join("/")
+        file: relative4(selected.root, focus.file).split(sep3).join("/")
       }))
     };
   } catch (error) {
@@ -2402,16 +2764,16 @@ function runMochaCensus(request) {
 
 // ../cli/src/census/pytest.ts
 import {
-  existsSync as existsSync6,
+  existsSync as existsSync7,
   lstatSync as lstatSync4,
   mkdtempSync as mkdtempSync5,
-  readFileSync as readFileSync7,
+  readFileSync as readFileSync8,
   realpathSync as realpathSync5,
   rmSync as rmSync5,
   statSync as statSync3
 } from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join5, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join6, relative as relative5, resolve as resolve3, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var HELPER = fileURLToPath3(new URL("../../py/sniff_census.py", import.meta.url));
 var reportSchema = external_exports.object({
@@ -2449,7 +2811,7 @@ function removeScratch4(directory, expired) {
   }
 }
 function inside2(parent, child) {
-  const path3 = relative4(parent, child);
+  const path3 = relative5(parent, child);
   return path3 === "" || !isAbsolute4(path3) && path3 !== ".." && !path3.startsWith(`..${sep4}`);
 }
 function runPytestCensus(request) {
@@ -2486,18 +2848,18 @@ function runPytestCensus(request) {
   let scratch;
   let expired;
   try {
-    scratch = mkdtempSync5(join5(tmpdir5(), "sniff-pytest-census-"));
-    const output = join5(scratch, "report.json");
+    scratch = mkdtempSync5(join6(tmpdir5(), "sniff-pytest-census-"));
+    const output = join6(scratch, "report.json");
     const venvExecutable = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
     const venvs = [];
-    for (let directory = cwd; inside2(root, directory); directory = dirname4(directory)) {
-      venvs.push(join5(originRoot, relative4(root, directory), ".venv"));
-      if (originRoot !== root) venvs.push(join5(directory, ".venv"));
+    for (let directory = cwd; inside2(root, directory); directory = dirname5(directory)) {
+      venvs.push(join6(originRoot, relative5(root, directory), ".venv"));
+      if (originRoot !== root) venvs.push(join6(directory, ".venv"));
       if (directory === root) break;
     }
     const venv = venvs.find((path3) => lstatSync4(path3, { throwIfNoEntry: false }));
-    const python = venv ? join5(venv, venvExecutable) : process.platform === "win32" ? "python" : "python3";
-    if (venv && !existsSync6(python)) {
+    const python = venv ? join6(venv, venvExecutable) : process.platform === "win32" ? "python" : "python3";
+    if (venv && !existsSync7(python)) {
       return unverified2("pytest virtual environment has no usable Python interpreter");
     }
     const result = spawnWithBudget(
@@ -2506,7 +2868,7 @@ function runPytestCensus(request) {
       {
         cwd,
         encoding: "utf8",
-        env: { ...process.env, PYTHONPYCACHEPREFIX: join5(scratch, "bytecode") },
+        env: { ...process.env, PYTHONPYCACHEPREFIX: join6(scratch, "bytecode") },
         timeout: 3e5,
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024 * 1024
@@ -2518,7 +2880,7 @@ function runPytestCensus(request) {
         "pytest could not start or complete; check the project's Python environment"
       );
     }
-    const parsed = reportSchema.safeParse(JSON.parse(readFileSync7(output, "utf8")));
+    const parsed = reportSchema.safeParse(JSON.parse(readFileSync8(output, "utf8")));
     request.budget?.check();
     if (!parsed.success) return unverified2("pytest returned an invalid census report");
     const report = parsed.data;
@@ -2826,19 +3188,19 @@ function runCensus(options2) {
   );
 }
 function isEmbeddedMetadata(path3) {
-  return ["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].includes(posix.basename(path3));
+  return ["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].includes(posix2.basename(path3));
 }
 function embeddedRunnerConfigChanged(options2, file) {
   const beforePath = file.oldPath ?? file.path;
-  const beforeName = posix.basename(beforePath);
-  const afterName = posix.basename(file.path);
+  const beforeName = posix2.basename(beforePath);
+  const afterName = posix2.basename(file.path);
   const names = /* @__PURE__ */ new Set([beforeName, afterName]);
   if (!["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].some((name) => names.has(name))) {
     return false;
   }
   try {
     const before = file.status === "A" ? "" : git(options2.root, ["show", `${options2.base}:${beforePath}`], options2.budget);
-    const after = file.status === "D" ? "" : options2.workingTree ? readFileSync8(join6(options2.root, file.path), "utf8") : git(options2.root, ["show", `${options2.head}:${file.path}`], options2.budget);
+    const after = file.status === "D" ? "" : options2.workingTree ? readFileSync9(join7(options2.root, file.path), "utf8") : git(options2.root, ["show", `${options2.head}:${file.path}`], options2.budget);
     if (beforeName === "package.json" || afterName === "package.json") {
       const select = (text) => {
         if (!text) return { jest: null, mocha: null, scripts: {} };
@@ -2941,9 +3303,9 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
         "\0"
       )) {
         if (!path3) continue;
-        const dir = posix.dirname(path3);
+        const dir = posix2.dirname(path3);
         const names = tracked.get(dir) ?? [];
-        names.push(posix.basename(path3));
+        names.push(posix2.basename(path3));
         tracked.set(dir, names);
       }
     }
@@ -2951,16 +3313,16 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
     return files.filter((file) => {
       budget?.check();
       if (isDefaultJsTest(file)) return true;
-      for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
+      for (let dir = posix2.dirname(file); ; dir = posix2.dirname(dir)) {
         if (!cache.has(dir)) {
-          const names = workingTree ? existsSync7(join6(root, dir)) ? readdirSync4(join6(root, dir)) : [] : tracked.get(dir) ?? [];
+          const names = workingTree ? existsSync8(join7(root, dir)) ? readdirSync4(join7(root, dir)) : [] : tracked.get(dir) ?? [];
           let uncertain = names.some(
             (name) => isTestRunnerConfig(name) && !/^\.?pytest\.(?:ini|toml)$/.test(name)
           );
           if (names.includes("package.json")) {
             try {
-              const packagePath = posix.join(dir, "package.json");
-              const text = workingTree ? readFileSync8(join6(root, packagePath), "utf8") : git(root, ["show", `${revision}:${packagePath}`], budget);
+              const packagePath = posix2.join(dir, "package.json");
+              const text = workingTree ? readFileSync9(join7(root, packagePath), "utf8") : git(root, ["show", `${revision}:${packagePath}`], budget);
               const pkg = external_exports.object({
                 jest: external_exports.unknown().optional(),
                 mocha: external_exports.unknown().optional(),
@@ -3026,10 +3388,10 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     const group = discoveries.get(key) ?? { runner, cwd: project.cwd, files: [] };
     group.files.push(file);
     discoveries.set(key, group);
-    if (inside3(at.cwd, join6(at.root, file))) {
+    if (inside3(at.cwd, join7(at.root, file))) {
       const invocation = findProject(
         at,
-        posix.join(relative5(at.root, at.cwd).split(sep5).join("/"), "__sniff_discovery__.js")
+        posix2.join(relative6(at.root, at.cwd).split(sep5).join("/"), "__sniff_discovery__.js")
       );
       if (typeof invocation === "string") {
         if (!invocation.startsWith("Cannot identify a Vitest or Jest project")) {
@@ -3091,7 +3453,7 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
         const liveFiles = verifyMochaMutationSelection(
           {
             root: liveRoot,
-            cwd: join6(liveRoot, relative5(at.root, group.cwd)),
+            cwd: join7(liveRoot, relative6(at.root, group.cwd)),
             files: [],
             budget,
             originRoot
@@ -3253,7 +3615,7 @@ try {
 }
 `;
 function withDiscoveryScratch(prefix, run2) {
-  const directory = mkdtempSync6(join6(tmpdir6(), prefix));
+  const directory = mkdtempSync6(join7(tmpdir6(), prefix));
   let expired;
   try {
     return run2(directory);
@@ -3279,36 +3641,37 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
   try {
     const physicalRoot = realpathSync6(at.root);
     for (const file of files) {
-      const absolute2 = join6(at.root, file);
-      if (!inside3(at.root, absolute2) || realpathSync6(absolute2) !== join6(physicalRoot, file)) {
+      const absolute2 = join7(at.root, file);
+      if (!inside3(at.root, absolute2) || realpathSync6(absolute2) !== join7(physicalRoot, file)) {
         throw new Error("Affected files must resolve to their snapshot paths");
       }
     }
-    const packagePath = join6(cwd, "package.json");
-    const script = projectTestScript(cwd, runner);
+    const packagePath = join7(cwd, "package.json");
+    const script = projectTestScript(physicalRoot, cwd, runner);
     const require2 = createRequire5(packagePath);
     let dependencyDir = cwd;
-    while (!existsSync7(join6(dependencyDir, "node_modules", runner, "package.json"))) {
+    while (!existsSync8(join7(dependencyDir, "node_modules", runner, "package.json"))) {
       if (dependencyDir === at.root || !inside3(at.root, dependencyDir)) {
         throw new Error(`The ${runner} dependency is not installed in the repository`);
       }
-      dependencyDir = dirname5(dependencyDir);
+      dependencyDir = dirname6(dependencyDir);
     }
     const packageFile = require2.resolve(`${runner}/package.json`);
-    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync8(packageFile, "utf8")));
+    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync9(packageFile, "utf8")));
     if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
-    const absolute = new Map(files.map((file) => [join6(physicalRoot, file), file]));
+    const absolute = new Map(files.map((file) => [join7(physicalRoot, file), file]));
     let selected;
     if (runner === "vitest") {
       selected = withDiscoveryScratch("sniff-discovery-", (directory) => {
-        const output = join6(directory, "files.json");
+        const output = join7(directory, "files.json");
         const processResult = spawnWithBudget(
           process.execPath,
           ["--input-type=module", "-e", vitestDiscovery],
           {
             cwd,
+            env: script.env,
             input: JSON.stringify({
               runner: require2.resolve("vitest/node"),
               files: [...absolute.keys()],
@@ -3324,10 +3687,10 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
           },
           budget
         );
-        if (processResult.error || processResult.status !== 0 || !existsSync7(output)) {
+        if (processResult.error || processResult.status !== 0 || !existsSync8(output)) {
           throw new Error("Vitest configuration or file discovery could not be verified");
         }
-        const discovered = JSON.parse(readFileSync8(output, "utf8"));
+        const discovered = JSON.parse(readFileSync9(output, "utf8"));
         const refused = external_exports.object({ error: external_exports.string() }).safeParse(discovered);
         if (refused.success) throw new Error(refused.data.error);
         return discovered;
@@ -3346,6 +3709,7 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
           ],
           {
             cwd,
+            env: script.env,
             encoding: "utf8",
             timeout: 12e4,
             maxBuffer: 16 * 1024 * 1024,
@@ -3413,8 +3777,8 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
   }
 }
 function findProject(at, file) {
-  const absolute = join6(at.root, file);
-  let dir = dirname5(absolute);
+  const absolute = join7(at.root, file);
+  let dir = dirname6(absolute);
   const isPython = file.endsWith(".py");
   let hasViteConfig = false;
   let unsupportedRunner;
@@ -3422,28 +3786,28 @@ function findProject(at, file) {
     if (isPython) {
       const configs = Object.fromEntries(
         PYTEST_CONFIGS.flatMap((name) => {
-          const path3 = join6(dir, name);
-          return existsSync7(path3) ? [[name, readFileSync8(path3, "utf8")]] : [];
+          const path3 = join7(dir, name);
+          return existsSync8(path3) ? [[name, readFileSync9(path3, "utf8")]] : [];
         })
       );
       if (hasPytestConfig(configs)) {
         return { runner: "pytest", cwd: dir };
       }
     } else {
-      const packagePath = join6(dir, "package.json");
+      const packagePath = join7(dir, "package.json");
       let pkg = {};
-      if (existsSync7(packagePath)) {
+      if (existsSync8(packagePath)) {
         try {
-          const value = JSON.parse(readFileSync8(packagePath, "utf8"));
+          const value = JSON.parse(readFileSync9(packagePath, "utf8"));
           if (!value || typeof value !== "object" || Array.isArray(value))
             throw new Error("not an object");
           pkg = value;
         } catch {
-          return `Cannot read ${relative5(at.root, packagePath)} to select a test runner.`;
+          return `Cannot read ${relative6(at.root, packagePath)} to select a test runner.`;
         }
       }
       const configs = (name) => ["js", "ts", "mjs", "cjs", "mts", "cts", "json"].some(
-        (ext) => existsSync7(join6(dir, `${name}.config.${ext}`))
+        (ext) => existsSync8(join7(dir, `${name}.config.${ext}`))
       );
       const hasVitestConfig = configs("vitest");
       const hasJestConfig = configs("jest") || Boolean(pkg.jest);
@@ -3460,7 +3824,7 @@ function findProject(at, file) {
       const hasVitest = hasVitestConfig || /\bvitest\b/.test(script) || "vitest" in deps;
       const hasJest = hasJestConfig || /\bjest\b/.test(script) || "jest" in deps;
       const hasMocha = pkg.mocha !== void 0 || ["js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"].some(
-        (extension) => existsSync7(join6(dir, `.mocharc.${extension}`))
+        (extension) => existsSync8(join7(dir, `.mocharc.${extension}`))
       ) || /\bmocha\b/.test(script) || "mocha" in deps;
       if (hasMocha && (hasVitest || hasJest)) {
         return `Cannot choose a test runner for ${file}; the project also declares Mocha.`;
@@ -3479,7 +3843,7 @@ function findProject(at, file) {
       }
     }
     if (dir === at.root) break;
-    dir = dirname5(dir);
+    dir = dirname6(dir);
   }
   if (isPython) return { runner: "pytest", cwd: inside3(at.cwd, absolute) ? at.cwd : at.root };
   if (hasViteConfig)
@@ -3487,14 +3851,14 @@ function findProject(at, file) {
   return `Cannot identify a Vitest or Jest project for ${file}.${unsupportedRunner ? ` ${unsupportedRunner}` : ""}`;
 }
 function inside3(root, path3) {
-  const local = relative5(root, path3);
+  const local = relative6(root, path3);
   return local === "" || local !== ".." && !local.startsWith(`..${sep5}`) && !isAbsolute5(local);
 }
 
 // ../cli/src/engines/mutmut.ts
 import { lstatSync as lstatSync5, mkdirSync as mkdirSync2, realpathSync as realpathSync7, renameSync, rmSync as rmSync7 } from "node:fs";
 import { availableParallelism } from "node:os";
-import { isAbsolute as isAbsolute6, join as join7, relative as relative6 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join8, relative as relative7 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 var MUTMUT_INSTALL = 'pip install "mutmut==3.8.*"';
 var HELPER2 = fileURLToPath5(new URL("../../py/sniff_mutmut.py", import.meta.url));
@@ -3550,8 +3914,8 @@ function runMutmut(options2) {
       `mutmut ${result.version} is not supported; sniff needs mutmut 3.8.x: ${MUTMUT_INSTALL}`
     );
   }
-  const toProject = (path3) => relative6(projectDir, join7(root, path3)).split("\\").join("/");
-  const toRoot = (path3) => relative6(root, join7(projectDir, path3)).split("\\").join("/");
+  const toProject = (path3) => relative7(projectDir, join8(root, path3)).split("\\").join("/");
+  const toRoot = (path3) => relative7(root, join8(projectDir, path3)).split("\\").join("/");
   const rangesByFile = /* @__PURE__ */ new Map();
   for (const file of options2.files) {
     const path3 = toProject(file.path);
@@ -3609,8 +3973,8 @@ ${tail(probe)}`);
   if (functions.length === 0) return result;
   const globs = [...new Set(functions.map((fn) => mutmutGlob(fn.file, fn.name, fn.class)))];
   const selectedFiles = [...new Set(functions.map((fn) => fn.file))];
-  const mutants = join7(projectDir, "mutants");
-  const backup = join7(projectDir, BACKUP);
+  const mutants = join8(projectDir, "mutants");
+  const backup = join8(projectDir, BACKUP);
   if (lstatSync5(backup, { throwIfNoEntry: false })) {
     return fail(
       "engine_failed",
@@ -4122,7 +4486,7 @@ function runCheck(options2) {
 function readTestGlobs(root, head, budget) {
   let raw;
   try {
-    const text = head ? git(root, ["show", `${head}:package.json`], budget) : readFileSync9(join8(root, "package.json"), "utf8");
+    const text = head ? git(root, ["show", `${head}:package.json`], budget) : readFileSync10(join9(root, "package.json"), "utf8");
     raw = JSON.parse(text);
   } catch (error) {
     if (error instanceof BudgetExceeded) throw error;
@@ -4137,13 +4501,13 @@ function withPytestFiles(root, head, classify2, budget) {
     const classification = classify2(path3);
     if (classification?.language !== "py" || classification.role !== "source")
       return classification;
-    for (let dir = posix2.dirname(path3); ; dir = posix2.dirname(dir)) {
+    for (let dir = posix3.dirname(path3); ; dir = posix3.dirname(dir)) {
       if (!cache.has(dir)) {
         const configs = {};
         for (const name of PYTEST_CONFIGS) {
-          const file = posix2.join(dir, name);
+          const file = posix3.join(dir, name);
           try {
-            configs[name] = head ? git(root, ["show", `${head}:${file}`], budget) : readFileSync9(join8(root, file), "utf8");
+            configs[name] = head ? git(root, ["show", `${head}:${file}`], budget) : readFileSync10(join9(root, file), "utf8");
           } catch (error) {
             if (error instanceof BudgetExceeded) throw error;
           }
@@ -4153,7 +4517,7 @@ function withPytestFiles(root, head, classify2, budget) {
       const result = cache.get(dir);
       if (result) {
         if ("code" in result || !result.side) return classification;
-        if (result.side.warning || isCollected(posix2.relative(dir, path3), { ...result.side, testpaths: [] })) {
+        if (result.side.warning || isCollected(posix3.relative(dir, path3), { ...result.side, testpaths: [] })) {
           return { language: "py", role: "test" };
         }
         return classification;
