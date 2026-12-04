@@ -893,12 +893,12 @@ def test_invoice():
     (mode) => {
       repo = createRepo();
       const before =
-        'from packaging.version import Version\ndef test_version():\n    assert len(Version("2").release) == 1\n';
+        'from packaging.utils import canonicalize_name\ndef test_version():\n    assert len(canonicalize_name("Ab")) == 2\n';
       repo.write("tests/test_version.py", before);
       const base = repo.commit("base");
       repo.write(
         "tests/test_version.py",
-        before.replace('assert len(Version("2").release) == 1', 'assert len(Version("2").release)'),
+        before.replace('assert len(canonicalize_name("Ab")) == 2', 'assert len(canonicalize_name("Ab"))'),
       );
       const head = mode === "fixed" ? repo.commit("head") : undefined;
       const result = runCheck({ cwd: repo.dir, base, head, mutation: false });

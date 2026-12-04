@@ -266,21 +266,7 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
       detail: "Duplicate test names moved between files, so their identities cannot be paired reliably."
     });
   }
-  const pytest = (test) => test.runner ? test.runner === "pytest" : test.file.endsWith(".py");
   for (const test of old) {
-    const successors = pytest(test) ? [...current].filter(
-      (after) => pytest(after) && after.file === destination(test.file) && after.name.startsWith(`${test.name}[`) && after.name.endsWith("]")
-    ) : [];
-    if (!test.name.endsWith("]") && successors.length > 0 && successors.every((after) => after.status === "passed")) {
-      finding(
-        "test_deleted",
-        test,
-        `The test was parametrized at head into ${successors.length} passing case${successors.length === 1 ? "" : "s"}; the base test's cases were not proven to be covered by them.`,
-        destination(test.file),
-        "warning"
-      );
-      continue;
-    }
     finding(
       "test_deleted",
       test,

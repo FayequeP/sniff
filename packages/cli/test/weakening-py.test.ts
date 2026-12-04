@@ -635,8 +635,8 @@ class CartCase(unittest.TestCase):
     ],
     [
       "custom unittest assertion method",
-      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertEqual(2, 2)\n",
-      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertTrue(2)\n",
+      "import unittest\ndef reading():\n    return 2\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertEqual(reading(), 2)\n",
+      "import unittest\ndef reading():\n    return 2\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertTrue(reading())\n",
     ],
     [
       "imported helper",

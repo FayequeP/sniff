@@ -9,6 +9,7 @@ Stdlib only; run as "python3 -I sniff_pyscan.py" on Python 3.10 or newer.
 
 import ast
 import base64
+import builtins
 import configparser
 import fnmatch
 import hashlib
@@ -249,6 +250,8 @@ def assertion_counts(fn):
                     strict += 1
             elif last.startswith("assert") or last == "fail":
                 total += 1
+                if node.args and constant_expression(node.args[0]):
+                    continue
                 if last in STRICT_METHODS:
                     strict += 1
                 elif last in LOOSE_METHODS:
@@ -800,25 +803,38 @@ def subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dyn
 
 def primitive_subject(subject, fn, module_bindings):
     names = local_names(fn)
-    if not isinstance(subject, ast.JoinedStr) and not (
+    if not (
         isinstance(subject, ast.Call)
         and isinstance(subject.func, ast.Name)
         and subject.func.id == "len"
         and "len" not in names
         and "len" not in module_bindings
         and len(subject.args) == 1
-        and not isinstance(subject.args[0], ast.Starred)
         and not subject.keywords
     ):
         return False
     arguments = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
-    constants = names - arguments
-    operands = subject.values if isinstance(subject, ast.JoinedStr) else subject.args
-    return any(
-        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in constants
-        for operand in operands
-        for node in ast.walk(operand)
-    )
+    stored = {node.id for node in ast.walk(fn) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+
+    def variable(node):
+        if isinstance(node, ast.Name):
+            return node.id in arguments and node.id != "self" and node.id not in stored
+        if not isinstance(node, ast.Call):
+            return False
+        if isinstance(node.func, ast.Name):
+            return node.func.id not in names and node.func.id not in dir(builtins)
+        return isinstance(node.func, ast.Attribute)
+
+    operand = subject.args[0]
+    if (
+        isinstance(operand, ast.BinOp)
+        and isinstance(operand.op, ast.Mult)
+        and isinstance(operand.left, ast.List)
+        and len(operand.left.elts) == 1
+        and isinstance(operand.left.elts[0], ast.Constant)
+    ):
+        operand = operand.right
+    return variable(operand)
 
 
 def assertion_lines(fn):
