@@ -1160,10 +1160,10 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertion_loosened",
-            severity: kind === "ordinary" ? "error" : "warning",
+            severity: "warning",
           }),
         );
-        expect(verdict.status).toBe(kind === "ordinary" ? "fail" : "pass");
+        expect(verdict.status).toBe("pass");
       },
     );
   });

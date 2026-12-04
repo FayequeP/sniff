@@ -426,7 +426,6 @@ export function runCheck(options: CheckOptions): Verdict {
           ? {
               ...finding,
               severity: "error" as const,
-              detail: `${finding.detail}; the census observed both the base and head assertions pass in this test`,
             }
           : finding,
       ),
