@@ -227,6 +227,8 @@ def assertion_counts(fn):
         if isinstance(node, ast.Assert):
             total += 1
             test = node.test
+            if constant_expression(test):
+                continue
             if isinstance(test, ast.Compare):
                 if any(isinstance(op, STRICT_OPS) for op in test.ops):
                     strict += 1
@@ -259,10 +261,16 @@ def assertion_counts(fn):
     return total, strict, loose
 
 
+def constant_expression(node):
+    return not any(isinstance(child, ast.Name) for child in ast.walk(node))
+
+
 def matcher(test):
+    if constant_expression(test):
+        return test, "other"
     if isinstance(test, ast.Compare):
         subject = test.left
-        if isinstance(subject, ast.Constant):
+        if constant_expression(subject):
             return subject, "other"
         if len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
             expected = test.comparators[0]
@@ -300,7 +308,7 @@ def method_matcher(call):
     ):
         return None
     subject = call.args[0]
-    if isinstance(subject, ast.Constant):
+    if constant_expression(subject):
         return subject, "other"
     name = call.func.attr
     plain = not any(isinstance(arg, ast.Starred) for arg in call.args) and all(
@@ -790,6 +798,37 @@ def subject_dependencies(subject, fn, snapshot, module_bindings, test_nodes, dyn
     return True
 
 
+def primitive_subject(subject, fn, module_bindings):
+    names = local_names(fn)
+    if not isinstance(subject, ast.JoinedStr) and not (
+        isinstance(subject, ast.Call)
+        and isinstance(subject.func, ast.Name)
+        and subject.func.id == "len"
+        and "len" not in names
+        and "len" not in module_bindings
+        and len(subject.args) == 1
+        and not isinstance(subject.args[0], ast.Starred)
+        and not subject.keywords
+    ):
+        return False
+    arguments = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    constants = names - arguments
+    operands = subject.values if isinstance(subject, ast.JoinedStr) else subject.args
+    return any(
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in constants
+        for operand in operands
+        for node in ast.walk(operand)
+    )
+
+
+def assertion_lines(fn):
+    lines = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assert) or (isinstance(node, ast.Call) and method_matcher(node)):
+            lines[node.lineno] = lines.get(node.lineno, 0) + 1
+    return lines
+
+
 def standard_assertion_method(fn, tree, owners):
     owner = owners.get(id(fn))
     if owner is None or owner.decorator_list or owner.keywords or len(owner.bases) != 1:
@@ -852,6 +891,8 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
         not owner.decorator_list and not owner.keywords and (not owner.bases or method_safe)
     )
 
+    lines = assertion_lines(fn)
+
     def add(subject, kind, position=None, method=False, line=None):
         dump = ast.dump(subject, include_attributes=False)
         if dump not in dependency_cache:
@@ -861,7 +902,8 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
             "subject": hashlib.sha256(dump.encode()).hexdigest(), "kind": kind,
             "position": fact_position, "context": context,
             "dependencies": dependency_cache[dump] and (not method or method_safe),
-            "line": line,
+            "primitive": primitive_subject(subject, fn, module_bindings),
+            "line": line if lines.get(line) == 1 else None,
         })
 
     for node in ast.walk(fn):
