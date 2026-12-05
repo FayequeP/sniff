@@ -21,6 +21,13 @@ import { createRepo } from "./helpers/repo.js";
 const require = createRequire(import.meta.url);
 const vitestPackage =
   process.env.SNIFF_TEST_VITEST ?? path.dirname(require.resolve("vitest/package.json"));
+const vitestMajor = Number(
+  (
+    JSON.parse(readFileSync(path.join(vitestPackage, "package.json"), "utf8")) as {
+      version: string;
+    }
+  ).version.split(".")[0],
+);
 const powerAssertPackage = process.env.SNIFF_TEST_POWER_ASSERT;
 const chaiPackage = process.env.SNIFF_TEST_CHAI;
 const previousVitestPackage = process.env.SNIFF_TEST_VITEST_PREVIOUS;
@@ -136,11 +143,174 @@ describe("Vitest runtime census", () => {
       "vitest.config.mjs",
       `export default { test: { projects: [{ extends: true, test: { name: 'safe' } }] } };`,
     );
+    expect(p.census("cache.test.js")).toMatchObject(
+      vitestMajor === 4
+        ? { state: "unverified", reason: "Vitest caches could not be isolated" }
+        : { state: "ok", tests: [{ name: "cache", status: "passed" }] },
+    );
+    expect(readdirSync(live)).toEqual([]);
+  }, 30_000);
+
+  it("isolates experimental fs module caches from mirrored node_modules", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    writeFileSync(path.join(live, "sentinel"), "unchanged");
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write(
+      "vitest.config.mjs",
+      `export default { test: { cache: true, experimental: { fsModuleCache: true, fsModuleCachePath: './node_modules/live/module' } } };`,
+    );
+    p.write(
+      "cache.test.js",
+      `import { test, expect } from 'vitest'; test('cache', () => expect(1).toBe(1));`,
+    );
     expect(p.census("cache.test.js")).toMatchObject({
       state: "ok",
       tests: [{ name: "cache", status: "passed" }],
     });
+    expect(readdirSync(live)).toEqual(["sentinel"]);
+  }, 30_000);
+
+  it("fails closed when a plugin redirects the Vite cache directory", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write("node_modules/tiny-cache-dep/package.json", JSON.stringify({ type: "module" }));
+    p.write("node_modules/tiny-cache-dep/index.js", `export const value = 42;`);
+    p.write(
+      "vitest.config.mjs",
+      `export default { plugins: [{ name: 'redirect', enforce: 'post', config: () => ({ cacheDir: './node_modules/live/redirected' }) }],
+        test: { deps: { optimizer: { ssr: { enabled: true, include: ['tiny-cache-dep'] } } } } };`,
+    );
+    p.write("cache.test.js", `import { test } from 'vitest'; test('cache', () => {});`);
+    expect(p.census("cache.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest caches could not be isolated",
+    });
     expect(readdirSync(live)).toEqual([]);
+  }, 30_000);
+
+  it("forwards an explicit test-script config and root to Vitest", () => {
+    const p = project("vitest");
+    p.write("vitest.config.mjs", `export default { test: { setupFiles: ['./missing.mjs'] } };`);
+    p.write("custom.config.mjs", `export default { test: { setupFiles: ['./setup.mjs'] } };`);
+    p.write("setup.mjs", `globalThis.fromCustom = 'yes';`);
+    p.write(
+      "custom.test.js",
+      `import { test, expect } from 'vitest'; test('custom', () => expect(globalThis.fromCustom).toBe('yes'));`,
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --config ./custom.config.mjs" },
+      }),
+    );
+    expect(p.census("custom.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "custom", status: "passed" }],
+    });
+    p.write(
+      "suite/vitest.config.mjs",
+      `export default { test: { setupFiles: ['./suite-setup.mjs'] } };`,
+    );
+    p.write("suite/suite-setup.mjs", `globalThis.fromSuite = 'yes';`);
+    p.write(
+      "suite/rooted.test.js",
+      `import { test, expect } from 'vitest'; test('rooted', () => expect(globalThis.fromSuite).toBe('yes'));`,
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({ type: "module", scripts: { test: "vitest run --root suite" } }),
+    );
+    expect(p.census("suite/rooted.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "rooted", status: "passed" }],
+    });
+  }, 60_000);
+
+  it("validates the settled configuration before Vite initializes its caches", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write("node_modules/tiny-cache-dep/package.json", JSON.stringify({ type: "module" }));
+    p.write("node_modules/tiny-cache-dep/index.js", `export const value = 42;`);
+    p.write(
+      "vitest.config.mjs",
+      `export default { plugins: [{ name: 'late', async configResolved(config) {
+          await new Promise((done) => setTimeout(done, 200));
+          config.cacheDir = config.root + '/node_modules/live/late';
+        } }],
+        test: { deps: { optimizer: { ssr: { enabled: true, include: ['tiny-cache-dep'] } } } } };`,
+    );
+    p.write(
+      "late.test.js",
+      `import { test, expect } from 'vitest'; import { value } from 'tiny-cache-dep'; test('late', () => expect(value).toBe(42));`,
+    );
+    expect(p.census("late.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest caches could not be isolated",
+    });
+    expect(readdirSync(live)).toEqual([]);
+  }, 30_000);
+
+  it.skipIf(vitestMajor !== 4)(
+    "fails closed on Vitest 4 when a plugin can inject projects before isolation is checked",
+    () => {
+      const p = project("vitest");
+      const marker = path.join(p.root, "configure-vitest-ran");
+      p.write(
+        "vitest.config.mjs",
+        `import { writeFileSync } from 'node:fs';
+         export default { plugins: [{ name: 'inject', configureVitest() { writeFileSync(${JSON.stringify(marker)}, 'ran'); } }] };`,
+      );
+      p.write("inject.test.js", `import { test } from 'vitest'; test('inject', () => {});`);
+      expect(p.census("inject.test.js")).toMatchObject({
+        state: "unverified",
+        reason: "Vitest caches could not be isolated",
+      });
+      expect(existsSync(marker)).toBe(false);
+    },
+    30_000,
+  );
+
+  it.skipIf(vitestMajor !== 4)(
+    "refuses the native module runner on Vitest 4 before the project server starts",
+    () => {
+      const p = project("vitest");
+      const marker = path.join(p.root, "project-server-started");
+      p.write(
+        "vitest.config.mjs",
+        `import { writeFileSync } from 'node:fs';
+         export default { plugins: [{ name: 'observe', configureServer() { writeFileSync(${JSON.stringify(marker)}, 'server'); }, buildStart() { writeFileSync(${JSON.stringify(marker)}, 'build'); } }],
+           test: { experimental: { viteModuleRunner: false } } };`,
+      );
+      p.write("native.test.js", `import { test } from 'vitest'; test('native', () => {});`);
+      expect(p.census("native.test.js")).toMatchObject({
+        state: "unverified",
+        reason: "Vitest caches could not be isolated",
+      });
+      expect(existsSync(marker)).toBe(false);
+    },
+    30_000,
+  );
+
+  it("does not load a Vitest configuration from a parent directory", () => {
+    const p = project("vitest");
+    const marker = path.join(p.root, "parent-config-loaded");
+    writeFileSync(
+      path.join(p.root, "vitest.config.mjs"),
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'yes'); export default {};`,
+    );
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    expect(p.census("local.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "local", status: "passed" }],
+    });
+    expect(existsSync(marker)).toBe(false);
   }, 30_000);
 
   it("resolves the Vitest project configuration only once", () => {
@@ -386,7 +556,7 @@ describe("Vitest runtime census", () => {
       );
       expect(p.census("focused.test.js")).toMatchObject({
         state: "unverified",
-        reason: "Unsupported Vitest major version; Vitest 5 is required",
+        reason: "Unsupported Vitest major version; Vitest 4 or 5 is required",
       });
       expect(existsSync(path.join(p.cwd, "executed"))).toBe(false);
     },
