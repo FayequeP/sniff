@@ -11,7 +11,7 @@ permissions:
 jobs:
   publish:
     if: ${{ !github.event.deleted }}
-    runs-on: namespace-profile-sniff-linux
+    runs-on: namespace-profile-sniff-linux;job.priority=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
