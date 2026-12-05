@@ -16,7 +16,10 @@ export interface TestScript {
 }
 
 type Scripts = Record<string, unknown>;
-type Leaf = { runner: ScriptRunner; args: string[] } | { tool: string } | { launch: string };
+type Leaf =
+  | { runner: ScriptRunner; args: string[] }
+  | { tool: string; unsupported?: string }
+  | { launch: string };
 
 const LAUNCHERS = new Set([
   "npm",
@@ -200,18 +203,23 @@ function steps(tokens: string[]): string[][] {
   return result;
 }
 
+function unsupportedRunner(name: string, args: string[]): string | undefined {
+  if (!(name in UNSUPPORTED)) return undefined;
+  const marker = UNSUPPORTED[name];
+  if (marker === null) return name;
+  return args.includes(marker as string) ? `${name} ${marker}` : undefined;
+}
+
+const unsupportedReason = (runner: string) =>
+  `runs \`${runner}\`, which Sniff's census does not support`;
+
 function classify(step: string[]): Leaf {
   const [command = "", ...args] = step;
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command))
     refuse(`sets the environment variable ${command.split("=")[0]}`);
   const name = command.split("/").at(-1) ?? command;
-  if (name in UNSUPPORTED) {
-    const marker = UNSUPPORTED[name];
-    if (marker === null || args.includes(marker as string))
-      refuse(
-        `runs \`${name}${marker ? ` ${marker}` : ""}\`, which Sniff's census does not support`,
-      );
-  }
+  const unsupported = unsupportedRunner(name, args);
+  if (unsupported) refuse(unsupportedReason(unsupported));
   if (LAUNCHERS.has(name)) return { launch: step.join(" ") };
   const runner = name === "vitest" || name === "jest" || name === "mocha";
   const known = runner || TOOLS.has(name) || name === "vite";
@@ -278,7 +286,7 @@ export function resolveTestScript(
   if (equivalence === "off" || modeled === undefined) return modeled;
   if (!("reason" in modeled))
     return equivalence === "native" ? { ...modeled, witness: true } : modeled;
-  return resolveWitnessedScript(scripts as Scripts) ?? modeled;
+  return resolveWitnessedScript(scripts as Scripts);
 }
 
 const SCRIPT_FLAGS = new Set(["--silent", "-s", "--if-present", "--quiet", "-q"]);
@@ -406,19 +414,31 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
   if (name === "vitest" || name === "jest" || name === "mocha") return [classify(tokens)];
-  return [{ tool: tokens.join(" ") }];
+  const unsupported = unsupportedRunner(name, args);
+  return [unsupported ? { tool: tokens.join(" "), unsupported } : { tool: tokens.join(" ") }];
 }
 
-function resolveWitnessedScript(scripts: Scripts): TestScript | undefined {
+function resolveWitnessedScript(scripts: Scripts): TestScript | { reason: string } {
   try {
-    const leaves = expandScript(scripts, "test", []).filter(
+    const expanded = expandScript(scripts, "test", []);
+    const leaves = expanded.filter(
       (leaf): leaf is Extract<Leaf, { runner: ScriptRunner }> => "runner" in leaf,
     );
-    if (leaves.length !== 1) return undefined;
+    if (!leaves.length) {
+      const other = expanded.flatMap((leaf) =>
+        "unsupported" in leaf && leaf.unsupported ? [leaf.unsupported] : [],
+      )[0];
+      refuse(
+        other
+          ? unsupportedReason(other)
+          : "runs no Vitest, Jest or Mocha command that Sniff can identify",
+      );
+    }
+    if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves as [Extract<Leaf, { runner: ScriptRunner }>];
     return { ...options(leaf.runner, leaf.args), witness: true };
   } catch (error) {
-    if (error instanceof Refusal) return undefined;
+    if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
   }
 }

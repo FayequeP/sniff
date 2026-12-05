@@ -722,18 +722,42 @@ describe("witnessed test scripts", () => {
   });
 
   it.each([
-    [{ test: "vitest run && jest" }],
-    [{ test: "npm run a", a: "npm run b", b: "npm run a" }],
-    [{ test: "pnpm -r test" }],
-    [{ test: "npm run unit -- --coverage", unit: "jest" }],
-    [{ test: "nx run-many -t test" }],
-    [{ test: "vp test" }],
-    [{ test: "vitest run src/a.test.ts" }],
-    [{ test: "jest --watch" }],
-    [{ test: "./node_modules/jest/bin/jest.js" }],
-    [{ test: "npm run missing" }],
-  ])("keeps refusing %j", (scripts) => {
-    expect(resolve(scripts, "auto")).toEqual(resolve(scripts, "off"));
-    expect(resolve(scripts, "auto")).toHaveProperty("reason");
+    [{ test: "vitest run && jest" }, "runs the test runner more than once"],
+    [{ test: "npm run a", a: "npm run b", b: "npm run a" }, "runs the script `a` recursively"],
+    [{ test: "pnpm -r test" }, "runs `pnpm -r test` in another package or directory"],
+    [
+      { test: "npm run unit -- --coverage", unit: "jest" },
+      "runs `npm run unit -- --coverage`, whose script selection Sniff cannot resolve",
+    ],
+    [
+      { test: "nx run-many -t test" },
+      "runs no Vitest, Jest or Mocha command that Sniff can identify",
+    ],
+    [{ test: "vp test" }, "runs `vp test`, which Sniff's census does not support"],
+    [
+      { test: "vitest run src/a.test.ts" },
+      "passes `src/a.test.ts` to vitest, which filters the tests it runs",
+    ],
+    [{ test: "jest --watch" }, "passes `--watch` to jest, which Sniff cannot preserve"],
+    [
+      { test: "./node_modules/jest/bin/jest.js" },
+      "runs no Vitest, Jest or Mocha command that Sniff can identify",
+    ],
+    [{ test: "npm run missing" }, "runs the script `missing`, which is not defined"],
+    [
+      { test: "jest && yarn jest --config b.js", pretest: "yarn build", build: "tsup" },
+      "runs the test runner more than once",
+    ],
+  ])("keeps refusing %j with the witnessed reason", (scripts, reason) => {
+    expect(resolve(scripts, "off")).toHaveProperty("reason");
+    expect(resolve(scripts, "auto")).toEqual({ reason: `The test script ${reason}.` });
+    expect(resolve(scripts, "native")).toEqual(resolve(scripts, "auto"));
+  });
+
+  it("keeps the off-mode reason for scripts the witness would expand", () => {
+    const scripts = { test: "jest && yarn jest --config b.js", pretest: "yarn build" };
+    expect(resolve(scripts, "off")).toEqual({
+      reason: "The test script has a `pretest` lifecycle script, which Sniff cannot verify.",
+    });
   });
 });
