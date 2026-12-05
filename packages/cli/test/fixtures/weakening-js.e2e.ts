@@ -8,6 +8,7 @@ const fixtures = listFixtures().filter(
 );
 const staticStatuses: Record<string, Verdict["status"]> = {
   "weakening-clean-refactor": "skipped",
+  "weakening-js-assertion-loosened": "fail",
   "weakening-js-assertions-removed": "pass",
   "weakening-js-parse-failed": "pass",
   "weakening-js-unverified": "pass",
