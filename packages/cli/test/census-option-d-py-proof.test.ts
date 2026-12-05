@@ -66,6 +66,19 @@ describe("Python assertion-loss proof", () => {
     ).toEqual([expected()]);
   });
 
+  it("proves a working-tree loss in a nested directory with native path separators", () => {
+    const nested = "tests/unit/deep/test_nested.py";
+    const unchanged = "def test_value():\n    assert 1\n";
+    const before = "def test_nested():\n    assert 1 == 1\n    assert 2 == 2\n";
+    const { losses } = proof(unchanged, unchanged, {
+      initial: { [nested]: before },
+      changes: { [nested]: before.replace("    assert 2 == 2\n", "") },
+    });
+    expect(losses).toEqual([
+      { baseFile: nested, file: nested, language: "py", identity: "test_nested" },
+    ]);
+  });
+
   it("preserves the optional API and existing weakening findings", () => {
     const { losses, result } = proof(
       "def test_value():\n    assert 1\n    assert 2\n",

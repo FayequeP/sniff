@@ -1151,7 +1151,7 @@ function discoverJsFiles(
     const pkg = z
       .object({ version: z.string() })
       .parse(JSON.parse(readFileSync(packageFile, "utf8")));
-    if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
+    if (!(runner === "vitest" ? /^[45]\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
     const absolute = new Map(files.map((file) => [join(physicalRoot, file), file]));
