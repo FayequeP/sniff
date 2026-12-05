@@ -15,18 +15,21 @@ function insideScratch(scratch) {
   };
 }
 
+function configFile(viteOptions) {
+  const files = ["vitest.config", "vite.config"].flatMap((name) =>
+    [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`),
+  );
+  return typeof viteOptions.configFile === "string"
+    ? resolve(viteOptions.configFile)
+    : viteOptions.configFile === false
+      ? undefined
+      : files.map((file) => resolve(file)).find(existsSync);
+}
+
 function configLoader(viteOptions) {
   let loader = viteOptions.configLoader;
   if (loader === undefined) {
-    const files = ["vitest.config", "vite.config"].flatMap((name) =>
-      [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`),
-    );
-    const configured =
-      typeof viteOptions.configFile === "string"
-        ? resolve(viteOptions.configFile)
-        : viteOptions.configFile === false
-          ? undefined
-          : files.map((file) => resolve(file)).find(existsSync);
+    const configured = configFile(viteOptions);
     let commonjs = Boolean(configured && /\.(?:cjs|cts)$/.test(configured));
     if (configured?.endsWith(".js")) {
       commonjs = true;
@@ -152,6 +155,7 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch, viteOpti
     }
   };
   const loader = configLoader(viteOptions);
+  const configured = configFile(viteOptions);
   const guard = {
     name: "sniff:census-isolation",
     enforce: "post",
@@ -160,6 +164,7 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch, viteOpti
       if (
         !isolated(config.cacheDir) ||
         config.inlineConfig?.configLoader !== loader ||
+        (config.configFile ? resolve(config.configFile) : undefined) !== configured ||
         test.projects !== undefined ||
         "workspace" in test ||
         test.browser?.enabled ||
@@ -179,6 +184,7 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch, viteOpti
       bail: 0,
       cache: false,
       experimental: { fsModuleCache: false, fsModuleCachePath },
+      config: configured ?? false,
     },
     {
       ...viteOptions,

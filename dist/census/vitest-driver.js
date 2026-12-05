@@ -25,13 +25,16 @@ function insideScratch(scratch2) {
     return location !== ".." && !location.startsWith(`..${sep}`) && !isAbsolute(location);
   };
 }
+function configFile(viteOptions) {
+  const files = ["vitest.config", "vite.config"].flatMap(
+    (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`)
+  );
+  return typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : files.map((file) => resolve(file)).find(existsSync);
+}
 function configLoader(viteOptions) {
   let loader = viteOptions.configLoader;
   if (loader === void 0) {
-    const files = ["vitest.config", "vite.config"].flatMap(
-      (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`)
-    );
-    const configured = typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : files.map((file) => resolve(file)).find(existsSync);
+    const configured = configFile(viteOptions);
     let commonjs = Boolean(configured && /\.(?:cjs|cts)$/.test(configured));
     if (configured?.endsWith(".js")) {
       commonjs = true;
@@ -132,12 +135,13 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch2, viteOpt
     }
   };
   const loader = configLoader(viteOptions);
+  const configured = configFile(viteOptions);
   const guard = {
     name: "sniff:census-isolation",
     enforce: "post",
     configResolved(config) {
       const test = config.test ?? {};
-      if (!isolated(config.cacheDir) || config.inlineConfig?.configLoader !== loader || test.projects !== void 0 || "workspace" in test || test.browser?.enabled || config.plugins.some((plugin) => plugin.configureVitest)) {
+      if (!isolated(config.cacheDir) || config.inlineConfig?.configLoader !== loader || (config.configFile ? resolve(config.configFile) : void 0) !== configured || test.projects !== void 0 || "workspace" in test || test.browser?.enabled || config.plugins.some((plugin) => plugin.configureVitest)) {
         problem();
       }
     }
@@ -151,7 +155,8 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch2, viteOpt
       includeTaskLocation: true,
       bail: 0,
       cache: false,
-      experimental: { fsModuleCache: false, fsModuleCachePath }
+      experimental: { fsModuleCache: false, fsModuleCachePath },
+      config: configured ?? false
     },
     {
       ...viteOptions,
@@ -243,7 +248,7 @@ function scanTasks(task, file, tests, parents = []) {
   const names = isFile ? parents : [...parents, task.name];
   if (task.type === "suite") {
     const errors = task.result?.errors || [];
-    const emptyFile = task.filepath === file && task.containsTest === false && errors.length === 1 && errors[0].message === `No test suite found in file ${file}`;
+    const emptyFile = task.filepath === file && (task.containsTest === false || task.containsTest === void 0 && task.tasks?.length === 0) && errors.length === 1 && errors[0].message === `No test suite found in file ${file}`;
     if (errors.length && !emptyFile) {
       const failedSuiteHook = Object.entries(task.result?.hooks || {}).some(
         ([name, state]) => (name === "beforeAll" || name === "afterAll") && state !== "pass"
@@ -334,15 +339,15 @@ function scanFocus(task, file, focused, parents = []) {
   }
 }
 try {
-  const configFile = ["vitest.config", "vite.config"].flatMap(
+  const configFile2 = ["vitest.config", "vite.config"].flatMap(
     (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => resolve2(`${name}${ext}`))
   ).find(existsSync2);
   let configSource;
   try {
-    if (configFile) configSource = readFileSync2(configFile, "utf8");
+    if (configFile2) configSource = readFileSync2(configFile2, "utf8");
   } catch {
   }
-  const configSafe = simpleConfig(configFile, configSource);
+  const configSafe = simpleConfig(configFile2, configSource);
   vitest = await createIsolatedVitest(input.runner, scratch);
   const unobservableProjects = /* @__PURE__ */ new Set();
   const attributableProjects = /* @__PURE__ */ new Set();
@@ -355,7 +360,7 @@ try {
     if (inline === true || Array.isArray(inline) && inline.length > 0 || config.deps?.optimizer?.ssr?.enabled || config.deps?.optimizer?.client?.enabled) {
       unobservableProjects.add(project);
     }
-    if (config.setupFiles.length === 0 && config.environment === "node" && configSafe && sameConfig(configFile, configSource, project.vite.config.configFile))
+    if (config.setupFiles.length === 0 && config.environment === "node" && configSafe && sameConfig(configFile2, configSource, project.vite.config.configFile))
       attributableProjects.add(project);
     config.setupFiles.unshift(setup);
   }
