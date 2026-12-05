@@ -24607,7 +24607,9 @@ function inspectProcesses(shared) {
   const args = shared
     ? ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=']
     : ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='];
-  const ps = spawnSync('/bin/ps', args, { encoding: 'utf8', maxBuffer: 16777216, timeout: 1000, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C' } });
+  const list = () => spawnSync('/bin/ps', args, { encoding: 'utf8', maxBuffer: 16777216, timeout: 1000, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C' } });
+  let ps = list();
+  if (ps.status !== 0) ps = list();
   if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps. Install a working /bin/ps and rerun.');
   const entries = ps.stdout.split('\n').filter((line) => line.trim()).map((line) => {
     const match = shared

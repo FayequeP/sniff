@@ -2,11 +2,11 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import {
   renderFixPrompt,
   truncateBytes
-} from "./chunk-52SYWFFB.js";
+} from "./chunk-KKEOCWW3.js";
 import {
   displayFindingTest,
   displayTestNames
-} from "./chunk-3XQEVZTW.js";
+} from "./chunk-RBTB7LIO.js";
 import {
   errorGuidance,
   findingDetail,
@@ -16,8 +16,8 @@ import {
   survivors
 } from "./chunk-IVGYVJ36.js";
 import "./chunk-YXJWSRQE.js";
-import "./chunk-XQ6A5YRK.js";
-import "./chunk-GDPUUGRM.js";
+import "./chunk-BOAHRJZ6.js";
+import "./chunk-PZOOWTOV.js";
 import "./chunk-WX5NAWU6.js";
 
 // ../cli/src/render.ts
