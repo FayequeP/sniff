@@ -21,6 +21,13 @@ import { createRepo } from "./helpers/repo.js";
 const require = createRequire(import.meta.url);
 const vitestPackage =
   process.env.SNIFF_TEST_VITEST ?? path.dirname(require.resolve("vitest/package.json"));
+const vitestMajor = Number(
+  (
+    JSON.parse(readFileSync(path.join(vitestPackage, "package.json"), "utf8")) as {
+      version: string;
+    }
+  ).version.split(".")[0],
+);
 const powerAssertPackage = process.env.SNIFF_TEST_POWER_ASSERT;
 const chaiPackage = process.env.SNIFF_TEST_CHAI;
 const previousVitestPackage = process.env.SNIFF_TEST_VITEST_PREVIOUS;
@@ -136,12 +143,74 @@ describe("Vitest runtime census", () => {
       "vitest.config.mjs",
       `export default { test: { projects: [{ extends: true, test: { name: 'safe' } }] } };`,
     );
+    expect(p.census("cache.test.js")).toMatchObject(
+      vitestMajor === 4
+        ? { state: "unverified", reason: "Vitest caches could not be isolated" }
+        : { state: "ok", tests: [{ name: "cache", status: "passed" }] },
+    );
+    expect(readdirSync(live)).toEqual([]);
+  }, 30_000);
+
+  it("isolates experimental fs module caches from mirrored node_modules", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    writeFileSync(path.join(live, "sentinel"), "unchanged");
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write(
+      "vitest.config.mjs",
+      `export default { test: { cache: true, experimental: { fsModuleCache: true, fsModuleCachePath: './node_modules/live/module' } } };`,
+    );
+    p.write(
+      "cache.test.js",
+      `import { test, expect } from 'vitest'; test('cache', () => expect(1).toBe(1));`,
+    );
     expect(p.census("cache.test.js")).toMatchObject({
       state: "ok",
       tests: [{ name: "cache", status: "passed" }],
     });
+    expect(readdirSync(live)).toEqual(["sentinel"]);
+  }, 30_000);
+
+  it("fails closed when a plugin redirects the Vite cache directory", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write("node_modules/tiny-cache-dep/package.json", JSON.stringify({ type: "module" }));
+    p.write("node_modules/tiny-cache-dep/index.js", `export const value = 42;`);
+    p.write(
+      "vitest.config.mjs",
+      `export default { plugins: [{ name: 'redirect', enforce: 'post', config: () => ({ cacheDir: './node_modules/live/redirected' }) }],
+        test: { deps: { optimizer: { ssr: { enabled: true, include: ['tiny-cache-dep'] } } } } };`,
+    );
+    p.write("cache.test.js", `import { test } from 'vitest'; test('cache', () => {});`);
+    expect(p.census("cache.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest caches could not be isolated",
+    });
     expect(readdirSync(live)).toEqual([]);
   }, 30_000);
+
+  it.skipIf(vitestMajor !== 4)(
+    "fails closed on Vitest 4 when a plugin can inject projects before isolation is checked",
+    () => {
+      const p = project("vitest");
+      const marker = path.join(p.root, "configure-vitest-ran");
+      p.write(
+        "vitest.config.mjs",
+        `import { writeFileSync } from 'node:fs';
+         export default { plugins: [{ name: 'inject', configureVitest() { writeFileSync(${JSON.stringify(marker)}, 'ran'); } }] };`,
+      );
+      p.write("inject.test.js", `import { test } from 'vitest'; test('inject', () => {});`);
+      expect(p.census("inject.test.js")).toMatchObject({
+        state: "unverified",
+        reason: "Vitest caches could not be isolated",
+      });
+      expect(existsSync(marker)).toBe(false);
+    },
+    30_000,
+  );
 
   it("resolves the Vitest project configuration only once", () => {
     const p = project("vitest");
@@ -345,7 +414,7 @@ describe("Vitest runtime census", () => {
       );
       expect(p.census("focused.test.js")).toMatchObject({
         state: "unverified",
-        reason: "Unsupported Vitest major version; Vitest 5 is required",
+        reason: "Unsupported Vitest major version; Vitest 4 or 5 is required",
       });
       expect(existsSync(path.join(p.cwd, "executed"))).toBe(false);
     },

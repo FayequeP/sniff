@@ -299,8 +299,8 @@ function runVitest(
   const require = createRequire(path.join(cwd, "package.json"));
   const pkgPath = require.resolve("vitest/package.json");
   const pkg = z.object({ version: z.string() }).parse(readJson(pkgPath));
-  if (!/^5\./.test(pkg.version))
-    return unverified("Unsupported Vitest major version; Vitest 5 is required");
+  if (!/^[45]\./.test(pkg.version))
+    return unverified("Unsupported Vitest major version; Vitest 4 or 5 is required");
   const output = path.join(directory, "vitest.json");
   const driver = helper("vitest-driver.mjs");
   const setup = helper("vitest-setup.mjs");
