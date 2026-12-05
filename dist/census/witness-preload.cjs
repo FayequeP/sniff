@@ -15,7 +15,11 @@ try {
         ? "vitest"
         : undefined;
     if (runner && path.isAbsolute(dir) && fs.statSync(dir).isDirectory()) {
-      const manifest = path.join(path.dirname(entry), "..", "package.json");
+      const manifest = path.join(
+        path.dirname(entry),
+        runner === "jest" ? ".." : ".",
+        "package.json",
+      );
       const version = String(JSON.parse(fs.readFileSync(manifest, "utf8")).version);
       const major = Number(version.split(".")[0]);
       const report = path.join(dir, `${runner}-${process.pid}.json`);

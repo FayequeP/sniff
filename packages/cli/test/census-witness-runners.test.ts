@@ -141,7 +141,7 @@ describe.skipIf(process.platform === "win32")("witnessed compare with real runne
       "vitest",
       { test: "node -e 0 && vitest run" },
       vitestTest('it("one", () => expect(1).toBe(1));'),
-      vitestTest('it("one", () => expect(1).toBe(1)); // head'),
+      vitestTest('it("one", () => expect(1).toBe(1)); /* head */'),
       { ".npmrc": "node-options=--max-old-space-size=512\n" },
     );
     const verdict = check("auto");
@@ -154,7 +154,7 @@ describe.skipIf(process.platform === "win32")("witnessed compare with real runne
       "vitest",
       { test: 'vitest run && node -e "process.exit(1)"' },
       vitestTest('it("one", () => expect(1).toBe(1));'),
-      vitestTest('it("one", () => expect(1).toBe(1)); // head'),
+      vitestTest('it("one", () => expect(1).toBe(1)); /* head */'),
     );
     expect(reasons(check("auto"))).toContain(
       "the project's test command failed outside the test runs Sniff observed",
@@ -178,7 +178,7 @@ describe.skipIf(process.platform === "win32")("witnessed compare with real runne
         test: "node -e \"require('fs').writeFileSync('node_modules/vitest/sniff-touch', String(Date.now()))\" && vitest run",
       },
       vitestTest('it("one", () => expect(1).toBe(1));'),
-      vitestTest('it("one", () => expect(1).toBe(1)); // head'),
+      vitestTest('it("one", () => expect(1).toBe(1)); /* head */'),
     );
     expect(reasons(check("auto"))).toContain(
       "the project's test command changed files outside Sniff's snapshot",
