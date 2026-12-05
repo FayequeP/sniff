@@ -113,10 +113,16 @@ function inspectionEnvironment(mode: string): NodeJS.ProcessEnv {
     `const fs = require('node:fs');
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
-if (['legacy-ps', 'legacy-failure'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
+if (['legacy-ps', 'legacy-failure', 'transient-failure'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
 cp.spawnSync = function(command, ...args) {
   if (command === '/bin/ps') {
-    if (!['legacy-ps', 'legacy-failure'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (!['legacy-ps', 'legacy-failure', 'transient-failure'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (${JSON.stringify(mode)} === 'transient-failure' && args[0].includes('-A') && fs.existsSync(${JSON.stringify(marker)})) {
+      try {
+        fs.mkdirSync(${JSON.stringify(`${marker}.failed`)});
+        return { status: 1, stdout: '', stderr: '' };
+      } catch {}
+    }
     if (${JSON.stringify(mode)} === 'legacy-failure' && args[0].includes('-A') && fs.existsSync(${JSON.stringify(`${marker}.inspection`)})) return { status: 1, stdout: '', stderr: '' };
     fs.writeFileSync(${JSON.stringify(`${marker}.ps`)}, 'used');
   }
@@ -348,6 +354,20 @@ describe.skipIf(!posix)("run budgets", () => {
     expect(() =>
       spawnWithBudget(process.execPath, ["-e", script], { encoding: "utf8" }, new RunBudget(0.02)),
     ).toThrow(BudgetExceeded);
+    expectDead(processes());
+  }, 15_000);
+
+  it("keeps enforcing the deadline through one failed ps listing after the leader exits", () => {
+    const script = `${sleeper(marker)}\nprocess.exit(0);`;
+    expect(() =>
+      spawnWithBudget(
+        process.execPath,
+        ["-e", script],
+        { encoding: "utf8", env: inspectionEnvironment("transient-failure") },
+        new RunBudget(0.02),
+      ),
+    ).toThrow(BudgetExceeded);
+    expect(existsSync(`${marker}.failed`)).toBe(true);
     expectDead(processes());
   }, 15_000);
 
