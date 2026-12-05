@@ -1611,7 +1611,7 @@ var SNIFF_ACTION = /^fayequep\/sniff@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/i;
 var REMOTE_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/;
 var REMOTE_STEP = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@([A-Za-z0-9_][A-Za-z0-9._/+-]*)$/;
 var WORKFLOW_PATH = /^\.github\/workflows\/[^/\0]+\.ya?ml$/;
-var INPUTS = /* @__PURE__ */ new Set(["operation", "threshold", "fail-on-weakening", "mode"]);
+var INPUTS = /* @__PURE__ */ new Set(["operation", "threshold", "fail-on-weakening", "mode", "deletions"]);
 var EVENTS = /* @__PURE__ */ new Set([
   "push",
   "pull_request",
@@ -1840,8 +1840,10 @@ function settings(location) {
   const thresholdText = inputText(values.get("threshold"));
   const failText = inputText(values.get("fail-on-weakening"));
   const modeText = inputText(values.get("mode"));
-  if (thresholdText === void 0 || failText === void 0 || modeText === void 0)
+  const deletionsText = inputText(values.get("deletions"));
+  if (thresholdText === void 0 || failText === void 0 || modeText === void 0 || deletionsText === void 0)
     return void 0;
+  const deletions = deletionsText || "inline";
   const threshold = thresholdText === "" ? 0.8 : Number(thresholdText);
   const fail = failText || "true";
   const mode = modeText || "gate";
@@ -1849,13 +1851,14 @@ function settings(location) {
   const stepContinue = continueOnError(location.step.get("continue-on-error"));
   const jobIf = condition(location.job.get("if"));
   const stepIf = condition(location.step.get("if"));
-  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1 || !["true", "false"].includes(fail) || mode !== "gate" && mode !== "advisory" || jobContinue === void 0 || stepContinue === void 0 || jobIf === void 0 || stepIf === void 0) {
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1 || !["true", "false"].includes(fail) || mode !== "gate" && mode !== "advisory" || deletions !== "inline" && deletions !== "separate" || jobContinue === void 0 || stepContinue === void 0 || jobIf === void 0 || stepIf === void 0) {
     return void 0;
   }
   return {
     threshold,
     failOnWeakening: fail === "true",
     mode,
+    separateDeletions: deletions === "separate",
     jobContinue,
     stepContinue,
     jobIf,
@@ -1990,6 +1993,9 @@ function compareSelected(comparison, policy, selected2) {
     weaker.push("fail-on-weakening changed from true to false");
   } else if (!baseSettings.failOnWeakening && headSettings.failOnWeakening) stronger = true;
   if (headSettings.mode === "advisory") weaker.push("mode changed from gate to advisory");
+  if (!baseSettings.separateDeletions && headSettings.separateDeletions) {
+    weaker.push("deletions changed from inline to separate");
+  } else if (baseSettings.separateDeletions && !headSettings.separateDeletions) stronger = true;
   if (headSettings.jobContinue) weaker.push("job continue-on-error was enabled");
   if (headSettings.stepContinue) weaker.push("step continue-on-error was enabled");
   if (!headSettings.jobIf) weaker.push("job if was set to unconditional false");

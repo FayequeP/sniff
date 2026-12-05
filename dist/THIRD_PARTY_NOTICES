@@ -1382,6 +1382,7 @@ THE SOFTWARE.
 
 Input: @sniffci/action@0.1.0/src/action.ts
 Input: @sniffci/action@0.1.0/src/comment.ts
+Input: @sniffci/action@0.1.0/src/deletions.ts
 Input: @sniffci/action@0.1.0/src/gate.ts
 Input: @sniffci/action@0.1.0/src/main.ts
 Input: @sniffci/action@0.1.0/src/report-limit.ts
