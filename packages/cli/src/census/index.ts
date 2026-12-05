@@ -1027,13 +1027,22 @@ function unverify(run: CensusRun, reason: string): void {
   run.reason = [run.reason, reason].filter(Boolean).join("; ");
 }
 
-function witnessSides(
+export function witnessSides(
   liveRoot: string,
   sides: { at: Workspace; side: { evidence: CensusRun; witnesses: Witness[] } }[],
   budget?: RunBudget,
 ): void {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
   let before = fingerprintCheckout(liveRoot, budget);
+  if (before === null) {
+    for (const { side } of sides)
+      if (side.witnesses.length)
+        unverify(
+          side.evidence,
+          "the checkout's dependencies are too large for Sniff to guard the project's test command",
+        );
+    return;
+  }
   for (const { at, side } of sides) {
     for (const group of side.witnesses) {
       const native = runNativeTests({
@@ -1046,7 +1055,7 @@ function witnessSides(
         "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
       if (reason) unverify(side.evidence, `${group.runner}: ${reason}`);
     }
-    const after = before === null ? null : fingerprintCheckout(liveRoot, budget);
+    const after = fingerprintCheckout(liveRoot, budget);
     if (after === null || after !== before) {
       const reason =
         after === null

@@ -257,6 +257,48 @@ describe("native test command", () => {
     });
   }, 60_000);
 
+  it("keeps Vitest todo tests as todo", () => {
+    const root = temp("sniff-witness-vitest-todo-");
+    const vitest = path.join(root, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(path.join(vitest, "package.json"), JSON.stringify({ version: "5.1.2" }));
+    writeFileSync(
+      path.join(vitest, "vitest.mjs"),
+      `import { writeFileSync } from "node:fs";
+const out = process.argv.find((arg) => arg.startsWith("--outputFile.json="));
+writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
+`,
+    );
+    writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ scripts: { test: "node -e 0 && node node_modules/vitest/vitest.mjs" } }),
+    );
+    writeFileSync(path.join(root, "package-lock.json"), "{}");
+    const test = (title: string, status: string, line: number) => ({
+      ancestorTitles: ["suite"],
+      title,
+      status,
+      location: { line, column: 3 },
+    });
+    const data = {
+      testResults: [
+        {
+          name: path.join(root, "a.test.js"),
+          status: "passed",
+          message: "",
+          assertionResults: [test("later", "todo", 2), test("off", "skipped", 3)],
+        },
+      ],
+    };
+    const result = withEnv({ FAKE_VITEST: JSON.stringify(data) }, () =>
+      runNativeTests({ root, cwd: root, runner: "vitest" }),
+    );
+    expect("tests" in result && result.tests.map((t) => [t.identity, t.status])).toEqual([
+      [JSON.stringify(["suite", "later"]), "todo"],
+      [JSON.stringify(["suite", "off"]), "skipped"],
+    ]);
+  }, 60_000);
+
   it("refuses runs it could not observe", () => {
     const root = project("29.7.0", "node -e 0");
     expect(native(root, [])).toEqual({
@@ -460,6 +502,30 @@ describe("native comparison", () => {
         observed([census("passed"), census("passed", 4, 1, "two")]),
       ),
     ).toContain("ran differently");
+  });
+
+  it("compares counts of repeated titles by line and refuses ambiguous repeats", () => {
+    const twins = (first: number | null, second: number | null, lines = [2, 3] as const) => [
+      census("passed", lines[0], first),
+      census("passed", lines[1], second),
+    ];
+    expect(compareNative(["a.test.js"], twins(1, 2), observed(twins(1, 2)))).toBeNull();
+    expect(compareNative(["a.test.js"], twins(1, 2), observed(twins(1, 3)))).toBe(
+      "1 test in a.test.js counted different assertions under the project's test command than in Sniff's census",
+    );
+    expect(compareNative(["a.test.js"], twins(1, 2), observed(twins(2, 1)))).toContain(
+      "counted different assertions",
+    );
+    const unlined = (first: number | null, second: number | null) =>
+      twins(first, second, [null, null] as unknown as readonly [2, 3]);
+    expect(compareNative(["a.test.js"], unlined(1, 1), observed(unlined(1, 1)))).toBeNull();
+    expect(compareNative(["a.test.js"], unlined(1, 2), observed(unlined(1, 2)))).toBe(
+      "1 repeated test title in a.test.js could not be matched unambiguously between the project's test command and Sniff's census",
+    );
+    const mixed = [census("passed", null), census("failed", null, null)];
+    expect(compareNative(["a.test.js"], mixed, observed(mixed))).toContain(
+      "could not be matched unambiguously",
+    );
   });
 
   it("refuses missing, repeated or broken files and unexplained command failures", () => {

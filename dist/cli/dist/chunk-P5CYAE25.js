@@ -902,19 +902,32 @@ function byIdentity(tests, file) {
   }
   return groups;
 }
-function sameStatuses(census, native) {
-  if (census.length !== native.length) return false;
-  const lined = [...census, ...native].every((test) => test.line !== null);
+function compareGroup(census, native) {
+  if (census.length !== native.length) return "status";
+  const all = [...census, ...native];
+  const lined = all.every((test) => test.line !== null);
+  if (!lined && census.length > 1 && new Set(all.map((test) => test.status)).size > 1)
+    return "ambiguous";
   const key = (test) => lined ? `${test.line}\0${test.status}` : test.status;
-  const left = census.map(key).sort();
-  const right = native.map(key).sort();
-  return left.every((value, index) => value === right[index]);
-}
-function sameCounts(census, native) {
-  if (census.length !== 1 || native.length !== 1) return true;
-  const [ours] = census;
-  const theirs = native[0];
-  return ours.assertions === null || theirs.assertions === null || ours.assertions === theirs.assertions;
+  const buckets = /* @__PURE__ */ new Map();
+  for (const [side, tests] of [census, native].entries()) {
+    for (const test of tests) {
+      const bucket = buckets.get(key(test)) ?? [[], []];
+      bucket[side]?.push(test);
+      buckets.set(key(test), bucket);
+    }
+  }
+  let result = null;
+  for (const [ours, theirs] of buckets.values()) {
+    if (ours.length !== theirs.length) return "status";
+    const counts = [...ours, ...theirs].flatMap(
+      (test) => test.assertions === null ? [] : [test.assertions]
+    );
+    if (new Set(counts).size <= 1) continue;
+    if (ours.length === 1) result = "count";
+    else result ??= "ambiguous";
+  }
+  return result;
 }
 function compareNative(files, census, native) {
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -935,16 +948,19 @@ function compareNative(files, census, native) {
     const right = byIdentity(native.tests, file);
     let differing = 0;
     let counts = 0;
+    let ambiguous = 0;
     for (const identity2 of /* @__PURE__ */ new Set([...left.keys(), ...right.keys()])) {
-      const a = left.get(identity2) ?? [];
-      const b = right.get(identity2) ?? [];
-      if (!sameStatuses(a, b)) differing++;
-      else if (!sameCounts(a, b)) counts++;
+      const outcome = compareGroup(left.get(identity2) ?? [], right.get(identity2) ?? []);
+      if (outcome === "status") differing++;
+      else if (outcome === "count") counts++;
+      else if (outcome === "ambiguous") ambiguous++;
     }
     if (differing)
       return `${plural(differing, "test")} in ${file} ran differently under the project's test command than in Sniff's census`;
     if (counts)
       return `${plural(counts, "test")} in ${file} counted different assertions under the project's test command than in Sniff's census`;
+    if (ambiguous)
+      return `${plural(ambiguous, "repeated test title")} in ${file} could not be matched unambiguously between the project's test command and Sniff's census`;
   }
   if (native.exit !== 0 && !native.failed)
     return "the project's test command failed outside the test runs Sniff observed";
@@ -2337,10 +2353,11 @@ function removeScratch3(directory, expired) {
     throw error;
   }
 }
-function selection(root, cwd, budget, originRoot) {
+function selection(request) {
+  const { budget, originRoot } = request;
   budget?.check();
-  root = realpathSync4(root);
-  cwd = realpathSync4(cwd);
+  const root = realpathSync4(request.root);
+  const cwd = realpathSync4(request.cwd);
   if (!inside(root, cwd)) throw new Error("Mocha project directory is outside the repository");
   if (process.env.MOCHA_OPTIONS?.trim())
     throw new Error("Mocha environment options cannot be verified");
@@ -2352,10 +2369,10 @@ function selection(root, cwd, budget, originRoot) {
   if (manifest.mocha !== void 0) {
     throw new Error("Mocha configuration in package.json cannot be verified");
   }
-  if (manifest.scripts?.pretest !== void 0 || manifest.scripts?.posttest !== void 0) {
+  const script = resolveTestScript(manifest.scripts, request.equivalence);
+  if (!(script && "witness" in script && script.witness) && (manifest.scripts?.pretest !== void 0 || manifest.scripts?.posttest !== void 0)) {
     throw new Error("Mocha pretest or posttest scripts cannot be verified");
   }
-  const script = resolveTestScript(manifest.scripts);
   if (!script) throw new Error("The project has no Mocha test script");
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== "mocha")
@@ -2401,7 +2418,7 @@ function selection(root, cwd, budget, originRoot) {
   return { root, files, runner: require2.resolve("mocha") };
 }
 function discoverMochaFiles(request) {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   const selected = new Set(files);
   return request.files.filter((file) => {
     const absolute = join4(root, file);
@@ -2412,11 +2429,11 @@ function discoverMochaFiles(request) {
   });
 }
 function listMochaFiles(request) {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   return files.map((file) => relative3(root, file).split(sep3).join("/"));
 }
 function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   const require2 = createRequire4(join4(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
     let metadata;
@@ -2475,7 +2492,7 @@ function runMochaCensus(request) {
   let directory;
   let expired;
   try {
-    const selected = selection(request.root, request.cwd, request.budget, request.originRoot);
+    const selected = selection(request);
     const wanted = new Map(
       request.files.map((file) => {
         if (!file || file.includes("\\") || isAbsolute3(file) || file.split("/").includes("..")) {
@@ -2587,38 +2604,60 @@ var vitestReport2 = external_exports.object({
     })
   )
 });
+var mochaEntry = external_exports.object({ fullTitle: external_exports.string(), file: external_exports.string().optional() });
+var mochaReport2 = external_exports.object({
+  tests: external_exports.array(mochaEntry),
+  passes: external_exports.array(mochaEntry),
+  pending: external_exports.array(mochaEntry),
+  failures: external_exports.array(mochaEntry)
+});
 var logLine = external_exports.union([
   external_exports.object({
     event: external_exports.literal("start"),
     pid: external_exports.number().int(),
-    runner: external_exports.enum(["jest", "vitest"]),
+    runner: external_exports.enum(["jest", "vitest", "mocha"]),
     version: external_exports.string(),
     report: external_exports.string().nullable()
   }),
   external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() })
 ]);
+function yarnRefusal(dir, manifest) {
+  const refusal = "Sniff runs Yarn test scripts natively only with the node-modules linker";
+  if ([".pnp.cjs", ".pnp.js", ".pnp.loader.mjs"].some((name) => existsSync6(path3.join(dir, name))))
+    return refusal;
+  if (manifest.installConfig?.pnp === true) return refusal;
+  const rcPath = path3.join(dir, ".yarnrc.yml");
+  const rc = existsSync6(rcPath) ? readFileSync7(rcPath, "utf8") : void 0;
+  const lockPath = path3.join(dir, "yarn.lock");
+  const field = typeof manifest.packageManager === "string" ? manifest.packageManager : "";
+  const berry = rc !== void 0 || /^yarn@(?:[2-9]|\d{2,})\./.test(field) || existsSync6(lockPath) && /^__metadata:/m.test(readFileSync7(lockPath, "utf8").slice(0, 4096));
+  if (!berry) return void 0;
+  const linker = process.env.YARN_NODE_LINKER ?? /^nodeLinker:\s*["']?([\w-]+)["']?\s*(?:#.*)?$/m.exec(rc ?? "")?.[1];
+  return linker === "node-modules" ? void 0 : refusal;
+}
 function packageManager(root, cwd) {
   for (let dir = cwd; ; dir = path3.dirname(dir)) {
     const locked = Object.keys(LOCKFILES).filter(
       (manager2) => LOCKFILES[manager2].some((name) => existsSync6(path3.join(dir, name)))
     );
-    let declared;
+    let manifest = {};
     try {
-      const field = JSON.parse(
-        readFileSync7(path3.join(dir, "package.json"), "utf8")
-      )?.packageManager;
-      if (typeof field === "string") declared = field.split("@")[0];
+      const value = JSON.parse(readFileSync7(path3.join(dir, "package.json"), "utf8"));
+      if (value && typeof value === "object") manifest = value;
     } catch {
     }
+    const declared = typeof manifest.packageManager === "string" ? manifest.packageManager.split("@")[0] : "";
     const managers = /* @__PURE__ */ new Set([...locked, ...declared ? [declared] : []]);
     if (managers.size > 1)
-      return "Sniff cannot tell which package manager runs the project's test script";
+      return { reason: "Sniff cannot tell which package manager runs the project's test script" };
     const [manager] = managers;
     if (manager) {
-      if (manager === "npm" || manager === "pnpm") return manager;
-      return `Sniff does not run ${manager} test scripts natively yet`;
+      if (!(manager in LOCKFILES))
+        return { reason: `Sniff does not run ${manager} test scripts natively` };
+      const reason = manager === "yarn" ? yarnRefusal(dir, manifest) : void 0;
+      return reason ? { reason } : { manager };
     }
-    if (dir === root || path3.dirname(dir) === dir) return "npm";
+    if (dir === root || path3.dirname(dir) === dir) return { manager: "npm" };
   }
 }
 function sliceBudget(budget, share) {
@@ -2651,11 +2690,61 @@ function readReport(file) {
   if (text.length > REPORT_LIMIT) throw new Error("report too large");
   return JSON.parse(text.toString("utf8"));
 }
-function normalizeStatus(runner, status) {
+function normalizeStatus(status) {
   if (status === "passed" || status === "failed") return status;
-  if (status === "todo") return runner === "jest" ? "todo" : "skipped";
+  if (status === "todo") return "todo";
   if (status === "pending" || status === "skipped" || status === "disabled") return "skipped";
   throw new Error(`unknown status ${status}`);
+}
+function fileRuns(runner, report) {
+  if (runner !== "mocha") {
+    const data2 = (runner === "jest" ? jestReport2 : vitestReport2).parse(report);
+    return data2.testResults.map((file2) => ({
+      name: file2.name,
+      loadError: "testExecError" in file2 && file2.testExecError != null || "message" in file2 && typeof file2.message === "string" && file2.message !== "" && !file2.assertionResults.some((test) => test.status === "failed"),
+      tests: file2.assertionResults.map((test) => ({
+        identity: JSON.stringify([...test.ancestorTitles, test.title]),
+        status: test.status,
+        line: test.location?.line ?? null,
+        assertions: "numPassingAsserts" in test ? test.numPassingAsserts : void 0
+      }))
+    }));
+  }
+  const data = mochaReport2.parse(report);
+  const key = (entry) => JSON.stringify([entry.file ?? null, entry.fullTitle]);
+  const ended = /* @__PURE__ */ new Map();
+  for (const entry of data.tests) ended.set(key(entry), (ended.get(key(entry)) ?? 0) + 1);
+  const files = /* @__PURE__ */ new Map();
+  const file = (name) => {
+    if (typeof name !== "string") throw new Error("a Mocha result has no file");
+    const run2 = files.get(name) ?? { name, loadError: false, tests: [] };
+    files.set(name, run2);
+    return run2;
+  };
+  for (const entry of data.tests) file(entry.file);
+  const outcomes = [
+    ["passed", data.passes],
+    ["pending", data.pending],
+    ["failed", data.failures]
+  ];
+  for (const [status, entries] of outcomes) {
+    for (const entry of entries) {
+      const count = ended.get(key(entry)) ?? 0;
+      if (count === 0) {
+        file(entry.file).loadError = true;
+        continue;
+      }
+      ended.set(key(entry), count - 1);
+      file(entry.file).tests.push({
+        identity: JSON.stringify([entry.fullTitle]),
+        status,
+        line: null
+      });
+    }
+  }
+  for (const [entry, count] of ended)
+    if (count) file(JSON.parse(entry)[0]).loadError = true;
+  return [...files.values()];
 }
 function collect(request, directory, exit) {
   const logPath = path3.join(directory, "witness.log");
@@ -2695,32 +2784,31 @@ function collect(request, directory, exit) {
     const code = exits.get(start.pid);
     let data;
     try {
-      data = (start.runner === "jest" ? jestReport2 : vitestReport2).parse(readReport(start.report));
+      data = fileRuns(start.runner, readReport(start.report));
     } catch {
       return {
         reason: `a ${start.runner} run started by the project's test command wrote an invalid report`
       };
     }
     let runFailed = false;
-    for (const file of data.testResults) {
+    for (const file of data) {
       const relative7 = relativeFile(roots, file.name);
-      const loadError = "testExecError" in file && file.testExecError != null || "message" in file && typeof file.message === "string" && file.message !== "" && !file.assertionResults.some((test) => test.status === "failed");
-      if (loadError) runFailed = true;
+      if (file.loadError) runFailed = true;
       if (start.runner !== request.runner || relative7 === void 0) {
-        if (file.assertionResults.some((test) => test.status === "failed")) runFailed = true;
+        if (file.tests.some((test) => test.status === "failed")) runFailed = true;
         continue;
       }
       observation.files.set(relative7, (observation.files.get(relative7) ?? 0) + 1);
-      if (loadError) observation.fileErrors.add(relative7);
-      for (const test of file.assertionResults) {
-        const status = normalizeStatus(request.runner, test.status);
+      if (file.loadError) observation.fileErrors.add(relative7);
+      for (const test of file.tests) {
+        const status = normalizeStatus(test.status);
         if (status === "failed") runFailed = true;
         observation.tests.push({
           file: relative7,
-          identity: JSON.stringify([...test.ancestorTitles, test.title]),
+          identity: test.identity,
           status,
-          line: test.location?.line ?? null,
-          assertions: status === "passed" && "numPassingAsserts" in test && test.numPassingAsserts !== void 0 ? test.numPassingAsserts : null
+          line: test.line,
+          assertions: status === "passed" ? test.assertions ?? null : null
         });
       }
     }
@@ -2733,8 +2821,9 @@ function collect(request, directory, exit) {
   return observation;
 }
 function runNativeTests(request) {
-  const manager = packageManager(request.root, request.cwd);
-  if (manager !== "npm" && manager !== "pnpm") return { reason: manager };
+  const resolved = packageManager(request.root, request.cwd);
+  if ("reason" in resolved) return resolved;
+  const command = resolved.manager === "bun" ? ["bun", "run", "test"] : [resolved.manager, "test"];
   const directory = mkdtempSync5(path3.join(tmpdir5(), "sniff-witness-"));
   let expired;
   try {
@@ -2743,8 +2832,8 @@ function runNativeTests(request) {
     try {
       const windows = process.platform === "win32";
       result = spawnWithBudget(
-        windows ? `${manager} test` : manager,
-        windows ? [] : ["test"],
+        windows ? command.join(" ") : command[0],
+        windows ? [] : command.slice(1),
         {
           cwd: request.cwd,
           env: launchEnvironment(directory),
@@ -2762,7 +2851,7 @@ function runNativeTests(request) {
       return { reason: "the project's test command did not finish within Sniff's time budget" };
     }
     if (result.error)
-      return { reason: `the project's test command could not run (${manager} test)` };
+      return { reason: `the project's test command could not run (${command.join(" ")})` };
     if (result.signal) return { reason: "the project's test command was stopped by a signal" };
     try {
       return collect(request, directory, result.status);
@@ -3517,7 +3606,8 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
         cwd: group.cwd,
         files: [],
         budget,
-        originRoot
+        originRoot,
+        equivalence
       });
       if (liveRoot) {
         const liveFiles = verifyMochaMutationSelection(
@@ -3526,7 +3616,8 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
             cwd: join7(liveRoot, relative5(at.root, group.cwd)),
             files: [],
             budget,
-            originRoot
+            originRoot,
+            equivalence
           },
           { checkNested: false }
         );
@@ -3562,7 +3653,8 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
           cwd: group.cwd,
           files: [],
           budget,
-          originRoot
+          originRoot,
+          equivalence
         });
         if (mochaSourceGroups.has(key) || discovered.length) {
           mochaSuites.set(key, { runner: "mocha", cwd: group.cwd, files: tests });
@@ -3629,12 +3721,17 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
       if (group.runner === "mocha" && run2.state !== "ok") discoveryUnverified = true;
       const observed = group.runner === "pytest" ? run2.consideredFiles : group.files;
       for (const file of observed ?? []) consideredFiles.add(file);
-      if (equivalence !== "off" && (group.runner === "vitest" || group.runner === "jest") && run2.state !== "unverified" && projectTestScript(group.cwd, group.runner, equivalence).witness) {
+      if (equivalence !== "off" && group.runner !== "pytest" && run2.state !== "unverified" && projectTestScript(group.cwd, group.runner, equivalence).witness) {
         witnesses.push({
           runner: group.runner,
           cwd: group.cwd,
           files: group.files,
-          tests: run2.tests
+          tests: group.runner === "mocha" ? run2.tests.map((test) => ({
+            ...test,
+            identity: JSON.stringify([
+              JSON.parse(test.identity ?? "[]").join(" ")
+            ])
+          })) : run2.tests
         });
       }
       if (group.runner === "vitest" && run2.state === "ok") {
@@ -3730,6 +3827,15 @@ function unverify(run2, reason) {
 function witnessSides(liveRoot, sides, budget) {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
   let before = fingerprintCheckout(liveRoot, budget);
+  if (before === null) {
+    for (const { side } of sides)
+      if (side.witnesses.length)
+        unverify(
+          side.evidence,
+          "the checkout's dependencies are too large for Sniff to guard the project's test command"
+        );
+    return;
+  }
   for (const { at, side } of sides) {
     for (const group of side.witnesses) {
       const native = runNativeTests({
@@ -3741,7 +3847,7 @@ function witnessSides(liveRoot, sides, budget) {
       const reason = "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
       if (reason) unverify(side.evidence, `${group.runner}: ${reason}`);
     }
-    const after = before === null ? null : fingerprintCheckout(liveRoot, budget);
+    const after = fingerprintCheckout(liveRoot, budget);
     if (after === null || after !== before) {
       const reason = after === null ? "the checkout's dependencies are too large for Sniff to guard the project's test command" : "the project's test command changed files outside Sniff's snapshot";
       for (const { side: other } of sides)
@@ -3753,7 +3859,7 @@ function witnessSides(liveRoot, sides, budget) {
 }
 function discoverJsFiles(at, cwd, runner, files, budget, originRoot, equivalence = "off") {
   if (runner === "mocha")
-    return discoverMochaFiles({ root: at.root, cwd, files, budget, originRoot });
+    return discoverMochaFiles({ root: at.root, cwd, files, budget, originRoot, equivalence });
   try {
     const physicalRoot = realpathSync7(at.root);
     for (const file of files) {
