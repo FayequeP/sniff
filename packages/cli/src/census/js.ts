@@ -18,7 +18,7 @@ import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { type CensusFacts, scanCensusFacts } from "../weakening/js.js";
 import { safeJestTransform } from "./jest-transform.js";
 import { matchCensusFacts, readCensusModule } from "./js-attribution.js";
-import { jestOptions, type ProjectScript, projectTestScript, vitestOptions } from "./script.js";
+import { jestOptions, projectTestScript, type TestScript, vitestOptions } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const helper = (name: string) => fileURLToPath(new URL(`../../census/${name}`, import.meta.url));
@@ -296,7 +296,7 @@ function runVitest(
   cwd: string,
   files: Map<string, string>,
   directory: string,
-  script: ProjectScript,
+  script: TestScript,
   budget?: RunBudget,
 ): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
@@ -313,7 +313,7 @@ function runVitest(
     [...files.keys()].map((file) => [file, sourceEvidence(file, cwd, budget)]),
   );
   const result = run(driver, [], cwd, budget, {
-    ...script.env,
+    ...process.env,
     SNIFF_CENSUS_INPUT: JSON.stringify({
       runner: require.resolve("vitest/node"),
       files: [...files.keys()],
@@ -411,7 +411,7 @@ function runJest(
   cwd: string,
   files: Map<string, string>,
   directory: string,
-  script: ProjectScript,
+  script: TestScript,
   budget?: RunBudget,
 ): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
@@ -426,13 +426,7 @@ function runJest(
   );
   const cacheDirectory = path.join(directory, "jest-cache");
   const cacheOptions = [...jestOptions(script), "--no-cache", `--cacheDirectory=${cacheDirectory}`];
-  const configResult = run(
-    binary,
-    ["--showConfig", "--runInBand", ...cacheOptions],
-    cwd,
-    budget,
-    script.env,
-  );
+  const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd, budget);
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
@@ -502,7 +496,7 @@ function runJest(
     cwd,
     budget,
     {
-      ...script.env,
+      ...process.env,
       SNIFF_CENSUS_ENVIRONMENT: project.testEnvironment,
       SNIFF_CENSUS_OUTPUT: directory,
       SNIFF_CENSUS_ACTIVE_FILE: undefined,
@@ -688,9 +682,9 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
     const cwd = realpathSync(request.cwd);
     if (!within(root, cwd) || !statSync(cwd).isDirectory())
       return unverified("Project directory is outside the repository");
-    let script: ProjectScript;
+    let script: TestScript;
     try {
-      script = projectTestScript(root, cwd, request.runner);
+      script = projectTestScript(cwd, request.runner);
     } catch (error) {
       return unverified((error as Error).message);
     }
