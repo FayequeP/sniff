@@ -1,0 +1,28 @@
+name: SNIF-14 Namespace access-level recheck (temporary)
+
+on:
+  push:
+    branches: [capy/snif14-nsc-recheck2]
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: namespace-profile-sniff-linux
+    timeout-minutes: 5
+    steps:
+      - name: Recheck token scope without printing it
+        shell: bash
+        run: |
+          set -u
+          f="${NSC_TOKEN_FILE:-/var/run/nsc/token.json}"
+          echo "::notice title=token::exists=$([ -e "$f" ] && echo yes || echo no) readable=$([ -r "$f" ] && echo yes || echo no)"
+          seg=$(jq -r '.bearer_token // empty' "$f" 2>/dev/null | cut -d. -f2 | tr '_-' '/+'); while (( ${#seg} % 4 )); do seg+="="; done
+          claims=$(base64 -d <<<"$seg" 2>/dev/null); unset seg
+          echo "::notice title=permissions::$(jq -r '.permissions // empty' <<<"$claims" 2>/dev/null | base64 -d 2>/dev/null | jq -r '[.[] | .resource_type + ":" + (.actions|join(","))] | join(" ")' 2>/dev/null | cut -c1-3500)"
+          hdr="$(mktemp)"; chmod 600 "$hdr"; printf 'Authorization: Bearer %s\n' "$(jq -r .bearer_token "$f" 2>/dev/null)" >"$hdr"
+          out="$(mktemp)"
+          code=$(curl -sS -o "$out" -w '%{http_code}' -X POST -H @"$hdr" -H 'Content-Type: application/json' -d '{}' "${NSC_ENDPOINT:-https://us.compute.namespaceapis.com}/namespace.cloud.compute.v1beta.ComputeService/ListInstances" 2>/dev/null)
+          echo "::notice title=listinstances::http=$code instances=$(jq '.instances|length' "$out" 2>/dev/null) error_code=$(jq -r '.code // empty' "$out" 2>/dev/null)"
+          rm -f "$hdr" "$out"
+          echo "::notice title=cache::mounted=$(mountpoint -q /cache && echo yes || echo no) date=$(date -u +%FT%TZ)"
