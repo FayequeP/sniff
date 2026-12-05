@@ -111,7 +111,7 @@ describe.skipIf(!matrix || process.platform === "win32")("witness across runner 
   );
 
   it.each([
-    ["jest-29.3.1", null],
+    ["jest-29.3.1", 1],
     ["jest-29.7", 1],
     ["jest-30", 1],
   ])(
