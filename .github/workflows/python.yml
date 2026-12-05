@@ -16,7 +16,7 @@ concurrency:
 jobs:
   changes:
     runs-on: &linux_runner
-      - namespace-profile-sniff-linux
+      - namespace-profile-sniff-linux;job.priority=1
       - nscloud-cache-allow-commit-from-main
       - ${{ github.event_name == 'push' && 'nscloud-cache-allow-commit-from-default' || 'nscloud-cache-exp-do-not-commit' }}
     permissions:
