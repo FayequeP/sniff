@@ -11,6 +11,7 @@ var USAGE = `Usage:
   sniff check [--base <ref>] [--head <ref>] [--threshold <0-1>] [--max-minutes <minutes>]
               [--format json|text|markdown|prompt] [--no-mutation]
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
+              [--equivalence auto|native|off]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
   sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
@@ -25,6 +26,9 @@ check   Compare the working tree (or --head) against its merge-base with --base
         (default origin/HEAD). The default output is a sniff.verdict/v1 JSON verdict.
         On POSIX, the run budget defaults to 10 minutes; override it with --max-minutes.
         Weakening fails by default; engine concurrency is unchanged unless specified.
+        --equivalence auto (default) also runs the project's own test script when it is
+        not a bare runner command and verifies the census only if both agree; native
+        does so for every test script; off trusts only bare runner commands.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
@@ -41,7 +45,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-4NAS6R7T.js");
+      const { runHook } = await import("./chunk-3ZMOWB3V.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -54,7 +58,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-QWLPDOJO.js");
+      const { serveMcp } = await import("./chunk-N5XUY6KJ.js");
       await serveMcp();
       return 0;
     } catch {
@@ -164,6 +168,7 @@ async function check(argv) {
       "max-minutes": { type: "string" },
       "fail-on-weakening": { type: "string", default: "true" },
       concurrency: { type: "string" },
+      equivalence: { type: "string", default: "auto" },
       format: { type: "string", default: "json" },
       mutation: { type: "boolean", default: true }
     },
@@ -189,6 +194,10 @@ async function check(argv) {
   if (rawConcurrency !== void 0 && (!/^\d+$/.test(rawConcurrency) || !Number.isSafeInteger(concurrency) || concurrency === 0)) {
     throw new UsageError(`--concurrency must be a positive integer, got "${rawConcurrency}"`);
   }
+  const equivalence = values.equivalence;
+  if (equivalence !== "auto" && equivalence !== "native" && equivalence !== "off") {
+    throw new UsageError(`--equivalence must be auto, native, or off, got "${equivalence}"`);
+  }
   if (!["json", "text", "markdown", "prompt"].includes(values.format)) {
     throw new UsageError(
       `--format must be json, text, markdown, or prompt, got "${values.format}"`
@@ -201,7 +210,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-M44Y3SB3.js"),
+    import("./chunk-DVAMNS34.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),
@@ -216,6 +225,7 @@ async function check(argv) {
     concurrency,
     mutation: values.mutation,
     maxMinutes,
+    equivalence,
     presentation: values.format !== "json",
     onDiagnostic: (message) => {
       const text = Array.from(redactEnvironment(message));
