@@ -3242,13 +3242,8 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
       dependencyDir = dirname5(dependencyDir);
     }
     const packageFile = require2.resolve(`${runner}/package.json`);
-<<<<<<<< HEAD:dist/cli/dist/chunk-EIGZGRAO.js
-    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(packageFile, "utf8")));
-    if (!(runner === "vitest" ? /^[45]\./ : /^(?:29|30)\./).test(pkg.version)) {
-========
     const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync8(packageFile, "utf8")));
-    if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
->>>>>>>> origin/main:dist/cli/dist/chunk-I7UKDSZ6.js
+    if (!(runner === "vitest" ? /^[45]\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
     const absolute = new Map(files.map((file) => [join6(physicalRoot, file), file]));
