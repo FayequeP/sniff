@@ -24,7 +24,27 @@ redirect_to_snapshot = child.redirect_to_snapshot
 
 sys.path.insert(0, os.getcwd())
 
-ORIGIN_PATHS = redirect_to_snapshot(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), Path(sys.prefix).resolve())
+
+def editable_finder_reaches(root, origin, runtime):
+    if origin == root:
+        return False
+    for finder in sys.meta_path:
+        module = sys.modules.get(getattr(finder, "__module__", None))
+        mapping = getattr(module, "MAPPING", None)
+        namespaces = getattr(module, "NAMESPACES", None)
+        paths = list(mapping.values()) if isinstance(mapping, dict) else []
+        if isinstance(namespaces, dict):
+            paths += [entry for entries in namespaces.values() if isinstance(entries, (list, tuple)) for entry in entries]
+        for path in paths:
+            if isinstance(path, str) and os.path.isabs(path):
+                path = Path(path).resolve()
+                if inside(path, origin) and not inside(path, root) and not inside(path, runtime):
+                    return True
+    return False
+
+
+census_paths = (Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), Path(sys.prefix).resolve())
+ORIGIN_PATHS = redirect_to_snapshot(*census_paths) | editable_finder_reaches(*census_paths)
 
 try:
     import pytest
