@@ -71,17 +71,17 @@ The pinned Action runs project tests on its own Node 24, so init refuses a proje
 
 ### CLI options and exit codes
 
-| Option                                    | Meaning                                                                   |
-| ----------------------------------------- | ------------------------------------------------------------------------- |
-| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.      |
-| `--head <ref>`                            | Check this commit instead of the working tree.                            |
-| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                         |
-| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run. |
-| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                |
-| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.               |
-| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.       |
+| Option                                    | Meaning                                                                                |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.                   |
+| `--head <ref>`                            | Check this commit instead of the working tree.                                         |
+| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                                      |
+| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run.              |
+| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                             |
+| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.                            |
+| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.                    |
 | `--equivalence <auto\|native\|off>`       | How the JavaScript census proves it matches the project's test script; default `auto`. |
-| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                            |
+| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                                         |
 
 `sniff check` exits 0 for `pass` or `skipped`, 1 for `fail`, and 2 for `error`, `budget_exceeded`, or invalid usage. `sniff --version` prints the CLI version. Budget and Windows limitations are described below.
 
