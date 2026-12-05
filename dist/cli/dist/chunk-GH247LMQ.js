@@ -1478,8 +1478,8 @@ function runVitest(cwd, files, directory, budget) {
   const require2 = createRequire3(path2.join(cwd, "package.json"));
   const pkgPath = require2.resolve("vitest/package.json");
   const pkg = external_exports.object({ version: external_exports.string() }).parse(readJson(pkgPath));
-  if (!/^5\./.test(pkg.version))
-    return unverified("Unsupported Vitest major version; Vitest 5 is required");
+  if (!/^[45]\./.test(pkg.version))
+    return unverified("Unsupported Vitest major version; Vitest 4 or 5 is required");
   const output = path2.join(directory, "vitest.json");
   const driver = helper("vitest-driver.mjs");
   const setup = helper("vitest-setup.mjs");
@@ -2928,7 +2928,7 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot) {
     }
     const packageFile = require2.resolve(`${runner}/package.json`);
     const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(packageFile, "utf8")));
-    if (!(runner === "vitest" ? /^5\./ : /^(?:29|30)\./).test(pkg.version)) {
+    if (!(runner === "vitest" ? /^[45]\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
     const absolute = new Map(files.map((file) => [join5(physicalRoot, file), file]));
