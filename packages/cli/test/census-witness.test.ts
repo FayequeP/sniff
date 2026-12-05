@@ -124,6 +124,31 @@ describe("witness preload", () => {
     expect(JSON.parse(claimed.stdout)).toEqual([]);
   });
 
+  it("reads the Vitest version from the package root", () => {
+    const root = temp("sniff-witness-vitest-");
+    const vitest = path.join(root, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(path.join(vitest, "package.json"), JSON.stringify({ version: "5.1.2" }));
+    writeFileSync(
+      path.join(vitest, "vitest.mjs"),
+      "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n",
+    );
+    const dir = temp("sniff-witness-log-");
+    const run = node(["--require", preload, path.join(vitest, "vitest.mjs"), "run"], {
+      SNIFF_WITNESS_DIR: dir,
+      SNIFF_WITNESS_CLAIMED: "",
+    });
+    const report = path.join(dir, `vitest-${run.pid}.json`);
+    expect(JSON.parse(run.stdout)).toEqual([
+      "run",
+      "--reporter=default",
+      "--reporter=json",
+      `--outputFile.json=${report}`,
+      "--includeTaskLocation",
+    ]);
+    expect(readFileSync(path.join(dir, "witness.log"), "utf8")).toContain('"version":"5.1.2"');
+  });
+
   it("does nothing without a witness directory and records unsupported versions without flags", () => {
     const root = project("28.1.3");
     const bin = path.join(root, "node_modules", "jest", "bin", "jest.js");
