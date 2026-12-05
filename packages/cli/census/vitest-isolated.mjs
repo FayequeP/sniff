@@ -215,16 +215,17 @@ async function createIsolatedVitest4(
       ),
       "serve",
     );
-    const test = resolved.test ?? {};
+    const effective = resolved._vitest;
     if (
+      !effective ||
       !isolated(resolved.cacheDir) ||
       (resolved.configFile ? resolve(resolved.configFile) : undefined) !== configured ||
-      test.projects !== undefined ||
-      "workspace" in test ||
-      test.browser?.enabled ||
+      effective.projects !== undefined ||
+      "workspace" in effective ||
       resolved.plugins.some((plugin) => plugin.configureVitest)
     )
       problem();
+    assertIsolatedCache(effective, resolved);
     const server = await createViteServer(resolved);
     if (server.config !== resolved || vitest.vite?.config !== resolved) problem();
     if (vitest.config.api?.port) await server.listen();

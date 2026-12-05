@@ -192,6 +192,45 @@ describe("Vitest runtime census", () => {
     expect(readdirSync(live)).toEqual([]);
   }, 30_000);
 
+  it("forwards an explicit test-script config and root to Vitest", () => {
+    const p = project("vitest");
+    p.write("vitest.config.mjs", `export default { test: { setupFiles: ['./missing.mjs'] } };`);
+    p.write("custom.config.mjs", `export default { test: { setupFiles: ['./setup.mjs'] } };`);
+    p.write("setup.mjs", `globalThis.fromCustom = 'yes';`);
+    p.write(
+      "custom.test.js",
+      `import { test, expect } from 'vitest'; test('custom', () => expect(globalThis.fromCustom).toBe('yes'));`,
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --config ./custom.config.mjs" },
+      }),
+    );
+    expect(p.census("custom.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "custom", status: "passed" }],
+    });
+    p.write(
+      "suite/vitest.config.mjs",
+      `export default { test: { setupFiles: ['./suite-setup.mjs'] } };`,
+    );
+    p.write("suite/suite-setup.mjs", `globalThis.fromSuite = 'yes';`);
+    p.write(
+      "suite/rooted.test.js",
+      `import { test, expect } from 'vitest'; test('rooted', () => expect(globalThis.fromSuite).toBe('yes'));`,
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({ type: "module", scripts: { test: "vitest run --root suite" } }),
+    );
+    expect(p.census("suite/rooted.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "rooted", status: "passed" }],
+    });
+  }, 60_000);
+
   it("validates the settled configuration before Vite initializes its caches", () => {
     const p = project("vitest");
     const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
@@ -230,6 +269,27 @@ describe("Vitest runtime census", () => {
       );
       p.write("inject.test.js", `import { test } from 'vitest'; test('inject', () => {});`);
       expect(p.census("inject.test.js")).toMatchObject({
+        state: "unverified",
+        reason: "Vitest caches could not be isolated",
+      });
+      expect(existsSync(marker)).toBe(false);
+    },
+    30_000,
+  );
+
+  it.skipIf(vitestMajor !== 4)(
+    "refuses the native module runner on Vitest 4 before the project server starts",
+    () => {
+      const p = project("vitest");
+      const marker = path.join(p.root, "project-server-started");
+      p.write(
+        "vitest.config.mjs",
+        `import { writeFileSync } from 'node:fs';
+         export default { plugins: [{ name: 'observe', configureServer() { writeFileSync(${JSON.stringify(marker)}, 'server'); }, buildStart() { writeFileSync(${JSON.stringify(marker)}, 'build'); } }],
+           test: { experimental: { viteModuleRunner: false } } };`,
+      );
+      p.write("native.test.js", `import { test } from 'vitest'; test('native', () => {});`);
+      expect(p.census("native.test.js")).toMatchObject({
         state: "unverified",
         reason: "Vitest caches could not be isolated",
       });

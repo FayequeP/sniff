@@ -67,7 +67,7 @@ describe("Vitest 4 cache isolation", () => {
   it("starts only from the configuration it validated, with isolated options", async () => {
     const { runner, scratch } = fakeVitest4(
       "8.4.1",
-      `{ cacheDir: inline.cacheDir + "/vitest", configFile: inline.configFile || undefined, plugins: [], test: {} }`,
+      `{ cacheDir: inline.cacheDir + "/vitest", configFile: inline.configFile || undefined, plugins: [], test: {}, _vitest: globalThis.sniffFake.options }`,
     );
     const { createIsolatedVitest } = await import(helper);
     await expect(createIsolatedVitest(runner, scratch)).rejects.toThrow("started");
