@@ -118,7 +118,8 @@ function scanTasks(task, file, tests, parents = []) {
     const errors = task.result?.errors || [];
     const emptyFile =
       task.filepath === file &&
-      task.containsTest === false &&
+      (task.containsTest === false ||
+        (task.containsTest === undefined && task.tasks?.length === 0)) &&
       errors.length === 1 &&
       errors[0].message === `No test suite found in file ${file}`;
     if (errors.length && !emptyFile) {
