@@ -45,3 +45,25 @@ it("starts a serialized write-token job only after the read-only PR guard", () =
   expect(publish).not.toContain("checks: write");
   expect(publish).not.toContain("checkout@");
 });
+
+it("keeps the default example inline and isolates the opt-in deletion jobs", () => {
+  expect(example("sniff-analysis")).not.toContain("deletions");
+  const workflow = example("sniff-analysis-deletions");
+  const [analysis, rest] = workflow.split("\n  deletions:\n");
+  const [deletions, evidence] = (rest ?? "").split("\n  evidence:\n");
+  expect(analysis).toContain("deletions: separate");
+  expect(analysis).toContain("deletion-findings: ${{ steps.sniff.outputs.deletion-findings }}");
+  for (const [job, name, operation] of [
+    [evidence, "Sniff deletion evidence", "deletion-evidence"],
+    [deletions, "Sniff test deletions", "deletion-gate"],
+  ] as const) {
+    expect(job).toContain(`name: ${name}`);
+    expect(job).toContain("needs: analysis");
+    expect(job).toContain("if: ${{ always() }}");
+    expect(job).toContain("permissions: {}");
+    expect(job).toContain(`operation: ${operation}`);
+    expect(job).toContain("analysis-result: ${{ needs.analysis.result }}");
+    expect(job).not.toContain("checkout@");
+    expect(job).not.toContain("continue-on-error");
+  }
+});
