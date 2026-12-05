@@ -139,16 +139,14 @@ jobs:
       PYTHON_VERSION: "3.14"
     steps: *python_steps
 
-  pytest_compat:
-    name: pytest ${{ matrix.pytest }} compatibility
+  pytest_7_2:
+    name: pytest 7.2.1 compatibility
     needs: changes
     if: *run_full
     runs-on: *linux_runner
-    strategy:
-      fail-fast: false
-      matrix:
-        pytest: ["7.2.1", "7.3.2", "7.4.4", "8.4.2", "9.2.0"]
-    steps:
+    env:
+      PYTEST_VERSION: "7.2.1"
+    steps: &pytest_compat_steps
       - name: Verify PR snapshot
         if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt }}
         run: |
@@ -165,12 +163,48 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: python3 -m pip install 'pytest==${{ matrix.pytest }}'
+      - run: python3 -m pip install "pytest==$PYTEST_VERSION"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm exec vitest run packages/cli/test/census-pytest-compat.test.ts
-      - if: matrix.pytest != '7.3.2'
+      - if: env.PYTEST_VERSION != '7.3.2'
         run: pnpm exec vitest run packages/cli/test/pytest-census.test.ts
+
+  pytest_7_3:
+    name: pytest 7.3.2 compatibility
+    needs: changes
+    if: *run_full
+    runs-on: *linux_runner
+    env:
+      PYTEST_VERSION: "7.3.2"
+    steps: *pytest_compat_steps
+
+  pytest_7_4:
+    name: pytest 7.4.4 compatibility
+    needs: changes
+    if: *run_full
+    runs-on: *linux_runner
+    env:
+      PYTEST_VERSION: "7.4.4"
+    steps: *pytest_compat_steps
+
+  pytest_8_4:
+    name: pytest 8.4.2 compatibility
+    needs: changes
+    if: *run_full
+    runs-on: *linux_runner
+    env:
+      PYTEST_VERSION: "8.4.2"
+    steps: *pytest_compat_steps
+
+  pytest_9_2:
+    name: pytest 9.2.0 compatibility
+    needs: changes
+    if: *run_full
+    runs-on: *linux_runner
+    env:
+      PYTEST_VERSION: "9.2.0"
+    steps: *pytest_compat_steps
 
   slim_no_ps:
     name: Debian slim without ps
