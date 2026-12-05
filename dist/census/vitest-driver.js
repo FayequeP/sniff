@@ -8,7 +8,7 @@ import "../cli/dist/chunk-WX5NAWU6.js";
 import { existsSync as existsSync2, readFileSync as readFileSync2, realpathSync as realpathSync2, writeFileSync } from "node:fs";
 import { createRequire as createRequire2 } from "node:module";
 import { dirname as dirname2, resolve as resolve2 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // ../cli/census/vitest-isolated.mjs
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
@@ -120,14 +120,15 @@ async function createIsolatedVitest5(api, scratch2, viteOptions) {
     throw error;
   }
 }
-async function createIsolatedVitest4({ createVitest }, runner, scratch2, viteOptions) {
+async function createIsolatedVitest4({ createVitest, VitestPlugin, createViteServer }, runner, scratch2, viteOptions) {
   const isolated = insideScratch(scratch2);
-  if (typeof createVitest !== "function") problem();
-  const vite = JSON.parse(
-    readFileSync(createRequire(realpathSync(runner)).resolve("vite/package.json"), "utf8")
-  ).version;
-  const [major, minor] = String(vite).split(".").map(Number);
-  if (!(major > 6 || major === 6 && minor >= 1)) problem();
+  if (typeof createVitest !== "function" || typeof VitestPlugin !== "function" || typeof createViteServer !== "function")
+    problem();
+  const vitePackage = createRequire(realpathSync(runner)).resolve("vite/package.json");
+  const [major, minor] = String(JSON.parse(readFileSync(vitePackage, "utf8")).version).split(".").map(Number);
+  if (!(major > 6 || major === 6 && minor >= 4)) problem();
+  const { mergeConfig, resolveConfig } = await import(pathToFileURL(join(dirname(realpathSync(vitePackage)), "dist/node/index.js")).href);
+  if (typeof mergeConfig !== "function" || typeof resolveConfig !== "function") problem();
   const fsModuleCachePath = join(scratch2, "module-cache");
   const assertIsolatedCache = (config, viteConfig) => {
     if (config?.cache !== false || config.experimental?.fsModuleCache === true || config.experimental?.fsModuleCachePath !== void 0 && !isolated(config.experimental.fsModuleCachePath) || config.experimental?.viteModuleRunner === false || !isolated(viteConfig?.cacheDir) || config.browser?.enabled) {
@@ -136,42 +137,55 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch2, viteOpt
   };
   const loader = configLoader(viteOptions);
   const configured = configFile(viteOptions);
-  const guard = {
-    name: "sniff:census-isolation",
-    enforce: "post",
-    configResolved(config) {
-      const test = config.test ?? {};
-      if (!isolated(config.cacheDir) || config.inlineConfig?.configLoader !== loader || (config.configFile ? resolve(config.configFile) : void 0) !== configured || test.projects !== void 0 || "workspace" in test || test.browser?.enabled || config.plugins.some((plugin) => plugin.configureVitest)) {
-        problem();
-      }
-    }
+  const options = {
+    watch: false,
+    reporters: [],
+    allowOnly: true,
+    includeTaskLocation: true,
+    bail: 0,
+    cache: false,
+    experimental: { fsModuleCache: false, fsModuleCachePath }
   };
-  const vitest2 = await createVitest(
+  const overrides = {
+    ...viteOptions,
+    configLoader: loader,
+    server: { ...viteOptions.server, watch: null },
+    cacheDir: join(scratch2, "vite-cache")
+  };
+  const bootstrapRoot = join(scratch2, "bootstrap");
+  mkdirSync(bootstrapRoot, { recursive: true });
+  const bootstrap = await createVitest(
     "test",
-    {
-      watch: false,
-      reporters: [],
-      allowOnly: true,
-      includeTaskLocation: true,
-      bail: 0,
-      cache: false,
-      experimental: { fsModuleCache: false, fsModuleCachePath },
-      config: configured ?? false
-    },
-    {
-      ...viteOptions,
-      configLoader: loader,
-      server: { ...viteOptions.server, watch: null },
-      cacheDir: join(scratch2, "vite-cache"),
-      plugins: [...viteOptions.plugins ?? [], guard]
-    }
+    { ...options, root: bootstrapRoot, config: false },
+    { ...overrides, configFile: false }
   );
+  const Vitest = bootstrap.constructor;
+  await bootstrap.close();
+  if (typeof Vitest !== "function") problem();
+  const vitest2 = new Vitest("test", structuredClone(options));
   try {
+    const resolved = await resolveConfig(
+      mergeConfig(
+        {
+          configFile: configured ?? false,
+          configLoader: loader,
+          mode: "test",
+          plugins: await VitestPlugin({ ...options, config: configured ?? false }, vitest2)
+        },
+        overrides
+      ),
+      "serve"
+    );
+    const test = resolved.test ?? {};
+    if (!isolated(resolved.cacheDir) || (resolved.configFile ? resolve(resolved.configFile) : void 0) !== configured || test.projects !== void 0 || "workspace" in test || test.browser?.enabled || resolved.plugins.some((plugin) => plugin.configureVitest))
+      problem();
+    const server = await createViteServer(resolved);
+    if (server.config !== resolved || vitest2.vite?.config !== resolved) problem();
+    if (vitest2.config.api?.port) await server.listen();
     if (vitest2.config.experimental?.fsModuleCachePath !== void 0 && resolve(vitest2.config.experimental.fsModuleCachePath) !== fsModuleCachePath)
       problem();
     assertIsolatedCache(vitest2.config, vitest2.vite.config);
-    if (vitest2.projects.length !== 1 || vitest2.projects[0].vite !== vitest2.vite || !vitest2.vite.config.plugins.includes(guard))
-      problem();
+    if (vitest2.projects.length !== 1 || vitest2.projects[0].vite !== vitest2.vite) problem();
     for (const project of vitest2.projects) assertIsolatedCache(project.config, project.vite.config);
     return vitest2;
   } catch (error) {
@@ -183,6 +197,9 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch2, viteOpt
 
 // ../cli/census/vitest-driver.mjs
 var input = JSON.parse(process.env.SNIFF_CENSUS_INPUT);
+var vitest4 = /^4\./.test(
+  String((await import(pathToFileURL2(input.runner).href).catch(() => ({}))).version)
+);
 var setup = fileURLToPath(new URL("./vitest-setup.mjs", import.meta.url));
 var scratch = dirname2(input.output);
 var focusMessage = "[Vitest] Unexpected .only modifier.";
@@ -248,7 +265,7 @@ function scanTasks(task, file, tests, parents = []) {
   const names = isFile ? parents : [...parents, task.name];
   if (task.type === "suite") {
     const errors = task.result?.errors || [];
-    const emptyFile = task.filepath === file && (task.containsTest === false || task.containsTest === void 0 && task.tasks?.length === 0) && errors.length === 1 && errors[0].message === `No test suite found in file ${file}`;
+    const emptyFile = task.filepath === file && (task.containsTest === false || vitest4 && task.containsTest === void 0 && task.tasks?.length === 0) && errors.length === 1 && errors[0].message === `No test suite found in file ${file}`;
     if (errors.length && !emptyFile) {
       const failedSuiteHook = Object.entries(task.result?.hooks || {}).some(
         ([name, state]) => (name === "beforeAll" || name === "afterAll") && state !== "pass"
@@ -364,7 +381,7 @@ try {
       attributableProjects.add(project);
     config.setupFiles.unshift(setup);
   }
-  await (typeof vitest.standalone === "function" ? vitest.standalone() : vitest.init());
+  await (vitest4 && typeof vitest.standalone !== "function" ? vitest.init() : vitest.standalone());
   const all = await vitest.globTestSpecifications();
   const wanted = new Set(input.files);
   const specifications = all.filter((spec) => wanted.has(spec.moduleId));
@@ -380,7 +397,7 @@ try {
   const run = await vitest.runTestSpecifications(specifications);
   if (run.unhandledErrors?.length) problem2("Vitest reported an unhandled error");
   const files = vitest.state.getFiles();
-  const unmarkedFocus = files.every((file) => file.containsOnly === void 0);
+  const unmarkedFocus = vitest4 && files.every((file) => file.containsOnly === void 0);
   if (files.length !== wanted.size || new Set(files.map((file) => file.filepath)).size !== wanted.size || files.some(
     (file) => !wanted.has(file.filepath) || !unmarkedFocus && typeof file.containsOnly !== "boolean"
   )) {
