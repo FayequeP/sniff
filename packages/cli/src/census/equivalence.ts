@@ -48,12 +48,13 @@ function compareGroup(
     }
   }
   let result: "count" | "ambiguous" | null = null;
+  const known = (tests: Comparable[]) =>
+    tests.flatMap((test) => (test.assertions === null ? [] : [test.assertions]));
   for (const [ours, theirs] of buckets.values()) {
     if (ours.length !== theirs.length) return "status";
-    const counts = [...ours, ...theirs].flatMap((test) =>
-      test.assertions === null ? [] : [test.assertions],
-    );
-    if (new Set(counts).size <= 1) continue;
+    const left = known(ours);
+    const right = known(theirs);
+    if (!left.length || !right.length || new Set([...left, ...right]).size <= 1) continue;
     if (ours.length === 1) result = "count";
     else result ??= "ambiguous";
   }
