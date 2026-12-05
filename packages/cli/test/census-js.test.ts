@@ -231,6 +231,48 @@ describe("Vitest runtime census", () => {
     });
   }, 60_000);
 
+  it("loads the same explicit ./ config as the Vitest CLI when config names repeat", () => {
+    const p = project("vitest");
+    const marker = path.join(p.root, "parent-config-loaded");
+    writeFileSync(
+      path.join(p.root, "packages", "vitest.config.mjs"),
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'yes'); export default { test: { env: { FROM: 'parent' } } };`,
+    );
+    p.write("vitest.config.mjs", `export default { test: { env: { FROM: 'cwd' } } };`);
+    p.write("suite/vitest.config.mjs", `export default { test: { env: { FROM: 'suite' } } };`);
+    p.write(
+      "local.test.js",
+      `import { test, expect } from 'vitest'; test('local', () => expect(process.env.FROM).toBe('cwd'));`,
+    );
+    p.write(
+      "suite/rooted.test.js",
+      `import { test, expect } from 'vitest'; test('rooted', () => expect(process.env.FROM).toBe('suite'));`,
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --root suite --config ./vitest.config.mjs" },
+      }),
+    );
+    expect(p.census("suite/rooted.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "rooted", status: "passed" }],
+    });
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --config ./vitest.config.mjs" },
+      }),
+    );
+    expect(p.census("local.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "local", status: "passed" }],
+    });
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
+
   it("validates the settled configuration before Vite initializes its caches", () => {
     const p = project("vitest");
     const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
