@@ -40,11 +40,7 @@ async function runHook(argv) {
   if (mode !== void 0 && mode !== "fast" && mode !== "full") {
     throw new Error("Invalid hook mode");
   }
-<<<<<<<< HEAD:dist/cli/dist/chunk-EETZLEZJ.js
-  const { runCheck } = await import("./chunk-MG75HECV.js");
-========
-  const { runCheck } = await import("./chunk-M44Y3SB3.js");
->>>>>>>> origin/main:dist/cli/dist/chunk-4NAS6R7T.js
+  const { runCheck } = await import("./chunk-7QYJA3CJ.js");
   const verdict = runCheck({
     cwd: process.cwd(),
     base: values.base,
