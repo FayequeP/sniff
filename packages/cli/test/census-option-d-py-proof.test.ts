@@ -386,6 +386,30 @@ def test_sibling():
       }
     });
 
+    it.each([false, true])(
+      "blocks a loss when a sibling constant assertion is rewritten: %s",
+      (rewrite) => {
+        const count =
+          "def test_count():\n    value = 2\n    assert value == 2\n    assert value > 0\n";
+        const sibling = "def test_sibling():\n    v = 1\n    assert 2 + 2 == 4\n";
+        const changed = rewrite ? sibling.replace("assert 2 + 2 == 4", "assert 2 + 2") : sibling;
+        const project = proof(`${count}\n${sibling}`, `${remove(count)}\n${changed}`);
+        expect(project.losses).toEqual([expected("test_count")]);
+        const verdict = runCheck({ cwd: project.repo.dir, base: project.base, mutation: false });
+        expect(verdict.status).toBe("fail");
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "assertions_removed",
+            severity: "error",
+            test: "test_count",
+          }),
+        );
+        expect(verdict.weakening).not.toContainEqual(
+          expect.objectContaining({ rule: "assertion_loosened" }),
+        );
+      },
+    );
+
     it.each(["same file", "separate files"] as const)(
       "keeps a loss advisory when a changed sibling has shared side effects (%s)",
       (layout) => {
