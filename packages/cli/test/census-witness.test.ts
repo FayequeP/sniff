@@ -399,6 +399,34 @@ describe("native comparison", () => {
     );
   });
 
+  it("pairs class-validator's repeated titles when only the native side reports counts", () => {
+    const loop = (line: number, title: string, counts: (number | null)[]) =>
+      counts.map((count) => census("passed", line, count, title));
+    const invalid = [6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7];
+    const errors = [30, 30, 30, 30, 35, 35, 35, 35, 35, 35, 35, 35, 35];
+    const masked = (counts: number[]) => counts.map(() => null);
+    const ours = [
+      census("passed", 3176, null, "should return error object with proper data"),
+      census("passed", 3181, null, "should return error object with proper data"),
+      ...loop(3445, "should fail if validator.validate said that its invalid", masked(invalid)),
+      ...loop(3454, "should return error object with proper data", masked(errors)),
+    ];
+    const theirs = [
+      census("passed", 3176, 10, "should return error object with proper data"),
+      census("passed", 3181, 10, "should return error object with proper data"),
+      ...loop(3445, "should fail if validator.validate said that its invalid", invalid),
+      ...loop(3454, "should return error object with proper data", errors),
+    ];
+    expect(compareNative(["a.test.js"], ours, observed(theirs))).toBeNull();
+    const counted = loop(3445, "invalid", invalid);
+    expect(compareNative(["a.test.js"], counted, observed(counted))).toContain(
+      "1 repeated test title in a.test.js could not be matched unambiguously",
+    );
+    const partly = loop(3445, "invalid", [6, ...masked(invalid).slice(1)]);
+    expect(
+      compareNative(["a.test.js"], partly, observed(loop(3445, "invalid", invalid))),
+    ).toContain("could not be matched unambiguously");
+  });
   it("refuses missing, repeated or broken files and unexplained command failures", () => {
     const ours = [census("passed")];
     expect(compareNative(["a.test.js"], ours, observed(ours, { files: new Map() }))).toContain(
