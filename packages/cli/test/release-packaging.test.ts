@@ -50,6 +50,7 @@ it("packs the release CLI and its runtime helpers", () => {
       "census/vitest-isolated.mjs",
       "census/vitest-setup.mjs",
       "py/sniff_census.py",
+      "py/sniff_census_child.py",
       "py/sniff_mutmut.py",
       "py/sniff_pyscan.py",
     ]),
