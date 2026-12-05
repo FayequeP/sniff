@@ -497,6 +497,49 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
       mocha({ tests: [entry("s one", 1)], passes: [entry("s one", 1)], pending: [], failures: [] }),
     ).toEqual({ reason: "a mocha run started by the project's test command retried a test" });
   }, 60_000);
+
+  it("keeps the command's output and witness evidence only when diagnostics are requested", () => {
+    const root = project();
+    const diagnostics = path.join(temp("sniff-witness-diagnostics-"), "run");
+    const result = withEnv({ FAKE_TESTS: "[]", FAKE_EXIT: "0" }, () =>
+      runNativeTests({ root, cwd: root, runner: "jest", diagnostics }),
+    );
+    expect(result).toMatchObject({ exit: 0 });
+    expect(readFileSync(path.join(diagnostics, "stdout.log"), "utf8")).toContain("--outputFile=");
+    expect(readdirSync(path.join(diagnostics, "witness")).sort()).toEqual([
+      expect.stringMatching(/^jest-\d+\.json$/),
+      "witness.log",
+    ]);
+    expect(JSON.parse(readFileSync(path.join(diagnostics, "command.json"), "utf8"))).toMatchObject({
+      command: "npm test",
+      status: 0,
+      signal: null,
+      error: null,
+    });
+  }, 60_000);
+
+  it("runs pnpm without its pre-run dependency install", () => {
+    const root = project();
+    rmSync(path.join(root, "package-lock.json"));
+    writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const bin = temp("sniff-witness-bin-");
+    const log = path.join(bin, "env.log");
+    writeFileSync(
+      path.join(bin, "pnpm"),
+      '#!/bin/sh\necho "$pnpm_config_verify_deps_before_run" > "$SHIM_LOG"\nexec node node_modules/jest/bin/jest.js\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      path.join(bin, "pnpm.cmd"),
+      '@echo %pnpm_config_verify_deps_before_run%> "%SHIM_LOG%"\r\n@node node_modules\\jest\\bin\\jest.js\r\n',
+    );
+    const result = native(root, [report(root, "a.test.js", [passing("one", 2)])], {
+      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+      SHIM_LOG: log,
+    });
+    expect(result).toMatchObject({ files: new Map([["a.test.js", 1]]), exit: 0 });
+    expect(readFileSync(log, "utf8").trim()).toBe("false");
+  }, 60_000);
 });
 
 describe("native comparison", () => {

@@ -8,9 +8,15 @@ import { liveNodeModules } from "../workspace.js";
 const DEPTH = 4;
 const LIMIT = 100_000;
 
-export function fingerprintCheckout(root: string, budget?: RunBudget): string | null {
+export function fingerprintCheckout(
+  root: string,
+  budget?: RunBudget,
+  record?: Map<string, string>,
+): string | null {
   const hash = createHash("sha256");
-  hash.update(git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all"], budget));
+  const status = git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all"], budget);
+  hash.update(status);
+  record?.set("git status", status.split("\0").filter(Boolean).join("\n"));
   let entries = 0;
   const walk = (dir: string, depth: number): boolean => {
     let names: string[];
@@ -25,7 +31,9 @@ export function fingerprintCheckout(root: string, budget?: RunBudget): string | 
       const path = join(dir, name);
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat) continue;
-      hash.update(`${path}\0${stat.mode}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}\0`);
+      const entry = `${stat.mode}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}`;
+      hash.update(`${path}\0${entry}\0`);
+      record?.set(path, entry.replaceAll("\0", " "));
       if (stat.isDirectory() && depth < DEPTH && !walk(path, depth + 1)) return false;
     }
     return true;
