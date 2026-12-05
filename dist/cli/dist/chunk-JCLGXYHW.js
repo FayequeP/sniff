@@ -295,7 +295,16 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
 }
 
 // ../cli/src/census/index.ts
-import { existsSync as existsSync8, mkdtempSync as mkdtempSync7, readdirSync as readdirSync6, readFileSync as readFileSync9, realpathSync as realpathSync7, rmSync as rmSync7 } from "node:fs";
+import {
+  existsSync as existsSync8,
+  mkdirSync as mkdirSync3,
+  mkdtempSync as mkdtempSync7,
+  readdirSync as readdirSync6,
+  readFileSync as readFileSync9,
+  realpathSync as realpathSync7,
+  rmSync as rmSync7,
+  writeFileSync as writeFileSync3
+} from "node:fs";
 import { createRequire as createRequire5 } from "node:module";
 import { tmpdir as tmpdir7 } from "node:os";
 import { dirname as dirname5, isAbsolute as isAbsolute5, join as join7, posix, relative as relative5, sep as sep5 } from "node:path";
@@ -2556,7 +2565,19 @@ function runMochaCensus(request) {
 }
 
 // ../cli/src/census/native.ts
-import { existsSync as existsSync6, mkdtempSync as mkdtempSync5, readdirSync as readdirSync4, readFileSync as readFileSync7, realpathSync as realpathSync5, rmSync as rmSync5 } from "node:fs";
+import {
+  closeSync,
+  cpSync,
+  existsSync as existsSync6,
+  mkdirSync as mkdirSync2,
+  mkdtempSync as mkdtempSync5,
+  openSync,
+  readdirSync as readdirSync4,
+  readFileSync as readFileSync7,
+  realpathSync as realpathSync5,
+  rmSync as rmSync5,
+  writeFileSync as writeFileSync2
+} from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
 import path3 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -2643,7 +2664,7 @@ function sliceBudget(budget, share) {
   if (remaining <= 0) budget.check();
   return new RunBudget(Math.max(remaining * share, 1 / 6e4));
 }
-function launchEnvironment(directory) {
+function launchEnvironment(directory, manager) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (/^npm_(?:lifecycle_|package_)|^npm_command$|^SNIFF_WITNESS_/i.test(key)) continue;
@@ -2652,6 +2673,7 @@ function launchEnvironment(directory) {
   const preload = `--require "${PRELOAD.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   env.NODE_OPTIONS = [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" ");
   env.SNIFF_WITNESS_DIR = directory;
+  if (manager === "pnpm") env.pnpm_config_verify_deps_before_run = "false";
   return env;
 }
 function relativeFile(roots, file) {
@@ -2752,6 +2774,8 @@ function runNativeTests(request) {
   const manager = packageManager(request.root, request.cwd);
   if (manager !== "npm" && manager !== "pnpm") return { reason: manager };
   const directory = mkdtempSync5(path3.join(tmpdir5(), "sniff-witness-"));
+  const output = request.diagnostics ? openOutput(request.diagnostics) : void 0;
+  const record = { command: `${manager} test`, cwd: request.cwd };
   let expired;
   try {
     const budget = sliceBudget(request.budget, 0.25);
@@ -2763,9 +2787,9 @@ function runNativeTests(request) {
         windows ? [] : ["test"],
         {
           cwd: request.cwd,
-          env: launchEnvironment(directory),
+          env: launchEnvironment(directory, manager),
           encoding: "utf8",
-          stdio: ["ignore", "ignore", "ignore"],
+          stdio: ["ignore", output?.[0] ?? "ignore", output?.[1] ?? "ignore"],
           shell: windows,
           timeout: budget ? void 0 : 18e5,
           killSignal: "SIGKILL"
@@ -2774,9 +2798,15 @@ function runNativeTests(request) {
       );
     } catch (error) {
       if (!(error instanceof BudgetExceeded)) throw error;
+      record.timedOut = true;
       request.budget?.check();
       return { reason: "the project's test command did not finish within Sniff's time budget" };
     }
+    Object.assign(record, {
+      status: result.status,
+      signal: result.signal,
+      error: result.error?.message ?? null
+    });
     if (result.error)
       return { reason: `the project's test command could not run (${manager} test)` };
     if (result.signal) return { reason: "the project's test command was stopped by a signal" };
@@ -2789,7 +2819,28 @@ function runNativeTests(request) {
     if (error instanceof BudgetExceeded) expired = error;
     throw error;
   } finally {
+    if (output) for (const fd of output) closeSync(fd);
+    if (request.diagnostics) keepEvidence(request.diagnostics, directory, record);
     removeDirectory(directory, expired);
+  }
+}
+function openOutput(diagnostics) {
+  try {
+    mkdirSync2(diagnostics, { recursive: true });
+    return [
+      openSync(path3.join(diagnostics, "stdout.log"), "w"),
+      openSync(path3.join(diagnostics, "stderr.log"), "w")
+    ];
+  } catch {
+    return void 0;
+  }
+}
+function keepEvidence(diagnostics, directory, record) {
+  try {
+    cpSync(directory, path3.join(diagnostics, "witness"), { recursive: true });
+    writeFileSync2(path3.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}
+`);
+  } catch {
   }
 }
 function removeDirectory(directory, expired) {
@@ -2945,9 +2996,11 @@ import { lstatSync as lstatSync5, readdirSync as readdirSync5 } from "node:fs";
 import { join as join6 } from "node:path";
 var DEPTH = 4;
 var LIMIT = 1e5;
-function fingerprintCheckout(root, budget) {
+function fingerprintCheckout(root, budget, record) {
   const hash = createHash2("sha256");
-  hash.update(git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all"], budget));
+  const status = git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all"], budget);
+  hash.update(status);
+  record?.set("git status", status.split("\0").filter(Boolean).join("\n"));
   let entries = 0;
   const walk = (dir, depth) => {
     let names;
@@ -2962,7 +3015,9 @@ function fingerprintCheckout(root, budget) {
       const path4 = join6(dir, name);
       const stat = lstatSync5(path4, { throwIfNoEntry: false });
       if (!stat) continue;
-      hash.update(`${path4}\0${stat.mode}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}\0`);
+      const entry = `${stat.mode}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}`;
+      hash.update(`${path4}\0${entry}\0`);
+      record?.set(path4, entry.replaceAll("\0", " "));
       if (stat.isDirectory() && depth < DEPTH && !walk(path4, depth + 1)) return false;
     }
     return true;
@@ -3132,7 +3187,8 @@ function runCensus(options2) {
           { at: baseAt, side: baseSide },
           { at: headAt, side: headSide }
         ],
-        options2.budget
+        options2.budget,
+        options2.witnessDiagnostics ?? (process.env.SNIFF_WITNESS_DIAGNOSTICS || void 0)
       );
       const {
         evidence: base,
@@ -3743,9 +3799,10 @@ function unverify(run2, reason) {
   run2.unverified = [...run2.unverified ?? [], reason];
   run2.reason = [run2.reason, reason].filter(Boolean).join("; ");
 }
-function witnessSides(liveRoot, sides, budget) {
+function witnessSides(liveRoot, sides, budget, diagnostics) {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
-  let before = fingerprintCheckout(liveRoot, budget);
+  let entries = diagnostics ? /* @__PURE__ */ new Map() : void 0;
+  let before = fingerprintCheckout(liveRoot, budget, entries);
   if (before === null) {
     for (const { side } of sides)
       if (side.witnesses.length)
@@ -3755,18 +3812,33 @@ function witnessSides(liveRoot, sides, budget) {
         );
     return;
   }
-  for (const { at, side } of sides) {
+  let run2 = 0;
+  for (const [index, { at, side }] of sides.entries()) {
+    const label = sides.length === 2 ? index === 0 ? "base" : "head" : String(index);
     for (const group of side.witnesses) {
+      const directory = diagnostics ? join7(diagnostics, `${++run2}-${label}-${group.runner}`) : void 0;
       const native = runNativeTests({
         root: at.root,
         cwd: group.cwd,
         runner: group.runner,
-        budget
+        budget,
+        diagnostics: directory
       });
       const reason = "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
+      if (directory)
+        keepDiagnostic(join7(directory, "result.json"), {
+          side: label,
+          runner: group.runner,
+          cwd: relative5(at.root, group.cwd) || ".",
+          files: group.files,
+          reason
+        });
       if (reason) unverify(side.evidence, `${group.runner}: ${reason}`);
     }
-    const after = fingerprintCheckout(liveRoot, budget);
+    const next = diagnostics ? /* @__PURE__ */ new Map() : void 0;
+    const after = fingerprintCheckout(liveRoot, budget, next);
+    if (diagnostics && entries && next && after !== before)
+      keepDiagnostic(join7(diagnostics, `guard-${label}.json`), fingerprintDiff(entries, next));
     if (after === null || after !== before) {
       const reason = after === null ? "the checkout's dependencies are too large for Sniff to guard the project's test command" : "the project's test command changed files outside Sniff's snapshot";
       for (const { side: other } of sides)
@@ -3774,6 +3846,23 @@ function witnessSides(liveRoot, sides, budget) {
       return;
     }
     before = after;
+    entries = next;
+  }
+}
+function fingerprintDiff(before, after) {
+  const changed = [...after].filter(([path4, entry]) => before.has(path4) && before.get(path4) !== entry).map(([path4, entry]) => ({ path: path4, before: before.get(path4), after: entry }));
+  return {
+    added: [...after.keys()].filter((path4) => !before.has(path4)),
+    removed: [...before.keys()].filter((path4) => !after.has(path4)),
+    changed
+  };
+}
+function keepDiagnostic(file, value) {
+  try {
+    mkdirSync3(dirname5(file), { recursive: true });
+    writeFileSync3(file, `${JSON.stringify(value, null, 2)}
+`);
+  } catch {
   }
 }
 function discoverJsFiles(at, cwd, runner, files, budget, originRoot, equivalence = "off") {
@@ -3995,7 +4084,7 @@ function inside3(root, path4) {
 }
 
 // ../cli/src/engines/mutmut.ts
-import { lstatSync as lstatSync6, mkdirSync as mkdirSync2, realpathSync as realpathSync8, renameSync, rmSync as rmSync8 } from "node:fs";
+import { lstatSync as lstatSync6, mkdirSync as mkdirSync4, realpathSync as realpathSync8, renameSync, rmSync as rmSync8 } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isAbsolute as isAbsolute6, join as join8, relative as relative6 } from "node:path";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
@@ -4131,7 +4220,7 @@ ${tail(probe)}`);
       renameSync(mutants, backup);
       backedUp = true;
     }
-    mkdirSync2(mutants);
+    mkdirSync4(mutants);
     const stat = lstatSync6(mutants);
     owned = { dev: stat.dev, ino: stat.ino };
     const run2 = spawnWithBudget(
@@ -4436,7 +4525,8 @@ function runCheck(options2) {
         matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : void 0,
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : void 0,
         budget,
-        equivalence: options2.equivalence
+        equivalence: options2.equivalence,
+        witnessDiagnostics: options2.witnessDiagnostics
       });
       if (!census) {
         uncollected = diff.files.filter(

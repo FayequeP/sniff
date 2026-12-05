@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runCheck } from "../src/check.js";
 import { run } from "../src/main.js";
@@ -22,6 +23,11 @@ describe("sniff check --equivalence", () => {
         await run(["check", ...args]).catch(() => undefined);
         expect(vi.mocked(runCheck).mock.calls[0]?.[0]).toMatchObject({ equivalence: expected });
       }
+      vi.mocked(runCheck).mockClear();
+      await run(["check", "--witness-diagnostics", "witness-out"]).catch(() => undefined);
+      expect(vi.mocked(runCheck).mock.calls[0]?.[0]).toMatchObject({
+        witnessDiagnostics: resolve("witness-out"),
+      });
     } finally {
       write.mockRestore();
       error.mockRestore();
