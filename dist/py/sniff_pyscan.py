@@ -493,7 +493,7 @@ class ProofSnapshot:
                 data = self.git("show", f"{revision}:{path}")
             else:
                 root = os.path.realpath(self.config["root"])
-                full = os.path.join(root, path)
+                full = os.path.join(root, *path.split("/"))
                 if os.path.realpath(full) != full or not stat.S_ISREG(os.lstat(full).st_mode):
                     raise ValueError("not a regular source file")
                 with open(full, "rb") as file:
