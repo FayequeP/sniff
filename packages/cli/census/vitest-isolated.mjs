@@ -15,21 +15,24 @@ function insideScratch(scratch) {
   };
 }
 
-function configFile(viteOptions) {
+function configFile(viteOptions, cliOptions) {
   const files = ["vitest.config", "vite.config"].flatMap((name) =>
     [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`),
   );
+  const root = resolve(cliOptions.root ?? ".");
   return typeof viteOptions.configFile === "string"
     ? resolve(viteOptions.configFile)
     : viteOptions.configFile === false
       ? undefined
-      : files.map((file) => resolve(file)).find(existsSync);
+      : typeof cliOptions.config === "string"
+        ? resolve(root, cliOptions.config)
+        : files.map((file) => resolve(root, file)).find(existsSync);
 }
 
-function configLoader(viteOptions) {
+function configLoader(viteOptions, cliOptions) {
   let loader = viteOptions.configLoader;
   if (loader === undefined) {
-    const configured = configFile(viteOptions);
+    const configured = configFile(viteOptions, cliOptions);
     let commonjs = Boolean(configured && /\.(?:cjs|cts)$/.test(configured));
     if (configured?.endsWith(".js")) {
       commonjs = true;
@@ -51,15 +54,15 @@ function configLoader(viteOptions) {
   return loader;
 }
 
-export async function createIsolatedVitest(runner, scratch, viteOptions = {}) {
+export async function createIsolatedVitest(runner, scratch, viteOptions = {}, cliOptions = {}) {
   if (!isAbsolute(scratch)) problem();
   const api = await import(pathToFileURL(runner).href);
   if (typeof api.version === "string" && /^4\./.test(api.version))
-    return createIsolatedVitest4(api, runner, scratch, viteOptions);
-  return createIsolatedVitest5(api, scratch, viteOptions);
+    return createIsolatedVitest4(api, runner, scratch, viteOptions, cliOptions);
+  return createIsolatedVitest5(api, scratch, viteOptions, cliOptions);
 }
 
-async function createIsolatedVitest5(api, scratch, viteOptions) {
+async function createIsolatedVitest5(api, scratch, viteOptions, cliOptions) {
   const isolated = insideScratch(scratch);
   const assertIsolatedCache = (config, viteConfig) => {
     if (
@@ -82,6 +85,7 @@ async function createIsolatedVitest5(api, scratch, viteOptions) {
     problem();
   }
   const options = {
+    ...cliOptions,
     watch: false,
     reporters: [],
     allowOnly: true,
@@ -91,7 +95,7 @@ async function createIsolatedVitest5(api, scratch, viteOptions) {
     fsModuleCache: false,
     fsModuleCachePath: join(scratch, "module-cache"),
   };
-  const loader = configLoader(viteOptions);
+  const loader = configLoader(viteOptions, cliOptions);
   const overrides = {
     ...viteOptions,
     configLoader: loader,
@@ -137,6 +141,7 @@ async function createIsolatedVitest4(
   runner,
   scratch,
   viteOptions,
+  cliOptions,
 ) {
   const isolated = insideScratch(scratch);
   if (
@@ -168,9 +173,10 @@ async function createIsolatedVitest4(
       problem();
     }
   };
-  const loader = configLoader(viteOptions);
-  const configured = configFile(viteOptions);
+  const loader = configLoader(viteOptions, cliOptions);
+  const configured = configFile(viteOptions, cliOptions);
   const options = {
+    ...cliOptions,
     watch: false,
     reporters: [],
     allowOnly: true,
@@ -205,7 +211,7 @@ async function createIsolatedVitest4(
           mode: "test",
           plugins: await VitestPlugin({ ...options, config: configured ?? false }, vitest),
         },
-        overrides,
+        mergeConfig(overrides, { root: options.root }),
       ),
       "serve",
     );

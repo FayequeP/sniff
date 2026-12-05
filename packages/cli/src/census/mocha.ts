@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
+import { isPlainScript, resolveTestScript } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const mochaReport = z.object({
@@ -65,22 +66,24 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
   const manifest = z
     .object({
       mocha: z.unknown().optional(),
-      scripts: z
-        .object({
-          test: z.string().optional(),
-          pretest: z.unknown().optional(),
-          posttest: z.unknown().optional(),
-        })
-        .optional(),
+      scripts: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(JSON.parse(readFileSync(manifestPath, "utf8")));
-  if (
-    manifest.mocha !== undefined ||
-    manifest.scripts?.test?.trim() !== "mocha" ||
-    manifest.scripts?.pretest !== undefined ||
-    manifest.scripts?.posttest !== undefined
-  ) {
-    throw new Error("Mocha configuration or test script cannot be verified");
+  if (manifest.mocha !== undefined) {
+    throw new Error("Mocha configuration in package.json cannot be verified");
+  }
+  if (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined) {
+    throw new Error("Mocha pretest or posttest scripts cannot be verified");
+  }
+  const script = resolveTestScript(manifest.scripts);
+  if (!script) throw new Error("The project has no Mocha test script");
+  if ("reason" in script) throw new Error(script.reason);
+  if (script.runner !== "mocha")
+    throw new Error(`The test script runs ${script.runner}, not mocha.`);
+  if (!isPlainScript(script)) {
+    throw new Error(
+      "The Mocha test script selects files or options Sniff's Mocha census does not model",
+    );
   }
   for (const start of [cwd, ...(originRoot ? [dirname(realpathSync(originRoot))] : [])]) {
     for (let dir = start; ; dir = dirname(dir)) {

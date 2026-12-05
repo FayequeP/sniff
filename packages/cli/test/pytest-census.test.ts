@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runPytestCensus } from "../src/census/pytest.js";
@@ -527,15 +527,52 @@ def test_rewritten():
     expect(run()).toMatchObject({ state: "unverified", reason: expect.stringMatching(/thread/) });
   });
 
-  it("fails closed when a test starts a subprocess", () => {
+  it("keeps the run verified but drops assertion counts for a test that starts a subprocess", () => {
     setup(
-      "import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, '-c', 'assert True'], check=True)\n",
+      "import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, '-c', 'assert True'], check=True)\n    assert True\n\ndef test_plain():\n    assert True\n",
     );
     expect(run()).toMatchObject({
-      state: "unverified",
-      reason: expect.stringMatching(/subprocess/),
+      state: "ok",
+      reason: expect.stringMatching(/assertions in subprocesses cannot be instrumented/),
+      tests: [
+        { name: "test_child", status: "passed", assertions: null },
+        { name: "test_plain", status: "passed", assertions: 1 },
+      ],
     });
   });
+
+  it("keeps per-call profiling cost independent of library call volume and stack depth", () => {
+    const library = mkdtempSync(join(tmpdir(), "sniff-census-deep-library-"));
+    writeFileSync(
+      join(library, "deep_library.py"),
+      "def leaf(value):\n    return value\n\ndef descend(depth, calls):\n    if depth:\n        return descend(depth - 1, calls)\n    return sum(leaf(1) for _ in range(calls))\n",
+    );
+    const timed = (depth: number, calls: number) => {
+      setup(`import sys
+sys.path.insert(0, ${JSON.stringify(library)})
+from deep_library import descend
+
+def test_deep():
+    assert descend(${depth}, ${calls}) == ${calls}
+`);
+      const started = performance.now();
+      const result = run();
+      const elapsed = performance.now() - started;
+      rmSync(root, { recursive: true, force: true });
+      expect(result, result.reason ?? "").toMatchObject({
+        state: "ok",
+        tests: [{ name: "test_deep", status: "passed", assertions: 1 }],
+      });
+      return elapsed;
+    };
+    try {
+      const light = timed(1, 1);
+      const heavy = timed(150, 64_000);
+      expect(heavy - light, `light ${light} ms, heavy ${heavy} ms`).toBeLessThan(10_000);
+    } finally {
+      rmSync(library, { recursive: true, force: true });
+    }
+  }, 300_000);
 
   it.each(["fork", "spawn"])(
     "fails closed when collection warms a %s process pool used by a test",
@@ -654,7 +691,53 @@ def test_plain():
     }
   });
 
-  it("reuses the original project virtualenv but rejects editable code imported from the dirty checkout", (context) => {
+  it("fails the run when a test's subprocess can import from the original checkout", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    for (const side of ["original", "snapshot"]) {
+      projectFile(`${side}/src/app_settings.py`, "MODE = 'standard'\n");
+    }
+    projectFile("addons/app_settings.py", "MODE = 'compat'\n");
+    projectFile("snapshot/pytest.ini", "[pytest]\n");
+    projectFile(
+      "snapshot/test_feature.py",
+      `import subprocess, sys
+
+import pytest
+
+
+def test_feature():
+    mode = subprocess.check_output([sys.executable, "-c", "from app_settings import MODE; print(MODE)"], text=True).strip()
+    if mode == "compat":
+        pytest.skip("not available with compat settings")
+    assert mode == "standard"
+`,
+    );
+    const census = (source: string) => {
+      const previous = process.env.PYTHONPATH;
+      process.env.PYTHONPATH = [join(root, "addons"), join(root, source)].join(delimiter);
+      try {
+        return runPytestCensus({
+          root: join(root, "snapshot"),
+          cwd: join(root, "snapshot"),
+          originRoot: join(root, "original"),
+          files: ["test_feature.py"],
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PYTHONPATH;
+        else process.env.PYTHONPATH = previous;
+      }
+    };
+    expect(census("snapshot/src")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "test_feature", status: "skipped" }],
+    });
+    expect(census("original/src")).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+    });
+  });
+
+  it("imports an editable install from the snapshot and rejects code only the dirty checkout has", (context) => {
     root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
     const origin = join(root, "original");
     const snapshot = join(root, "snapshot");
@@ -718,6 +801,25 @@ def test_plain():
       "snapshot/project/tests/test_example.py",
       'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
     );
+    expect(runPytestCensus(request)).toMatchObject({
+      state: "ok",
+      tests: [{ name: "test_snapshot", status: "passed", assertions: 1 }],
+    });
+
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, "-c", "import census_editable; assert census_editable.VALUE == \'snapshot\'"], check=True)\n',
+    );
+    expect(runPytestCensus(request)).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+    });
+
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
+    );
+    rmSync(join(snapshotProject, "src"), { recursive: true, force: true });
     expect(runPytestCensus(request)).toMatchObject({
       state: "unverified",
       reason: expect.stringMatching(/original checkout/),

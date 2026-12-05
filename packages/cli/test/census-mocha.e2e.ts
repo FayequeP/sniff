@@ -278,6 +278,49 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     }
   });
 
+  it.each([
+    ["npm exec -- mocha", {}],
+    ["npm run unit", { unit: "mocha" }],
+    ["pnpm unit", { unit: "mocha" }],
+  ])("fails closed when %s launches Mocha through a package manager", (test, scripts) => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.scripts = { ...manifest.scripts, ...scripts, test };
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+  });
+
+  // Documented limit (README, "Test scripts"): Sniff runs the selected runner under its own
+  // modeled environment and does not reproduce npm configuration such as omit=dev, which makes
+  // native npm set NODE_ENV=production. The census still reports this direct Mocha script as ok.
+  it("does not model npm's omit=dev environment for a direct Mocha script", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write("project/.npmrc", "omit=dev\n");
+        repo.write(
+          "project/test/profile.js",
+          '(process.env.NODE_ENV === "production" ? it.skip : it)("development profile", function () {});\n',
+        );
+      },
+      after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),
+    });
+    const native = spawnSync("npm", ["test"], {
+      cwd: join(fixture.repo.dir, "project"),
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(native.status, native.stderr).toBe(0);
+    expect(native.stdout).toContain("- development profile");
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({ census: { base: { state: "ok" }, head: { state: "ok" } } });
+    expect(caseIn(verdict, "head", "development profile")).toMatchObject({ status: "passed" });
+  });
+
   it.each(["pretest", "posttest"] as const)(
     "treats a changed %s lifecycle script as runner configuration",
     (script) => {

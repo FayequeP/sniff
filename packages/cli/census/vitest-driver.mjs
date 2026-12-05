@@ -233,26 +233,37 @@ function scanFocus(task, file, focused, parents = []) {
 }
 
 try {
-  const configFile = ["vitest.config", "vite.config"]
-    .flatMap((name) =>
-      [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => resolve(`${name}${ext}`)),
-    )
-    .find(existsSync);
+  const options = input.options ?? {};
+  const root = resolve(options.root ?? ".");
+  const configFile =
+    typeof options.config === "string"
+      ? resolve(root, options.config)
+      : ["vitest.config", "vite.config"]
+          .flatMap((name) =>
+            [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) =>
+              resolve(root, `${name}${ext}`),
+            ),
+          )
+          .find(existsSync);
   let configSource;
   try {
     if (configFile) configSource = readFileSync(configFile, "utf8");
   } catch {}
   const configSafe = simpleConfig(configFile, configSource);
-  vitest = await createIsolatedVitest(input.runner, scratch);
+  vitest = await createIsolatedVitest(input.runner, scratch, {}, options);
   const unobservableProjects = new Set();
   const attributableProjects = new Set();
   for (const project of vitest.projects) {
     const config = project.config;
+    if (config.isolate === false) {
+      problem(
+        `Vitest project ${JSON.stringify(config.name ?? "")} sets isolate: false, so its test files share state and cannot be censused file by file`,
+      );
+    }
     if (
       config.testNamePattern ||
       config.tagsFilter ||
       config.shard ||
-      config.isolate === false ||
       config.sequence?.hooks !== "stack" ||
       (config.sequence?.setupFiles && config.sequence.setupFiles !== "list")
     ) {
