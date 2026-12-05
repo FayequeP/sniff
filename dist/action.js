@@ -167,7 +167,7 @@ async function run() {
     const reporting = getInput("reporting") || "checks";
     const maxMinutes = getInput("max-minutes") || "10";
     const concurrency = getInput("concurrency");
-    const equivalence = getInput("equivalence") || "auto";
+    const equivalence = getInput("equivalence") || "off";
     const token = getInput("token", { required: reporting === "checks" });
     const directory = getInput("working-directory") || ".";
     const deletions = getInput("deletions") || "inline";

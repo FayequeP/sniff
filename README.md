@@ -71,17 +71,17 @@ The pinned Action runs project tests on its own Node 24, so init refuses a proje
 
 ### CLI options and exit codes
 
-| Option                                    | Meaning                                                                                |
-| ----------------------------------------- | -------------------------------------------------------------------------------------- |
-| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.                   |
-| `--head <ref>`                            | Check this commit instead of the working tree.                                         |
-| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                                      |
-| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run.              |
-| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                             |
-| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.                            |
-| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.                    |
-| `--equivalence <auto\|native\|off>`       | How the JavaScript census proves it matches the project's test script; default `auto`. |
-| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                                         |
+| Option                                    | Meaning                                                                               |
+| ----------------------------------------- | ------------------------------------------------------------------------------------- |
+| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.                  |
+| `--head <ref>`                            | Check this commit instead of the working tree.                                        |
+| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                                     |
+| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run.             |
+| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                            |
+| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.                           |
+| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.                   |
+| `--equivalence <auto\|native\|off>`       | How the JavaScript census proves it matches the project's test script; default `off`. |
+| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                                        |
 
 `sniff check` exits 0 for `pass` or `skipped`, 1 for `fail`, and 2 for `error`, `budget_exceeded`, or invalid usage. `sniff --version` prints the CLI version. Budget and Windows limitations are described below.
 
@@ -99,16 +99,17 @@ For changed, deleted, and renamed JavaScript, TypeScript, and Python test files,
 
 For JavaScript, Sniff runs the selected runner under its own modeled environment. When the project's `test` script invokes Vitest, Jest or Mocha directly, with the configuration options it passes and only `&&` steps after the runner, the census trusts that run as is (a bare runner script). Without a `test` script, Jest and Vitest keep their existing fallback: Sniff runs the runner it detects from the project's configuration and dependencies. Mocha still needs a direct `mocha` test script. For a bare runner script a package manager can still change the environment: npm's `omit=dev` sets `NODE_ENV=production`, and a package.json `config` field or an `.npmrc` `node-options` reaches the tests natively. Sniff doesn't model those settings, so a census result for a bare script describes the runner under Sniff's environment, not the project's `npm test`.
 
-Other Vitest and Jest scripts are verified by **witnessed compare** (`--equivalence auto`, the default). This covers steps before the runner, `pretest` and `posttest` scripts, `npm run`/`pnpm`/`yarn` aliases, `npx` and `npm exec`, `run-s`/`run-p`/`npm-run-all` and pnpm `/regex/` script selections, `cross-env` and leading `VAR=value` assignments. Sniff resolves the script to its one runner invocation and censuses that invocation as usual. Then, at base and at head, it runs the project's own test script through its package manager (`npm test` or `pnpm test`; Yarn and Bun aren't run natively yet), with a small `NODE_OPTIONS` preload that adds the runner's JSON reporter to every Vitest 5 or Jest 29/30 process the script starts. The census counts as verified only when all of these hold:
+By default (`--equivalence off`) Sniff trusts only bare runner scripts, and any other Vitest or Jest test script leaves the census unverified. **Witnessed compare** is opt-in: `--equivalence auto` applies it to those other scripts, and `--equivalence native` applies it to bare runner scripts too. It covers steps before the runner, `pretest` and `posttest` scripts, `npm run`/`pnpm`/`yarn` aliases, `npx` and `npm exec`, `run-s`/`run-p`/`npm-run-all` and pnpm `/regex/` script selections, `cross-env` and leading `VAR=value` assignments. Sniff resolves the script to its one runner invocation and censuses that invocation as usual. Then, at base and at head, it runs the project's own test script through its package manager (`npm test` or `pnpm test`; Yarn and Bun aren't run natively yet), with a small `NODE_OPTIONS` preload that adds the runner's JSON reporter to every Vitest 5 or Jest 29/30 process the script starts. The census counts as verified only when all of these hold:
 
-- every censused test file ran exactly once under the project's command;
-- each test has the same title path, line and status there, and, for Jest, the same passing-assertion count;
+- every censused test file was reported exactly once under the project's command;
+- the tests with each title path have the same statuses there. When both sides report a line for every test with that title, the lines must match too; otherwise only the statuses are compared. Repeated titles that can't be paired that way are unverified;
+- for Jest, passing-assertion counts match wherever both sides report one;
 - the command failed only if a test failed;
-- the run changed nothing outside Sniff's snapshot, which Sniff checks by fingerprinting the checkout's Git status and its `node_modules` before and after. The fingerprint detects changes but doesn't prevent them, and Sniff doesn't start the project's command when it can't take the fingerprint.
+- the checkout's Git status and a walk of `node_modules` entry metadata (name, size, modification time and inode, to depth 4 and at most 100,000 entries) are unchanged after each run. This detects some writes; it doesn't prevent or undo them, and it misses in-place edits deeper in the tree. Sniff doesn't start the project's command when it can't take this fingerprint.
 
 Anything else is unverified, with a specific reason. This includes a package-manager setting that replaces `NODE_OPTIONS` (such as `.npmrc` `node-options`), npm's `omit=dev` setting `NODE_ENV=production`, a lifecycle variable a test reads, a wrapper that resets the environment, and a runner Sniff can't see (nx, vite-plus, or a runner started through its API).
 
-The project's command runs its pre-steps and full suite, so a witnessed check costs about one extra test-script run per side. It gets a quarter of the remaining budget. Running out leaves the census unverified, never `budget_exceeded`; an unverified census can still end the check as a `census_unverified` error. `--equivalence native` witnesses bare runner scripts too, and `--equivalence off` trusts only bare runner scripts. Two gaps remain: a test that takes a different path with the same status (Vitest reports no assertion counts), and a second, invisible runner process that runs the same file and passes. The project's code runs inside the witnessed processes and could forge their reports, as it could the census; the claim covers honest mistakes, not hostile code. It also doesn't show that the whole package command would succeed.
+Witnessed compare runs the full package script, lifecycle steps included, once per witnessed runner group on each side. Each run gets a quarter of the remaining budget; when that slice runs out, the census is unverified, while an expired overall budget still ends the check as `budget_exceeded`. An unverified census ends the check as a `census_unverified` error. Two gaps remain: a test that takes a different path with the same status (Vitest reports no assertion counts), and a second, invisible runner process that runs the same file and passes. The project's code runs inside the witnessed processes and could forge their reports, as it could the census; the claim covers honest mistakes, not hostile code. It also doesn't show that the whole package command would succeed.
 
 For pytest, a test that starts a subprocess makes the census unverified when the Python path points into the original checkout, since the child could import code from there.
 
@@ -225,7 +226,7 @@ jobs:
           threshold: "0.8"
 ```
 
-For Python, replace `npm ci` with steps that set up the project's Python environment and install its dependencies, pytest, and `mutmut==3.8.*`. Use `working-directory` for one package in a monorepo; run the Action separately for each package. The optional `base` input overrides the PR base and is required outside a PR. The other inputs are `fail-on-weakening` (default `true`), `mode` (`gate` or `advisory`), `max-minutes` (default `10`), `concurrency` (an optional positive integer applied to both engines), `equivalence` (`auto`, `native` or `off`, default `auto`; see Runtime test census), and `token` (default `${{ github.token }}`).
+For Python, replace `npm ci` with steps that set up the project's Python environment and install its dependencies, pytest, and `mutmut==3.8.*`. Use `working-directory` for one package in a monorepo; run the Action separately for each package. The optional `base` input overrides the PR base and is required outside a PR. The other inputs are `fail-on-weakening` (default `true`), `mode` (`gate` or `advisory`), `max-minutes` (default `10`), `concurrency` (an optional positive integer applied to both engines), `equivalence` (`auto`, `native` or `off`, default `off`; see Runtime test census), and `token` (default `${{ github.token }}`).
 
 The Action creates a **Sniff** check on the PR head. A passing verdict succeeds, a skipped verdict is neutral, and a failure fails the check and step. Advisory mode makes an ordinary failure neutral; errors and budget expiry still fail. The outputs are `status`, `kill-rate` (empty when unavailable), `verdict-path` (the complete masked JSON in the runner's temporary directory), and `check-run-id`. Upload the verdict file during the same job if it is needed afterward.
 
