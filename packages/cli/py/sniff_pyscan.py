@@ -227,6 +227,8 @@ def assertion_counts(fn):
         if isinstance(node, ast.Assert):
             total += 1
             test = node.test
+            if constant_expression(test):
+                continue
             if isinstance(test, ast.Compare):
                 if any(isinstance(op, STRICT_OPS) for op in test.ops):
                     strict += 1
@@ -247,6 +249,8 @@ def assertion_counts(fn):
                     strict += 1
             elif last.startswith("assert") or last == "fail":
                 total += 1
+                if node.args and constant_expression(node.args[0]):
+                    continue
                 if last in STRICT_METHODS:
                     strict += 1
                 elif last in LOOSE_METHODS:
@@ -257,6 +261,16 @@ def assertion_counts(fn):
                     else:
                         strict += 1
     return total, strict, loose
+
+
+def constant_expression(node):
+    return not any(isinstance(child, ast.Name) for child in ast.walk(node))
+
+
+def loosening_fact(fact):
+    if fact and constant_expression(fact[0]):
+        return fact[0], "other"
+    return fact
 
 
 def matcher(test):
@@ -811,12 +825,12 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
     )
     for position, stmt in enumerate(fn.body):
         node = stmt
-        fact = matcher(stmt.test) if isinstance(stmt, ast.Assert) else None
+        fact = loosening_fact(matcher(stmt.test)) if isinstance(stmt, ast.Assert) else None
         family = "assert"
         message = stmt.msg if isinstance(stmt, ast.Assert) else None
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
             node = stmt.value
-            fact = method_matcher(node)
+            fact = loosening_fact(method_matcher(node))
             family = "method"
             if fact:
                 positional = 2 if node.func.attr == "assertEqual" else 1
@@ -861,13 +875,13 @@ def matcher_evidence(fn, tree, snapshot, module_context, module_bindings, test_n
 
     for node in ast.walk(fn):
         if isinstance(node, ast.Assert):
-            subject, kind = matcher(node.test)
+            subject, kind = loosening_fact(matcher(node.test))
             add(subject, kind, direct.get(id(node)))
             for child in ast.walk(node.test):
                 if child is not node.test and isinstance(child, ast.Compare):
                     add(child.left, "other")
         elif isinstance(node, ast.Call):
-            fact = method_matcher(node)
+            fact = loosening_fact(method_matcher(node))
             if fact:
                 add(fact[0], fact[1], direct.get(id(node)), method=True)
                 for arg in node.args:
