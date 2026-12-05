@@ -4,7 +4,7 @@ import {
   createTestMatcher,
   isDefaultJsTest,
   isTestRunnerConfig
-} from "./chunk-VYJCHIPB.js";
+} from "./chunk-7YUSURJ2.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -12,30 +12,30 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-S3AALCC6.js";
+} from "./chunk-QLQKKV3H.js";
 import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-33DSYGGG.js";
+} from "./chunk-I7JYABWS.js";
 import {
   ASSERTION_CONTRACT,
   buildVerdict
-} from "./chunk-NDQRHCH6.js";
+} from "./chunk-JK7DG6WK.js";
 import {
   rememberSourceTitles
 } from "./chunk-3XQEVZTW.js";
 import {
   external_exports
-} from "./chunk-C73L45KY.js";
+} from "./chunk-EBUMQO4B.js";
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-HUWZVJ7W.js";
+} from "./chunk-POALWQFB.js";
 import {
   parse,
   parseExpression
-} from "./chunk-XOKCZAYZ.js";
+} from "./chunk-L7PAYJ54.js";
 import {
   GitError,
   computeDiff,
