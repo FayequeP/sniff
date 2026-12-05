@@ -129,9 +129,9 @@ function readReport(file: string): unknown {
   return JSON.parse(text.toString("utf8")) as unknown;
 }
 
-function normalizeStatus(runner: "vitest" | "jest", status: string): NativeTest["status"] {
+function normalizeStatus(status: string): NativeTest["status"] {
   if (status === "passed" || status === "failed") return status;
-  if (status === "todo") return runner === "jest" ? "todo" : "skipped";
+  if (status === "todo") return "todo";
   if (status === "pending" || status === "skipped" || status === "disabled") return "skipped";
   throw new Error(`unknown status ${status}`);
 }
@@ -201,7 +201,7 @@ function collect(request: NativeRequest, directory: string, exit: number | null)
       observation.files.set(relative, (observation.files.get(relative) ?? 0) + 1);
       if (loadError) observation.fileErrors.add(relative);
       for (const test of file.assertionResults) {
-        const status = normalizeStatus(request.runner, test.status);
+        const status = normalizeStatus(test.status);
         if (status === "failed") runFailed = true;
         observation.tests.push({
           file: relative,

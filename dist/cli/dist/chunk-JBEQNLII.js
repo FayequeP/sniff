@@ -902,19 +902,32 @@ function byIdentity(tests, file) {
   }
   return groups;
 }
-function sameStatuses(census, native) {
-  if (census.length !== native.length) return false;
-  const lined = [...census, ...native].every((test) => test.line !== null);
+function compareGroup(census, native) {
+  if (census.length !== native.length) return "status";
+  const all = [...census, ...native];
+  const lined = all.every((test) => test.line !== null);
+  if (!lined && census.length > 1 && new Set(all.map((test) => test.status)).size > 1)
+    return "ambiguous";
   const key = (test) => lined ? `${test.line}\0${test.status}` : test.status;
-  const left = census.map(key).sort();
-  const right = native.map(key).sort();
-  return left.every((value, index) => value === right[index]);
-}
-function sameCounts(census, native) {
-  if (census.length !== 1 || native.length !== 1) return true;
-  const [ours] = census;
-  const theirs = native[0];
-  return ours.assertions === null || theirs.assertions === null || ours.assertions === theirs.assertions;
+  const buckets = /* @__PURE__ */ new Map();
+  for (const [side, tests] of [census, native].entries()) {
+    for (const test of tests) {
+      const bucket = buckets.get(key(test)) ?? [[], []];
+      bucket[side]?.push(test);
+      buckets.set(key(test), bucket);
+    }
+  }
+  let result = null;
+  for (const [ours, theirs] of buckets.values()) {
+    if (ours.length !== theirs.length) return "status";
+    const counts = [...ours, ...theirs].flatMap(
+      (test) => test.assertions === null ? [] : [test.assertions]
+    );
+    if (new Set(counts).size <= 1) continue;
+    if (ours.length === 1) result = "count";
+    else result ??= "ambiguous";
+  }
+  return result;
 }
 function compareNative(files, census, native) {
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -935,16 +948,19 @@ function compareNative(files, census, native) {
     const right = byIdentity(native.tests, file);
     let differing = 0;
     let counts = 0;
+    let ambiguous = 0;
     for (const identity2 of /* @__PURE__ */ new Set([...left.keys(), ...right.keys()])) {
-      const a = left.get(identity2) ?? [];
-      const b = right.get(identity2) ?? [];
-      if (!sameStatuses(a, b)) differing++;
-      else if (!sameCounts(a, b)) counts++;
+      const outcome = compareGroup(left.get(identity2) ?? [], right.get(identity2) ?? []);
+      if (outcome === "status") differing++;
+      else if (outcome === "count") counts++;
+      else if (outcome === "ambiguous") ambiguous++;
     }
     if (differing)
       return `${plural(differing, "test")} in ${file} ran differently under the project's test command than in Sniff's census`;
     if (counts)
       return `${plural(counts, "test")} in ${file} counted different assertions under the project's test command than in Sniff's census`;
+    if (ambiguous)
+      return `${plural(ambiguous, "repeated test title")} in ${file} could not be matched unambiguously between the project's test command and Sniff's census`;
   }
   if (native.exit !== 0 && !native.failed)
     return "the project's test command failed outside the test runs Sniff observed";
@@ -2651,9 +2667,9 @@ function readReport(file) {
   if (text.length > REPORT_LIMIT) throw new Error("report too large");
   return JSON.parse(text.toString("utf8"));
 }
-function normalizeStatus(runner, status) {
+function normalizeStatus(status) {
   if (status === "passed" || status === "failed") return status;
-  if (status === "todo") return runner === "jest" ? "todo" : "skipped";
+  if (status === "todo") return "todo";
   if (status === "pending" || status === "skipped" || status === "disabled") return "skipped";
   throw new Error(`unknown status ${status}`);
 }
@@ -2713,7 +2729,7 @@ function collect(request, directory, exit) {
       observation.files.set(relative7, (observation.files.get(relative7) ?? 0) + 1);
       if (loadError) observation.fileErrors.add(relative7);
       for (const test of file.assertionResults) {
-        const status = normalizeStatus(request.runner, test.status);
+        const status = normalizeStatus(test.status);
         if (status === "failed") runFailed = true;
         observation.tests.push({
           file: relative7,
@@ -3730,6 +3746,15 @@ function unverify(run2, reason) {
 function witnessSides(liveRoot, sides, budget) {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
   let before = fingerprintCheckout(liveRoot, budget);
+  if (before === null) {
+    for (const { side } of sides)
+      if (side.witnesses.length)
+        unverify(
+          side.evidence,
+          "the checkout's dependencies are too large for Sniff to guard the project's test command"
+        );
+    return;
+  }
   for (const { at, side } of sides) {
     for (const group of side.witnesses) {
       const native = runNativeTests({
@@ -3741,7 +3766,7 @@ function witnessSides(liveRoot, sides, budget) {
       const reason = "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
       if (reason) unverify(side.evidence, `${group.runner}: ${reason}`);
     }
-    const after = before === null ? null : fingerprintCheckout(liveRoot, budget);
+    const after = fingerprintCheckout(liveRoot, budget);
     if (after === null || after !== before) {
       const reason = after === null ? "the checkout's dependencies are too large for Sniff to guard the project's test command" : "the project's test command changed files outside Sniff's snapshot";
       for (const { side: other } of sides)
