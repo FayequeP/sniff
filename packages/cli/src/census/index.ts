@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
@@ -74,6 +74,7 @@ export interface CensusOptions {
   budget?: RunBudget;
   equivalence?: Equivalence;
   witnessDiagnostics?: string;
+  onDiagnostic?: (message: string) => void;
 }
 
 export interface CensusResult {
@@ -307,6 +308,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         ],
         options.budget,
         options.witnessDiagnostics ?? (process.env.SNIFF_WITNESS_DIAGNOSTICS || undefined),
+        options.onDiagnostic,
       );
       const {
         evidence: base,
@@ -1031,9 +1033,14 @@ export function witnessSides(
   liveRoot: string,
   sides: { at: Workspace; side: { evidence: CensusRun; witnesses: Witness[] } }[],
   budget?: RunBudget,
-  diagnostics?: string,
+  requested?: string,
+  warn: (message: string) => void = (message) => process.stderr.write(`${message}\n`),
 ): void {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
+  const diagnostics =
+    requested === undefined
+      ? undefined
+      : privateDiagnostics(requested, [liveRoot, ...sides.map(({ at }) => at.root)], warn);
   let entries = diagnostics ? new Map<string, string>() : undefined;
   let before = fingerprintCheckout(liveRoot, budget, entries);
   if (before === null) {
@@ -1102,8 +1109,8 @@ function fingerprintDiff(before: Map<string, string>, after: Map<string, string>
 
 function keepDiagnostic(file: string, value: unknown): void {
   try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   } catch {}
 }
 
@@ -1353,6 +1360,42 @@ function findProject(at: Workspace, file: string): { runner: Runner; cwd: string
   if (hasViteConfig)
     return `Cannot establish a test runner for ${file}; a Vite configuration may define tests.`;
   return `Cannot identify a Vitest or Jest project for ${file}.${unsupportedRunner ? ` ${unsupportedRunner}` : ""}`;
+}
+
+function privateDiagnostics(
+  requested: string,
+  roots: string[],
+  warn: (message: string) => void,
+): string | undefined {
+  const target = resolveExisting(requested);
+  if (roots.some((root) => inside(resolveExisting(root), target))) {
+    warn(
+      `Sniff ignored the witness diagnostics directory ${requested}: it is inside the checkout or a Sniff snapshot, where its files would change what the witness guard observes.`,
+    );
+    return undefined;
+  }
+  try {
+    mkdirSync(requested, { recursive: true, mode: 0o700 });
+    return mkdtempSync(join(requested, "run-"));
+  } catch (error) {
+    warn(
+      `Sniff could not create the witness diagnostics directory ${requested}: ${(error as Error).message}`,
+    );
+    return undefined;
+  }
+}
+
+function resolveExisting(path: string): string {
+  const absolute = resolve(path);
+  const missing: string[] = [];
+  for (let dir = absolute; ; dir = dirname(dir)) {
+    try {
+      return join(realpathSync(dir), ...missing);
+    } catch {
+      if (dirname(dir) === dir) return absolute;
+      missing.unshift(basename(dir));
+    }
+  }
 }
 
 function inside(root: string, path: string): boolean {

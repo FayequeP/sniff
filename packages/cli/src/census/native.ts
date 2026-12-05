@@ -1,6 +1,5 @@
 import {
   closeSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -296,21 +295,25 @@ export function runNativeTests(request: NativeRequest): NativeResult {
 }
 
 function openOutput(diagnostics: string): [number, number] | undefined {
+  let stdout: number | undefined;
   try {
-    mkdirSync(diagnostics, { recursive: true });
-    return [
-      openSync(path.join(diagnostics, "stdout.log"), "w"),
-      openSync(path.join(diagnostics, "stderr.log"), "w"),
-    ];
+    mkdirSync(diagnostics, { recursive: true, mode: 0o700 });
+    stdout = openSync(path.join(diagnostics, "stdout.log"), "wx", 0o600);
+    return [stdout, openSync(path.join(diagnostics, "stderr.log"), "wx", 0o600)];
   } catch {
+    if (stdout !== undefined) closeSync(stdout);
     return undefined;
   }
 }
 
 function keepEvidence(diagnostics: string, directory: string, record: object): void {
+  const keep = (file: string, data: string | Buffer) =>
+    writeFileSync(file, data, { mode: 0o600, flag: "wx" });
   try {
-    cpSync(directory, path.join(diagnostics, "witness"), { recursive: true });
-    writeFileSync(path.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}\n`);
+    mkdirSync(path.join(diagnostics, "witness"), { recursive: true, mode: 0o700 });
+    for (const name of readdirSync(directory))
+      keep(path.join(diagnostics, "witness", name), readFileSync(path.join(directory, name)));
+    keep(path.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}\n`);
   } catch {}
 }
 
