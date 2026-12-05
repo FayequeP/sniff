@@ -495,7 +495,7 @@ export default {
       "package.json",
       JSON.stringify({
         type: "module",
-        scripts: { test: "vitest run --config custom.js" },
+        scripts: { test: "vitest run --globals" },
         devDependencies: { vitest: "*" },
       }),
     );
@@ -649,6 +649,26 @@ describe.skipIf(!jestPackage)("configured Jest discovery", { timeout: 90_000 }, 
     expect(readFileSync(join(liveCache, "sentinel"), "utf8")).toBe("intact");
   });
 
+  it("names a multi-project Jest configuration as unsupported", () => {
+    setupJest(
+      "{ projects: [{ displayName: 'a', testMatch: ['<rootDir>/a/**/*.test.js'] }, { displayName: 'b', testMatch: ['<rootDir>/b/**/*.test.js'] }] }",
+    );
+    const test = "test('case', () => expect(1).toBe(1));\n";
+    repo.write("a/cases.test.js", test);
+    const base = repo.commit("base");
+    repo.write("a/cases.test.js", test.replace("test('case'", "test.skip('case'"));
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    expect(result.weakening).toContainEqual(
+      expect.objectContaining({
+        rule: "census_unverified",
+        detail: expect.stringMatching(
+          /Jest configuration defines 2 projects; the census supports a single Jest project/,
+        ),
+      }),
+    );
+  });
+
   it("detects the default Jest filename spec.js without a config file", () => {
     setupJest("{}");
     repo.remove("jest.config.cjs");
@@ -665,6 +685,31 @@ describe.skipIf(!jestPackage)("configured Jest discovery", { timeout: 90_000 }, 
 });
 
 describe("pytest runner configuration scope", { timeout: 60_000 }, () => {
+  it("explains a skip when a changed test file is outside pytest testpaths", () => {
+    repo.write("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n');
+    repo.write("tests/test_cases.py", "def test_case():\n    assert True\n");
+    repo.write("bench/test_bench.py", "def test_bench():\n    assert True\n");
+    const base = repo.commit("base");
+    repo.write(
+      "bench/test_bench.py",
+      "def test_bench():\n    assert True\n\n\ndef test_more():\n    assert True\n",
+    );
+    const result = runCheck({ cwd: repo.dir, base, mutation: false });
+    expect(result).toMatchObject({
+      status: "skipped",
+      error: null,
+      skipped: [
+        {
+          file: "bench/test_bench.py",
+          lines: [3, 4, 5, 6],
+          reason:
+            "The project's test runner does not collect this test file, so Sniff did not run it.",
+        },
+      ],
+    });
+    expect(result.census).toBeUndefined();
+  });
+
   it.each(["pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"])(
     "fails closed for changed %s without executing unchanged tests",
     (name) => {

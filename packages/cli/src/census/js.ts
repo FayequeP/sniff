@@ -12,11 +12,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { type CensusFacts, scanCensusFacts } from "../weakening/js.js";
 import { safeJestTransform } from "./jest-transform.js";
 import { matchCensusFacts, readCensusModule } from "./js-attribution.js";
+import { jestOptions, projectTestScript, type TestScript, vitestOptions } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
 const helper = (name: string) => fileURLToPath(new URL(`../../census/${name}`, import.meta.url));
@@ -294,6 +296,7 @@ function runVitest(
   cwd: string,
   files: Map<string, string>,
   directory: string,
+  script: TestScript,
   budget?: RunBudget,
 ): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
@@ -314,6 +317,7 @@ function runVitest(
     SNIFF_CENSUS_INPUT: JSON.stringify({
       runner: require.resolve("vitest/node"),
       files: [...files.keys()],
+      options: vitestOptions(script),
       output,
     }),
     SNIFF_CENSUS_VITEST_API: path.join(path.dirname(pkgPath), "dist/index.js"),
@@ -342,7 +346,8 @@ function runVitest(
       "Vitest caches could not be isolated",
     ]);
     return unverified(
-      message.success && known.has(message.data.error)
+      message.success &&
+        (known.has(message.data.error) || message.data.error.startsWith("Vitest project "))
         ? message.data.error
         : "Vitest returned incomplete census evidence",
     );
@@ -406,6 +411,7 @@ function runJest(
   cwd: string,
   files: Map<string, string>,
   directory: string,
+  script: TestScript,
   budget?: RunBudget,
 ): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
@@ -419,11 +425,15 @@ function runJest(
     [...files.keys()].map((file) => [file, sourceEvidence(file, cwd, budget)]),
   );
   const cacheDirectory = path.join(directory, "jest-cache");
-  const cacheOptions = ["--no-cache", `--cacheDirectory=${cacheDirectory}`];
+  const cacheOptions = [...jestOptions(script), "--no-cache", `--cacheDirectory=${cacheDirectory}`];
   const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd, budget);
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
   const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
+  if (config.success && config.data.configs.length > 1)
+    return unverified(
+      `Jest configuration defines ${config.data.configs.length} projects; the census supports a single Jest project`,
+    );
   if (!config.success || config.data.configs.length !== 1)
     return unverified("Jest project configuration is unsupported");
   if (!/^(?:29|30)\./.test(config.data.version))
@@ -513,8 +523,20 @@ function runJest(
   for (const file of report.data.testResults) {
     const key = createHash("sha256").update(file.name).digest("hex");
     const observationPath = path.join(directory, `${key}.json`);
-    if (!existsSync(observationPath))
-      return unverified("Jest Circus focus instrumentation did not run");
+    if (!existsSync(observationPath)) {
+      const failure = stripVTControlCharacters(file.message ?? "")
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith("●"));
+      const name = files.get(file.name) ?? path.basename(file.name);
+      if (failure?.includes("Jest census environment was not installed"))
+        return unverified(
+          `Jest ran ${name} in another test environment, such as one selected with @jest-environment, which the census cannot instrument`,
+        );
+      if (!failure) return unverified("Jest Circus focus instrumentation did not run");
+      process.stderr.write(`Sniff: Jest could not run ${name}: ${failure}\n`);
+      return unverified(`Jest could not load ${name}; see the local Sniff output for Jest's error`);
+    }
     const observation = jestObservation.safeParse(readJson(observationPath));
     if (
       !observation.success ||
@@ -660,22 +682,11 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
     const cwd = realpathSync(request.cwd);
     if (!within(root, cwd) || !statSync(cwd).isDirectory())
       return unverified("Project directory is outside the repository");
-    const manifestPath = path.join(cwd, "package.json");
-    if (existsSync(manifestPath)) {
-      const manifest = z
-        .object({ scripts: z.object({ test: z.string().optional() }).optional() })
-        .parse(readJson(manifestPath));
-      const script = manifest.scripts?.test;
-      if (
-        script !== undefined &&
-        !(
-          request.runner === "vitest"
-            ? /^vitest(?:\s+(?:run|--run))?$/
-            : /^jest(?:\s+--runInBand)?$/
-        ).test(script.trim())
-      ) {
-        return unverified("The project test script cannot be preserved safely");
-      }
+    let script: TestScript;
+    try {
+      script = projectTestScript(cwd, request.runner);
+    } catch (error) {
+      return unverified((error as Error).message);
     }
     const files = new Map<string, string>();
     for (const file of request.files) {
@@ -704,8 +715,8 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
     directory = mkdtempSync(path.join(tmpdir(), "sniff-js-census-"));
     const result =
       request.runner === "vitest"
-        ? runVitest(cwd, files, directory, request.budget)
-        : runJest(cwd, files, directory, request.budget);
+        ? runVitest(cwd, files, directory, script, request.budget)
+        : runJest(cwd, files, directory, script, request.budget);
     request.budget?.check();
     return result;
   } catch (error) {
