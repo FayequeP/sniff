@@ -104,6 +104,22 @@ describe("runtime census comparison", () => {
     expect(rules(before, after)).toEqual(["census_unverified"]);
   });
 
+  it("blocks a pytest test replaced by unrelated parametrized cases under the same name", () => {
+    const file = "tests/test_calc.py";
+    const py = (name: string): CensusCase => ({
+      ...test(name, 1, "passed", file),
+      runner: "pytest",
+    });
+    const findings = compareCensus(
+      run([py("test_divide_by_zero")]),
+      run([py("test_divide_by_zero[hello]"), py("test_divide_by_zero[world]")]),
+      [],
+    ).filter((finding) => finding.rule === "test_deleted");
+    expect(findings).toEqual([
+      expect.objectContaining({ severity: "error", test: "test_divide_by_zero", file }),
+    ]);
+  });
+
   it("does not pair unrelated tests from different languages", () => {
     const before = run([test("same", 1, "passed", "tests/test_a.py")]);
     const after = run([test("same", 1, "passed", "tests/a.test.js")]);
