@@ -960,7 +960,7 @@ def install():
     );
     if (backend.status !== 0) {
       expect(
-        process.env.CI,
+        process.env.CI || process.env.SNIFF_EDITABLE_MARKER,
         `CI must run the editable-install test: ${backend.stderr}`,
       ).toBeFalsy();
       context.skip();
@@ -1027,10 +1027,9 @@ def install():
     const version = spawnSync(python, ["-c", "import platform; print(platform.python_version())"], {
       encoding: "utf8",
     }).stdout.trim();
-    const marker = `pytest census real editable-install test ran on Python ${version}`;
-    console.log(process.env.GITHUB_ACTIONS ? `::notice title=pytest census::${marker}` : marker);
-    if (process.env.GITHUB_STEP_SUMMARY)
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${marker}\n`);
+    if (process.env.SNIFF_EDITABLE_MARKER) {
+      appendFileSync(process.env.SNIFF_EDITABLE_MARKER, `ran on Python ${version}\n`);
+    }
   }, 120_000);
 });
 
