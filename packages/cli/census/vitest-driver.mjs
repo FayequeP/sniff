@@ -1,11 +1,14 @@
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import { createIsolatedVitest } from "./vitest-isolated.mjs";
 
 const input = JSON.parse(process.env.SNIFF_CENSUS_INPUT);
+const vitest4 = /^4\./.test(
+  String((await import(pathToFileURL(input.runner).href).catch(() => ({}))).version),
+);
 const setup = fileURLToPath(new URL("./vitest-setup.mjs", import.meta.url));
 const scratch = dirname(input.output);
 const focusMessage = "[Vitest] Unexpected .only modifier.";
@@ -118,7 +121,8 @@ function scanTasks(task, file, tests, parents = []) {
     const errors = task.result?.errors || [];
     const emptyFile =
       task.filepath === file &&
-      task.containsTest === false &&
+      (task.containsTest === false ||
+        (vitest4 && task.containsTest === undefined && task.tasks?.length === 0)) &&
       errors.length === 1 &&
       errors[0].message === `No test suite found in file ${file}`;
     if (errors.length && !emptyFile) {
@@ -283,7 +287,7 @@ try {
       attributableProjects.add(project);
     config.setupFiles.unshift(setup);
   }
-  await vitest.standalone();
+  await (vitest4 && typeof vitest.standalone !== "function" ? vitest.init() : vitest.standalone());
   const all = await vitest.globTestSpecifications();
   const wanted = new Set(input.files);
   const specifications = all.filter((spec) => wanted.has(spec.moduleId));
@@ -306,10 +310,14 @@ try {
   const run = await vitest.runTestSpecifications(specifications);
   if (run.unhandledErrors?.length) problem("Vitest reported an unhandled error");
   const files = vitest.state.getFiles();
+  const unmarkedFocus = vitest4 && files.every((file) => file.containsOnly === undefined);
   if (
     files.length !== wanted.size ||
     new Set(files.map((file) => file.filepath)).size !== wanted.size ||
-    files.some((file) => !wanted.has(file.filepath) || typeof file.containsOnly !== "boolean")
+    files.some(
+      (file) =>
+        !wanted.has(file.filepath) || (!unmarkedFocus && typeof file.containsOnly !== "boolean"),
+    )
   ) {
     problem("Vitest returned incomplete file or focus evidence");
   }
@@ -332,7 +340,11 @@ try {
     }
   }
   const focusedFiles = new Set(
-    files.filter((file) => file.containsOnly).map((file) => file.filepath),
+    files
+      .filter((file) =>
+        unmarkedFocus ? tests.some((test) => test.file === file.filepath) : file.containsOnly,
+      )
+      .map((file) => file.filepath),
   );
   const focused = [];
   if (focusedFiles.size) {
@@ -350,7 +362,8 @@ try {
     for (const file of collectedFiles) {
       const start = focused.length;
       scanFocus(file, file.filepath, focused);
-      if (focused.length === start) problem("Vitest did not identify the focused task");
+      if (focused.length === start && !unmarkedFocus)
+        problem("Vitest did not identify the focused task");
     }
   }
   await vitest.close();
