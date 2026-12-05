@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { launchEnvironment } from "./environment.js";
 
 export type ScriptRunner = "vitest" | "jest" | "mocha";
 
@@ -12,13 +11,31 @@ export interface TestScript {
   projects: string[];
   root?: string;
   dir?: string;
-  event?: string;
 }
 
 type Scripts = Record<string, unknown>;
-type Leaf = { runner: ScriptRunner; args: string[]; event: string } | { tool: string };
+type Leaf = { runner: ScriptRunner; args: string[] } | { tool: string } | { launch: string };
 
-const MAX_DEPTH = 5;
+const LAUNCHERS = new Set([
+  "npm",
+  "npx",
+  "pnpm",
+  "pnpx",
+  "yarn",
+  "yarnpkg",
+  "nr",
+  "ni",
+  "bun",
+  "bunx",
+  "corepack",
+  "run-s",
+  "run-p",
+  "npm-run-all",
+  "npm-run-all2",
+  "cross-env",
+  "dotenv",
+  "env",
+]);
 const TOOLS = new Set([
   "tsc",
   "vue-tsc",
@@ -181,117 +198,28 @@ function steps(tokens: string[]): string[][] {
   return result;
 }
 
-function expand(
-  scripts: Scripts,
-  names: string[],
-  extra: string[],
-  depth: number,
-  seen: string[],
-): Leaf[] {
-  if (extra.length && names.length !== 1) refuse("passes arguments to several scripts at once");
-  return names.flatMap((name) => {
-    const body = scripts[name];
-    if (typeof body !== "string") refuse(`refers to script \`${name}\`, which is missing`);
-    if (seen.includes(name)) refuse(`refers to script \`${name}\` recursively`);
-    for (const hook of [`pre${name}`, `post${name}`]) {
-      if (typeof scripts[hook] === "string")
-        refuse(`has a \`${hook}\` lifecycle script, which Sniff cannot verify`);
-    }
-    if (depth >= MAX_DEPTH) refuse("nests scripts too deeply");
-    const parsed = steps(tokenizeScript(body as string));
-    parsed.at(-1)?.push(...extra);
-    return parsed.flatMap((step) => classify(scripts, step, depth + 1, [...seen, name]));
-  });
-}
-
-function npmArgs(args: string[]): string[] {
-  if (args.length && args[0] !== "--")
-    refuse(`passes \`${args.join(" ")}\` to npm without \`--\`, so npm may consume it`);
-  return args.slice(1);
-}
-
-function forwardedArgs(command: string, args: string[]): string[] {
-  if (args[0] === "--")
-    refuse(`passes \`--\` to ${command}, whose forwarding of it depends on the ${command} version`);
-  return args;
-}
-
-function classify(scripts: Scripts, step: string[], depth: number, seen: string[]): Leaf[] {
+function classify(step: string[]): Leaf {
   const [command = "", ...args] = step;
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command))
     refuse(`sets the environment variable ${command.split("=")[0]}`);
-  const reference = (name: string | undefined, rest: string[]) => {
-    if (!name || name.startsWith("-"))
-      refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
-    if (command !== "npm" && /^\/.+\/$/.test(name as string))
-      refuse(`selects scripts with the pattern \`${name}\`, which pnpm can run concurrently`);
-    return expand(scripts, [name as string], rest, depth, seen);
-  };
-  const silent = (rest: string[]) => {
-    const index = rest.findIndex((arg) => !["-s", "--silent", "--if-present"].includes(arg));
-    return index < 0 ? [] : rest.slice(index);
-  };
-  if (command === "npm") {
-    const [sub, ...rest] = silent(args);
-    if (["run", "run-script", "rum", "urn"].includes(sub ?? "")) {
-      const [name, ...more] = silent(rest);
-      return reference(name, npmArgs(more));
-    }
-    if (["test", "t", "tst"].includes(sub ?? "")) return reference("test", npmArgs(rest));
-    if (["exec", "x"].includes(sub ?? "")) {
-      if (rest[0] === "--") return binary(rest.slice(1));
-      if (rest.some((arg) => arg.startsWith("-")))
-        refuse(`passes options to npm ${sub} without \`--\`, so npm may consume them`);
-      return binary(rest);
-    }
-    return refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
+  const name = command.split("/").at(-1) ?? command;
+  if (name in UNSUPPORTED) {
+    const marker = UNSUPPORTED[name];
+    if (marker === null || args.includes(marker as string))
+      refuse(
+        `runs \`${name}${marker ? ` ${marker}` : ""}\`, which Sniff's census does not support`,
+      );
   }
-  if (command === "pnpm" || command === "yarn") {
-    const [sub, ...rest] = silent(args);
-    if (!sub || sub.startsWith("-"))
-      refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
-    if (sub === "run" || sub === "run-script") {
-      const [name, ...more] = silent(rest);
-      return reference(name, forwardedArgs(command, more));
-    }
-    if (sub === "test" || sub === "t") return reference("test", forwardedArgs(command, rest));
-    if (sub === "exec") return binary(forwardedArgs(command, rest));
-    if (typeof scripts[sub as string] === "string" || /^\/.+\/$/.test(sub as string))
-      return reference(sub, forwardedArgs(command, rest));
-    return binary([sub as string, ...rest]);
-  }
-  if (command === "nr") return reference(args[0], forwardedArgs(command, args.slice(1)));
-  if (command === "run-s" || command === "run-p" || command === "npm-run-all")
-    refuse(`runs scripts through \`${command}\`, whose order or concurrency Sniff cannot certify`);
-  if (command === "npx") {
-    const index = args.findIndex((arg) => !["-y", "--yes", "--no-install", "--no"].includes(arg));
-    return binary(index < 0 ? [] : args.slice(index));
-  }
-  return binary(step);
-
-  function binary(argv: string[]): Leaf[] {
-    const [bin = "", ...rest] = argv;
-    const name = bin.split("/").at(-1) ?? bin;
-    if (!bin || bin.startsWith("-"))
-      refuse(`runs \`${step.join(" ")}\`, which Sniff cannot classify`);
-    const runner = name === "vitest" || name === "jest" || name === "mocha";
-    const known = runner || name in UNSUPPORTED || TOOLS.has(name) || name === "vite";
-    if (known && bin.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(bin))
-      refuse(`runs \`${bin}\` by path, which Sniff cannot verify is the installed ${name}`);
-    if (runner) return [{ runner: name, args: rest, event: seen.at(-1) as string }];
-    if (name in UNSUPPORTED) {
-      const marker = UNSUPPORTED[name];
-      if (marker === null || rest.includes(marker as string))
-        refuse(
-          `runs \`${name}${marker ? ` ${marker}` : ""}\`, which Sniff's census does not support`,
-        );
-    }
-    if (TOOLS.has(name) || (name === "vite" && rest[0] === "build"))
-      return [{ tool: argv.join(" ") }];
-    return refuse(
-      `runs \`${argv.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`,
-    );
-  }
+  if (LAUNCHERS.has(name)) return { launch: step.join(" ") };
+  const runner = name === "vitest" || name === "jest" || name === "mocha";
+  const known = runner || TOOLS.has(name) || name === "vite";
+  if (known && command.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(command))
+    refuse(`runs \`${command}\` by path, which Sniff cannot verify is the installed ${name}`);
+  if (runner) return { runner: name, args };
+  if (TOOLS.has(name) || (name === "vite" && args[0] === "build")) return { tool: step.join(" ") };
+  return refuse(
+    `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`,
+  );
 }
 
 function options(runner: ScriptRunner, args: string[]): TestScript {
@@ -347,17 +275,24 @@ export function resolveTestScript(
   if (script === undefined) return undefined;
   try {
     if (typeof script !== "string") refuse("is not a string");
-    const leaves = expand({ ...scripts }, ["test"], [], 0, []);
-    const runners = leaves.filter(
-      (leaf): leaf is Extract<Leaf, { runner: ScriptRunner }> => "runner" in leaf,
-    );
-    if (runners.length === 0) refuse("does not run Vitest, Jest or Mocha");
-    if (runners.length > 1) refuse("runs the test runner more than once");
-    const [leaf] = runners;
-    const before = leaves.slice(0, leaves.indexOf(leaf as Leaf)).find((step) => "tool" in step);
-    if (before && "tool" in before)
-      refuse(`runs \`${before.tool}\` before the tests, which Sniff does not run`);
-    return { ...options(leaf?.runner as ScriptRunner, leaf?.args ?? []), event: leaf?.event };
+    for (const hook of ["pretest", "posttest"]) {
+      if (typeof scripts?.[hook] === "string")
+        refuse(`has a \`${hook}\` lifecycle script, which Sniff cannot verify`);
+    }
+    const leaves = steps(tokenizeScript(script as string)).map(classify);
+    const index = leaves.findIndex((leaf) => "runner" in leaf);
+    const first = leaves[0];
+    if (first && "launch" in first && index !== 0)
+      refuse(
+        `runs \`${first.launch}\` through a package manager or wrapper, whose native launch environment Sniff does not establish`,
+      );
+    if (index < 0) refuse("does not run Vitest, Jest or Mocha");
+    if (first && "tool" in first && index !== 0)
+      refuse(`runs \`${first.tool}\` before the tests, which Sniff does not run`);
+    const leaf = leaves[index] as Extract<Leaf, { runner: ScriptRunner }>;
+    if (leaves.slice(index + 1).some((step) => "runner" in step))
+      refuse("runs the test runner more than once");
+    return options(leaf.runner, leaf.args);
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -373,14 +308,7 @@ export function isPlainScript(script: TestScript): boolean {
   );
 }
 
-export type ProjectScript = TestScript & { env: NodeJS.ProcessEnv };
-
-export function projectTestScript(root: string, cwd: string, runner: ScriptRunner): ProjectScript {
-  const script = testScript(cwd, runner);
-  return { ...script, env: launchEnvironment(root, cwd, script) };
-}
-
-function testScript(cwd: string, runner: ScriptRunner): TestScript {
+export function projectTestScript(cwd: string, runner: ScriptRunner): TestScript {
   const packagePath = join(cwd, "package.json");
   if (!existsSync(packagePath)) return { runner, projects: [] };
   const parsed = z

@@ -869,29 +869,19 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     }
   }, 30_000);
 
-  it("runs Jest with the lifecycle event of the script npm runs it from", () => {
+  it("refuses a Jest run reached through a nested npm script", () => {
     const p = project("jest");
     p.write(
       "profile.test.cjs",
-      "test('control', () => {}); (process.env.npm_lifecycle_event === 'unit' ? test : test.skip)('unit profile', () => {});",
+      "(process.env.npm_lifecycle_event === 'unit' ? test : test.skip)('unit profile', () => {});",
     );
     p.write(
       "package.json",
       JSON.stringify({ type: "commonjs", scripts: { test: "npm run unit", unit: "jest" } }),
     );
     expect(p.census("profile.test.cjs")).toMatchObject({
-      state: "ok",
-      tests: expect.arrayContaining([
-        expect.objectContaining({ name: "unit profile", status: "passed" }),
-      ]),
-    });
-    p.write(
-      "package.json",
-      JSON.stringify({ type: "commonjs", config: { locale: "fr" }, scripts: { test: "jest" } }),
-    );
-    expect(p.census("profile.test.cjs")).toMatchObject({
       state: "unverified",
-      reason: expect.stringContaining("`config`"),
+      reason: expect.stringContaining("whose native launch environment Sniff does not establish"),
     });
   }, 30_000);
 

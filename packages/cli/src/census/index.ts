@@ -981,7 +981,7 @@ function discoverJsFiles(
       }
     }
     const packagePath = join(cwd, "package.json");
-    const script = projectTestScript(physicalRoot, cwd, runner);
+    const script = projectTestScript(cwd, runner);
     const require = createRequire(packagePath);
     let dependencyDir = cwd;
     while (!existsSync(join(dependencyDir, "node_modules", runner, "package.json"))) {
@@ -1007,7 +1007,6 @@ function discoverJsFiles(
           ["--input-type=module", "-e", vitestDiscovery],
           {
             cwd,
-            env: script.env,
             input: JSON.stringify({
               runner: require.resolve("vitest/node"),
               files: [...absolute.keys()],
@@ -1046,7 +1045,6 @@ function discoverJsFiles(
             ],
             {
               cwd,
-              env: script.env,
               encoding: "utf8",
               timeout: 120_000,
               maxBuffer: 16 * 1024 * 1024,
