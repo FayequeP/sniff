@@ -4,19 +4,19 @@ import {
 } from "./cli/dist/chunk-I6JMYRS5.js";
 import {
   parseTrustedEvidence,
-  renderGate,
-  safeText
-} from "./cli/dist/chunk-AHCKG4N2.js";
+  renderGate
+} from "./cli/dist/chunk-UIOFBQU5.js";
 import {
   Verdict,
   context,
   getInput,
   getOctokit,
+  safeText,
   serializeVerdict,
   setOutput,
   summary,
   warning
-} from "./cli/dist/chunk-XJ34U7CP.js";
+} from "./cli/dist/chunk-OUQML7LI.js";
 import "./cli/dist/chunk-EBUMQO4B.js";
 import {
   __commonJS,

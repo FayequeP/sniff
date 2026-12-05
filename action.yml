@@ -5,7 +5,7 @@ branding:
   color: gray-dark
 inputs:
   operation:
-    description: Internal operation (analysis, gate-guard, comment-guard, or comment-publish)
+    description: Internal operation (analysis, deletion-evidence, deletion-gate, gate-guard, comment-guard, or comment-publish)
     default: analysis
   threshold:
     description: Minimum mutation kill rate between 0 and 1
@@ -16,6 +16,18 @@ inputs:
   mode:
     description: gate fails the step on a failing verdict; advisory reports neutral
     default: gate
+  deletions:
+    description: inline fails the analysis on test deletions; separate reports unambiguous deletion-only failures through the deletion-evidence and deletion-gate operations
+    default: inline
+  analysis-result:
+    description: Result of the analysis job, for the deletion-evidence and deletion-gate operations
+    required: false
+  deletion-count:
+    description: deletion-count output of the analysis job, for the deletion-evidence and deletion-gate operations
+    required: false
+  deletion-findings:
+    description: deletion-findings output of the analysis job, for the deletion-evidence and deletion-gate operations
+    required: false
   reporting:
     description: checks creates a check run; summary only writes to the job summary
     default: checks
@@ -75,6 +87,10 @@ outputs:
     description: Path to the masked PR report envelope, or empty outside a PR
   check-run-id:
     description: GitHub check run ID, or empty when using the job-summary fallback
+  deletion-count:
+    description: Number of blocking test deletions routed to the separate deletion check
+  deletion-findings:
+    description: Head-bound JSON manifest of the routed test deletions with their IDs and display titles
   allowed:
     description: Whether the read-only publisher guard approved a same-repository PR
   pr:
