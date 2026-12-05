@@ -132,14 +132,28 @@ async function createIsolatedVitest5(api, scratch, viteOptions) {
   }
 }
 
-async function createIsolatedVitest4({ createVitest }, runner, scratch, viteOptions) {
+async function createIsolatedVitest4(
+  { createVitest, VitestPlugin, createViteServer },
+  runner,
+  scratch,
+  viteOptions,
+) {
   const isolated = insideScratch(scratch);
-  if (typeof createVitest !== "function") problem();
-  const vite = JSON.parse(
-    readFileSync(createRequire(realpathSync(runner)).resolve("vite/package.json"), "utf8"),
-  ).version;
-  const [major, minor] = String(vite).split(".").map(Number);
-  if (!(major > 6 || (major === 6 && minor >= 1))) problem();
+  if (
+    typeof createVitest !== "function" ||
+    typeof VitestPlugin !== "function" ||
+    typeof createViteServer !== "function"
+  )
+    problem();
+  const vitePackage = createRequire(realpathSync(runner)).resolve("vite/package.json");
+  const [major, minor] = String(JSON.parse(readFileSync(vitePackage, "utf8")).version)
+    .split(".")
+    .map(Number);
+  if (!(major > 6 || (major === 6 && minor >= 4))) problem();
+  const { mergeConfig, resolveConfig } = await import(
+    pathToFileURL(join(dirname(realpathSync(vitePackage)), "dist/node/index.js")).href
+  );
+  if (typeof mergeConfig !== "function" || typeof resolveConfig !== "function") problem();
   const fsModuleCachePath = join(scratch, "module-cache");
   const assertIsolatedCache = (config, viteConfig) => {
     if (
@@ -156,57 +170,65 @@ async function createIsolatedVitest4({ createVitest }, runner, scratch, viteOpti
   };
   const loader = configLoader(viteOptions);
   const configured = configFile(viteOptions);
-  const guard = {
-    name: "sniff:census-isolation",
-    enforce: "post",
-    configResolved(config) {
-      const test = config.test ?? {};
-      if (
-        !isolated(config.cacheDir) ||
-        config.inlineConfig?.configLoader !== loader ||
-        (config.configFile ? resolve(config.configFile) : undefined) !== configured ||
-        test.projects !== undefined ||
-        "workspace" in test ||
-        test.browser?.enabled ||
-        config.plugins.some((plugin) => plugin.configureVitest)
-      ) {
-        problem();
-      }
-    },
+  const options = {
+    watch: false,
+    reporters: [],
+    allowOnly: true,
+    includeTaskLocation: true,
+    bail: 0,
+    cache: false,
+    experimental: { fsModuleCache: false, fsModuleCachePath },
   };
-  const vitest = await createVitest(
+  const overrides = {
+    ...viteOptions,
+    configLoader: loader,
+    server: { ...viteOptions.server, watch: null },
+    cacheDir: join(scratch, "vite-cache"),
+  };
+  const bootstrapRoot = join(scratch, "bootstrap");
+  mkdirSync(bootstrapRoot, { recursive: true });
+  const bootstrap = await createVitest(
     "test",
-    {
-      watch: false,
-      reporters: [],
-      allowOnly: true,
-      includeTaskLocation: true,
-      bail: 0,
-      cache: false,
-      experimental: { fsModuleCache: false, fsModuleCachePath },
-      config: configured ?? false,
-    },
-    {
-      ...viteOptions,
-      configLoader: loader,
-      server: { ...viteOptions.server, watch: null },
-      cacheDir: join(scratch, "vite-cache"),
-      plugins: [...(viteOptions.plugins ?? []), guard],
-    },
+    { ...options, root: bootstrapRoot, config: false },
+    { ...overrides, configFile: false },
   );
+  const Vitest = bootstrap.constructor;
+  await bootstrap.close();
+  if (typeof Vitest !== "function") problem();
+  const vitest = new Vitest("test", structuredClone(options));
   try {
+    const resolved = await resolveConfig(
+      mergeConfig(
+        {
+          configFile: configured ?? false,
+          configLoader: loader,
+          mode: "test",
+          plugins: await VitestPlugin({ ...options, config: configured ?? false }, vitest),
+        },
+        overrides,
+      ),
+      "serve",
+    );
+    const test = resolved.test ?? {};
+    if (
+      !isolated(resolved.cacheDir) ||
+      (resolved.configFile ? resolve(resolved.configFile) : undefined) !== configured ||
+      test.projects !== undefined ||
+      "workspace" in test ||
+      test.browser?.enabled ||
+      resolved.plugins.some((plugin) => plugin.configureVitest)
+    )
+      problem();
+    const server = await createViteServer(resolved);
+    if (server.config !== resolved || vitest.vite?.config !== resolved) problem();
+    if (vitest.config.api?.port) await server.listen();
     if (
       vitest.config.experimental?.fsModuleCachePath !== undefined &&
       resolve(vitest.config.experimental.fsModuleCachePath) !== fsModuleCachePath
     )
       problem();
     assertIsolatedCache(vitest.config, vitest.vite.config);
-    if (
-      vitest.projects.length !== 1 ||
-      vitest.projects[0].vite !== vitest.vite ||
-      !vitest.vite.config.plugins.includes(guard)
-    )
-      problem();
+    if (vitest.projects.length !== 1 || vitest.projects[0].vite !== vitest.vite) problem();
     for (const project of vitest.projects) assertIsolatedCache(project.config, project.vite.config);
     return vitest;
   } catch (error) {

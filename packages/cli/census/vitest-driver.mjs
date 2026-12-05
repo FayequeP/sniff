@@ -1,11 +1,14 @@
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import { createIsolatedVitest } from "./vitest-isolated.mjs";
 
 const input = JSON.parse(process.env.SNIFF_CENSUS_INPUT);
+const vitest4 = /^4\./.test(
+  String((await import(pathToFileURL(input.runner).href).catch(() => ({}))).version),
+);
 const setup = fileURLToPath(new URL("./vitest-setup.mjs", import.meta.url));
 const scratch = dirname(input.output);
 const focusMessage = "[Vitest] Unexpected .only modifier.";
@@ -119,7 +122,7 @@ function scanTasks(task, file, tests, parents = []) {
     const emptyFile =
       task.filepath === file &&
       (task.containsTest === false ||
-        (task.containsTest === undefined && task.tasks?.length === 0)) &&
+        (vitest4 && task.containsTest === undefined && task.tasks?.length === 0)) &&
       errors.length === 1 &&
       errors[0].message === `No test suite found in file ${file}`;
     if (errors.length && !emptyFile) {
@@ -273,7 +276,7 @@ try {
       attributableProjects.add(project);
     config.setupFiles.unshift(setup);
   }
-  await (typeof vitest.standalone === "function" ? vitest.standalone() : vitest.init());
+  await (vitest4 && typeof vitest.standalone !== "function" ? vitest.init() : vitest.standalone());
   const all = await vitest.globTestSpecifications();
   const wanted = new Set(input.files);
   const specifications = all.filter((spec) => wanted.has(spec.moduleId));
@@ -296,7 +299,7 @@ try {
   const run = await vitest.runTestSpecifications(specifications);
   if (run.unhandledErrors?.length) problem("Vitest reported an unhandled error");
   const files = vitest.state.getFiles();
-  const unmarkedFocus = files.every((file) => file.containsOnly === undefined);
+  const unmarkedFocus = vitest4 && files.every((file) => file.containsOnly === undefined);
   if (
     files.length !== wanted.size ||
     new Set(files.map((file) => file.filepath)).size !== wanted.size ||

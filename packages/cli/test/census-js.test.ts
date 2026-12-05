@@ -192,6 +192,32 @@ describe("Vitest runtime census", () => {
     expect(readdirSync(live)).toEqual([]);
   }, 30_000);
 
+  it("validates the settled configuration before Vite initializes its caches", () => {
+    const p = project("vitest");
+    const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
+    roots.push(live);
+    symlinkSync(live, path.join(p.cwd, "node_modules", "live"), "dir");
+    p.write("node_modules/tiny-cache-dep/package.json", JSON.stringify({ type: "module" }));
+    p.write("node_modules/tiny-cache-dep/index.js", `export const value = 42;`);
+    p.write(
+      "vitest.config.mjs",
+      `export default { plugins: [{ name: 'late', async configResolved(config) {
+          await new Promise((done) => setTimeout(done, 200));
+          config.cacheDir = config.root + '/node_modules/live/late';
+        } }],
+        test: { deps: { optimizer: { ssr: { enabled: true, include: ['tiny-cache-dep'] } } } } };`,
+    );
+    p.write(
+      "late.test.js",
+      `import { test, expect } from 'vitest'; import { value } from 'tiny-cache-dep'; test('late', () => expect(value).toBe(42));`,
+    );
+    expect(p.census("late.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest caches could not be isolated",
+    });
+    expect(readdirSync(live)).toEqual([]);
+  }, 30_000);
+
   it.skipIf(vitestMajor !== 4)(
     "fails closed on Vitest 4 when a plugin can inject projects before isolation is checked",
     () => {
