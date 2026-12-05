@@ -207,7 +207,7 @@ export async function run(): Promise<void> {
     const reporting = core.getInput("reporting") || "checks";
     const maxMinutes = core.getInput("max-minutes") || "10";
     const concurrency = core.getInput("concurrency");
-    const equivalence = core.getInput("equivalence") || "auto";
+    const equivalence = core.getInput("equivalence") || "off";
     const token = core.getInput("token", { required: reporting === "checks" });
     const directory = core.getInput("working-directory") || ".";
     const deletions = core.getInput("deletions") || "inline";
