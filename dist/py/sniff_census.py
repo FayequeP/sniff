@@ -16,6 +16,30 @@ from pathlib import Path
 
 sys.path.insert(0, os.getcwd())
 
+
+def inside(path, root):
+    return path == root or root in path.parents
+
+
+def redirect_to_snapshot(root, origin, runtime):
+    if origin == root:
+        return False
+    live = False
+    for index, entry in enumerate(sys.path):
+        if not entry:
+            continue
+        path = Path(entry).resolve()
+        if not inside(path, origin) or inside(path, root) or inside(path, runtime):
+            continue
+        live = True
+        target = root / path.relative_to(origin)
+        if target.is_dir():
+            sys.path[index] = str(target)
+    return live
+
+
+ORIGIN_PATHS = redirect_to_snapshot(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), Path(sys.prefix).resolve())
+
 try:
     import pytest
 except ImportError:
@@ -27,10 +51,6 @@ def write_report(path, tests, state, reason, focused=None, collected=None, consi
         json.dumps({"tests": tests, "focused": focused or [], "state": state, "reason": reason, "collectedFiles": collected or [], "consideredFiles": considered or []}),
         encoding="utf-8",
     )
-
-
-def inside(path, root):
-    return path == root or root in path.parents
 
 
 def node_path(node):
@@ -104,15 +124,55 @@ class Census:
             pass
         self.setting_profile = False
         self.audit_seen = False
+        self.paths = {}
+        self.project_files = {}
+        self.live_files = {}
+        self.categories = {}
+        self.project_frames = 0
+        self.helper = Path(__file__).resolve()
+
+    def resolved(self, filename):
+        if filename not in self.paths:
+            path = Path(filename)
+            self.paths[filename] = path.resolve() if path.is_absolute() else None
+        return self.paths[filename]
+
+    def category(self, filename):
+        if filename not in self.categories:
+            self.check_live_path(filename)
+            path = self.resolved(filename)
+            if path is None or path == self.helper or any(inside(path, directory) for directory in (self.scratch, self.pytest_dir, self.pytest_internal_dir)):
+                category = "ignored"
+            elif self.in_project(filename):
+                category = "project"
+            elif inside(path, self.stdlib_dir) and "site-packages" not in path.parts:
+                category = "unittest" if "unittest" in path.parts else "stdlib"
+            else:
+                category = "library"
+            self.categories[filename] = category
+        elif self.live_files.get(filename):
+            self.check_live_path(filename)
+        return self.categories[filename]
+
+    def in_project(self, filename):
+        if filename not in self.project_files:
+            path = self.resolved(filename)
+            self.project_files[filename] = path is not None and inside(path, self.root) and not inside(path, self.runtime_dir)
+        return self.project_files[filename]
+
+    def subprocess_started(self, frame=None):
+        if ORIGIN_PATHS:
+            self.issue("a subprocess can import code from the original checkout, because the Python path points into it")
+        self.count_issue("assertions in subprocesses cannot be instrumented", frame or sys._getframe(1))
 
     def check_live_path(self, filename):
         if self.origin == self.root or not isinstance(filename, (str, bytes, os.PathLike)):
             return
-        path = Path(os.fsdecode(filename))
-        if not path.is_absolute():
-            return
-        path = path.resolve()
-        if path != Path(__file__).resolve() and inside(path, self.origin) and not inside(path, self.root) and not inside(path, self.runtime_dir):
+        filename = os.fsdecode(filename)
+        if filename not in self.live_files:
+            path = self.resolved(filename)
+            self.live_files[filename] = path is not None and path != self.helper and inside(path, self.origin) and not inside(path, self.root) and not inside(path, self.runtime_dir)
+        if self.live_files[filename]:
             self.issue("Python imported code from the original checkout instead of the snapshot")
 
     def audit(self, event, args):
@@ -121,7 +181,7 @@ class Census:
         elif event == "import" and len(args) > 1 and args[1]:
             self.check_live_path(args[1])
         elif event in ("os.fork", "os.forkpty", "os.posix_spawn", "os.system", "os.spawn", "subprocess.Popen", "_posixsubprocess.fork_exec"):
-            self.issue("assertions in subprocesses cannot be instrumented")
+            self.subprocess_started()
         elif event == "_thread.start_new_thread":
             self.issue("assertions in spawned threads cannot be instrumented")
         elif event == "sys.setprofile" and not self.setting_profile:
@@ -140,7 +200,7 @@ class Census:
         if event == "c_call" and arg in self.thread_calls or event == "call" and frame.f_code is self.thread_start:
             self.issue("assertions in spawned threads cannot be instrumented")
         elif event == "c_call" and arg in self.process_calls or event == "call" and frame.f_code in (self.subprocess_start, self.multiprocessing_start):
-            self.issue("assertions in subprocesses cannot be instrumented")
+            self.subprocess_started(frame)
 
     def check_loaded_modules(self):
         for module in list(sys.modules.values()):
@@ -359,10 +419,9 @@ class Census:
         if self.in_shared_fixture(frame):
             return
         while frame:
-            path = Path(frame.f_code.co_filename)
-            if path.is_absolute():
-                path = path.resolve()
-                if inside(path, self.root) and not inside(path, self.runtime_dir) and path != Path(__file__).resolve():
+            path = self.resolved(frame.f_code.co_filename)
+            if path is not None:
+                if self.in_project(frame.f_code.co_filename) and path != self.helper:
                     if not self.is_support(path):
                         self.count_issue("an assertion ran outside the instrumented test files and helpers")
                     else:
@@ -382,7 +441,7 @@ class Census:
                     start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
                     if start == code.co_firstlineno:
                         return list(ast.walk(node))
-            lines = [line for _, line in dis.findlinestarts(code)]
+            lines = [line for _, line in dis.findlinestarts(code) if line is not None]
             end = max(lines, default=code.co_firstlineno)
             return [node for node in ast.walk(tree) if hasattr(node, "lineno") and code.co_firstlineno <= node.lineno <= end]
         except (OSError, SyntaxError, UnicodeError, ValueError):
@@ -393,40 +452,35 @@ class Census:
             return
         self.watch_workers(frame, event, arg)
         if event == "c_call" and arg in (builtins.exec, builtins.eval, builtins.compile):
-            source = Path(frame.f_code.co_filename)
-            if source.is_absolute() and inside(source.resolve(), self.root):
+            source = self.resolved(frame.f_code.co_filename)
+            if source is not None and inside(source, self.root):
                 self.issue("dynamic Python code cannot be fully instrumented")
+            return
+        if event == "return":
+            if self.category(frame.f_code.co_filename) == "project":
+                self.project_frames = max(0, self.project_frames - 1)
             return
         if event != "call":
             return
         code = frame.f_code
+        if self.category(code.co_filename) == "project":
+            self.project_frames += 1
         if code is self.pytest_raises:
             self.count_issue("pytest.raises and non-assert-statement checks are not counted", frame)
             return
-        filename = Path(code.co_filename)
-        if not filename.is_absolute():
+        category = self.category(code.co_filename)
+        if category == "ignored" or frame.f_globals.get("__name__", "").startswith("pluggy."):
             return
-        path = filename.resolve()
-        self.check_live_path(path)
-        if path == Path(__file__).resolve() or inside(path, self.scratch):
-            return
-        if inside(path, self.pytest_dir) or inside(path, self.pytest_internal_dir) or frame.f_globals.get("__name__", "").startswith("pluggy."):
-            return
-        in_project = inside(path, self.root) and not inside(path, self.runtime_dir)
+        path = self.resolved(code.co_filename)
+        in_project = category == "project"
         if in_project and code.co_flags & (inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR):
             self.issue("asynchronous test execution cannot be fully instrumented")
         if not in_project:
-            if inside(path, self.stdlib_dir) and "site-packages" not in path.parts:
-                if code.co_name.startswith("assert") and "unittest" in path.parts:
+            if category in ("stdlib", "unittest"):
+                if category == "unittest" and code.co_name.startswith("assert"):
                     self.count_issue("unittest assertions are not counted by pytest", frame)
                 return
-            parent = frame.f_back
-            while parent:
-                parent_path = Path(parent.f_code.co_filename)
-                if parent_path.is_absolute() and inside(parent_path.resolve(), self.root) and not inside(parent_path.resolve(), self.runtime_dir):
-                    break
-                parent = parent.f_back
-            if parent is None:
+            if not self.project_frames:
                 return
         key = (code, "@pytest_ar" in frame.f_globals)
         reasons = self.analyzed.get(key)
@@ -466,6 +520,7 @@ class Census:
         previous = sys.getprofile()
         if previous != self.watch_workers:
             self.issue("the Python profiler was changed during pytest")
+        self.project_frames = 0
         self.set_profile(self.profile)
         try:
             yield

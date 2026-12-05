@@ -26,6 +26,13 @@ import {
   verifyMochaMutationSelection,
 } from "./mocha.js";
 import { runPytestCensus } from "./pytest.js";
+import {
+  isPlainScript,
+  jestOptions,
+  projectTestScript,
+  resolveTestScript,
+  vitestOptions,
+} from "./script.js";
 import type { AnyCensusRun as CensusRun } from "./types.js";
 
 type Classifier = (path: string) => Classification | undefined;
@@ -611,17 +618,14 @@ function needsDiscovery(
                   devDependencies: z.record(z.string(), z.unknown()).optional(),
                 })
                 .parse(JSON.parse(text));
-              const script = pkg.scripts?.test;
+              const script = resolveTestScript(pkg.scripts);
               uncertain ||=
                 pkg.jest !== undefined ||
                 pkg.mocha !== undefined ||
                 pkg.dependencies?.mocha !== undefined ||
                 pkg.devDependencies?.mocha !== undefined ||
                 (script !== undefined &&
-                  (typeof script !== "string" ||
-                    !/^\s*(?:vitest(?:\s+(?:run|--run))?|jest(?:\s+--runInBand)?)\s*$/.test(
-                      script,
-                    )));
+                  (!("runner" in script) || script.runner === "mocha" || !isPlainScript(script)));
             } catch (error) {
               if (error instanceof BudgetExceeded) throw error;
               uncertain = true;
@@ -911,21 +915,24 @@ const input = JSON.parse(readFileSync(0, 'utf8'));
 let vitest;
 try {
   const { createIsolatedVitest } = await import(pathToFileURL(input.helper).href);
-  vitest = await createIsolatedVitest(input.runner, input.scratch);
+  vitest = await createIsolatedVitest(input.runner, input.scratch, {}, input.options);
   if (!Array.isArray(vitest.projects) || !vitest.projects.length) throw new Error('No Vitest projects');
+  const shared = vitest.projects.find(({ config }) => config.isolate === false);
   for (const { config } of vitest.projects) {
-    if (config.testNamePattern || config.tagsFilter || config.shard || config.isolate === false ||
+    if (config.testNamePattern || config.tagsFilter || config.shard ||
         config.sequence?.hooks !== 'stack' ||
         (config.sequence?.setupFiles && config.sequence.setupFiles !== 'list')) {
       throw new Error('Unsupported Vitest selection or setup');
     }
   }
-  const specifications = await vitest.globTestSpecifications();
   const wanted = new Set(input.files);
-  const selected = specifications.map(spec => spec.moduleId).filter(file => wanted.has(file));
+  const selected = shared ? undefined : (await vitest.globTestSpecifications())
+    .map(spec => spec.moduleId).filter(file => wanted.has(file));
   await vitest.close();
   vitest = undefined;
-  writeFileSync(input.output, JSON.stringify(selected));
+  writeFileSync(input.output, JSON.stringify(selected ?? {
+    error: \`Vitest project \${JSON.stringify(shared.config.name ?? '')} sets isolate: false, so its test files share state and cannot be censused file by file\`,
+  }));
 } catch {
   if (vitest) await vitest.close().catch(() => {});
   process.exitCode = 1;
@@ -974,21 +981,7 @@ function discoverJsFiles(
       }
     }
     const packagePath = join(cwd, "package.json");
-    if (existsSync(packagePath)) {
-      const pkg: unknown = JSON.parse(readFileSync(packagePath, "utf8"));
-      const parsed = z
-        .object({ scripts: z.record(z.string(), z.unknown()).optional() })
-        .safeParse(pkg);
-      if (!parsed.success) throw new Error("Cannot read the runner's package configuration");
-      const script = parsed.data.scripts?.test;
-      const supported =
-        runner === "vitest"
-          ? /^\s*vitest(?:\s+(?:run|--run))?\s*$/
-          : /^\s*jest(?:\s+--runInBand)?\s*$/;
-      if (script !== undefined && (typeof script !== "string" || !supported.test(script))) {
-        throw new Error("The test script's runner configuration cannot be determined safely");
-      }
-    }
+    const script = projectTestScript(cwd, runner);
     const require = createRequire(packagePath);
     let dependencyDir = cwd;
     while (!existsSync(join(dependencyDir, "node_modules", runner, "package.json"))) {
@@ -1017,6 +1010,7 @@ function discoverJsFiles(
             input: JSON.stringify({
               runner: require.resolve("vitest/node"),
               files: [...absolute.keys()],
+              options: vitestOptions(script),
               output,
               helper: fileURLToPath(new URL("../../census/vitest-isolated.mjs", import.meta.url)),
               scratch: directory,
@@ -1031,7 +1025,10 @@ function discoverJsFiles(
         if (processResult.error || processResult.status !== 0 || !existsSync(output)) {
           throw new Error("Vitest configuration or file discovery could not be verified");
         }
-        return JSON.parse(readFileSync(output, "utf8"));
+        const discovered: unknown = JSON.parse(readFileSync(output, "utf8"));
+        const refused = z.object({ error: z.string() }).safeParse(discovered);
+        if (refused.success) throw new Error(refused.data.error);
+        return discovered;
       });
     } else {
       const binary = require.resolve("jest/bin/jest");
@@ -1039,7 +1036,13 @@ function discoverJsFiles(
         const run = (args: string[]) =>
           spawnWithBudget(
             process.execPath,
-            [binary, ...args, "--no-cache", `--cacheDirectory=${directory}`],
+            [
+              binary,
+              ...jestOptions(script),
+              ...args,
+              "--no-cache",
+              `--cacheDirectory=${directory}`,
+            ],
             {
               cwd,
               encoding: "utf8",
@@ -1052,6 +1055,11 @@ function discoverJsFiles(
         const shown = run(["--showConfig", "--runInBand"]);
         if (shown.error || shown.status !== 0)
           throw new Error("Jest configuration could not be loaded");
+        const projects = (JSON.parse(shown.stdout) as { configs?: unknown[] }).configs?.length ?? 0;
+        if (projects > 1)
+          throw new Error(
+            `Jest configuration defines ${projects} projects; the census supports a single Jest project`,
+          );
         const config = z
           .object({
             configs: z
@@ -1108,7 +1116,7 @@ function discoverJsFiles(
     if (error instanceof BudgetExceeded) throw error;
     if (
       error instanceof Error &&
-      /^(?:Affected files|Cannot read|The test script|The (?:vitest|jest) dependency|Unsupported|Vitest configuration|Jest configuration|Jest runner|Jest file|The runner returned)/.test(
+      /^(?:Affected files|Cannot read|The test script|The (?:vitest|jest) dependency|Unsupported|Vitest configuration|Vitest project|Jest configuration|Jest runner|Jest file|The runner returned)/.test(
         error.message,
       )
     ) {
@@ -1123,6 +1131,7 @@ function findProject(at: Workspace, file: string): { runner: Runner; cwd: string
   let dir = dirname(absolute);
   const isPython = file.endsWith(".py");
   let hasViteConfig = false;
+  let unsupportedRunner: string | undefined;
   while (inside(at.root, dir)) {
     if (isPython) {
       const configs = Object.fromEntries(
@@ -1159,6 +1168,9 @@ function findProject(at: Workspace, file: string): { runner: Runner; cwd: string
           ? (pkg.scripts as Record<string, unknown>)
           : {};
       const script = typeof scripts.test === "string" ? scripts.test : "";
+      const resolved = resolveTestScript(scripts);
+      if (resolved && "reason" in resolved && resolved.reason.includes("does not support"))
+        unsupportedRunner ??= resolved.reason;
       const deps = {
         ...(pkg.dependencies as object | undefined),
         ...(pkg.devDependencies as object | undefined),
@@ -1194,7 +1206,7 @@ function findProject(at: Workspace, file: string): { runner: Runner; cwd: string
   if (isPython) return { runner: "pytest", cwd: inside(at.cwd, absolute) ? at.cwd : at.root };
   if (hasViteConfig)
     return `Cannot establish a test runner for ${file}; a Vite configuration may define tests.`;
-  return `Cannot identify a Vitest or Jest project for ${file}.`;
+  return `Cannot identify a Vitest or Jest project for ${file}.${unsupportedRunner ? ` ${unsupportedRunner}` : ""}`;
 }
 
 function inside(root: string, path: string): boolean {

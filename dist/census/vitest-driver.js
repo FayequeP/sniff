@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-async function createIsolatedVitest(runner, scratch2, viteOptions = {}) {
+async function createIsolatedVitest(runner, scratch2, viteOptions = {}, cliOptions = {}) {
   const problem2 = () => {
     throw new Error("Vitest caches could not be isolated");
   };
@@ -34,6 +34,7 @@ async function createIsolatedVitest(runner, scratch2, viteOptions = {}) {
     problem2();
   }
   const options = {
+    ...cliOptions,
     watch: false,
     reporters: [],
     allowOnly: true,
@@ -48,7 +49,8 @@ async function createIsolatedVitest(runner, scratch2, viteOptions = {}) {
     const files = ["vitest.config", "vite.config"].flatMap(
       (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`)
     );
-    const configured = typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : files.map((file) => resolve(file)).find(existsSync);
+    const root = resolve(cliOptions.root ?? ".");
+    const configured = typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : typeof cliOptions.config === "string" ? resolve(root, cliOptions.config) : files.map((file) => resolve(root, file)).find(existsSync);
     let commonjs = Boolean(configured && /\.(?:cjs|cts)$/.test(configured));
     if (configured?.endsWith(".js")) {
       commonjs = true;
@@ -262,8 +264,12 @@ function scanFocus(task, file, focused, parents = []) {
   }
 }
 try {
-  const configFile = ["vitest.config", "vite.config"].flatMap(
-    (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => resolve2(`${name}${ext}`))
+  const options = input.options ?? {};
+  const root = resolve2(options.root ?? ".");
+  const configFile = typeof options.config === "string" ? resolve2(root, options.config) : ["vitest.config", "vite.config"].flatMap(
+    (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map(
+      (ext) => resolve2(root, `${name}${ext}`)
+    )
   ).find(existsSync2);
   let configSource;
   try {
@@ -271,12 +277,17 @@ try {
   } catch {
   }
   const configSafe = simpleConfig(configFile, configSource);
-  vitest = await createIsolatedVitest(input.runner, scratch);
+  vitest = await createIsolatedVitest(input.runner, scratch, {}, options);
   const unobservableProjects = /* @__PURE__ */ new Set();
   const attributableProjects = /* @__PURE__ */ new Set();
   for (const project of vitest.projects) {
     const config = project.config;
-    if (config.testNamePattern || config.tagsFilter || config.shard || config.isolate === false || config.sequence?.hooks !== "stack" || config.sequence?.setupFiles && config.sequence.setupFiles !== "list") {
+    if (config.isolate === false) {
+      problem(
+        `Vitest project ${JSON.stringify(config.name ?? "")} sets isolate: false, so its test files share state and cannot be censused file by file`
+      );
+    }
+    if (config.testNamePattern || config.tagsFilter || config.shard || config.sequence?.hooks !== "stack" || config.sequence?.setupFiles && config.sequence.setupFiles !== "list") {
       problem("Vitest selection or setup configuration cannot be observed safely");
     }
     const inline = config.server?.deps?.inline;

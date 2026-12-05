@@ -278,17 +278,58 @@ describe("Vitest runtime census", () => {
     const p = project("vitest");
     p.write("script.test.js", `import { test } from 'vitest'; test('case', () => {});`);
     for (const script of [
-      "vitest run --config suite.mjs",
-      "vitest run -c suite.mjs",
       "vitest run && echo done",
+      "vitest run script.test.js",
+      "vitest run --globals",
+      "TZ=UTC vitest run",
     ]) {
       p.write("package.json", JSON.stringify({ type: "module", scripts: { test: script } }));
-      expect(p.census("script.test.js").state).toBe("unverified");
+      expect(p.census("script.test.js")).toMatchObject({
+        state: "unverified",
+        reason: expect.stringMatching(/^The test script /),
+      });
     }
     for (const script of ["vitest", "vitest run", "vitest --run"]) {
       p.write("package.json", JSON.stringify({ type: "module", scripts: { test: script } }));
       expect(p.census("script.test.js").state).toBe("ok");
     }
+  }, 30_000);
+
+  it("ignores non-runner steps and passes the script's Vitest config through", () => {
+    const p = project("vitest");
+    p.write("script.test.js", `import { test } from 'vitest'; test('case', () => {});`);
+    p.write("other.test.js", `import { test } from 'vitest'; test('other', () => {});`);
+    p.write("suite.mjs", "export default { test: { include: ['other.test.js'] } };\n");
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: {
+          test: "vitest run --coverage --reporter=dot && npm run lint",
+          lint: "tsc --noEmit",
+        },
+      }),
+    );
+    expect(p.census("script.test.js")).toMatchObject({ state: "ok", tests: [{ name: "case" }] });
+    p.write(
+      "package.json",
+      JSON.stringify({ type: "module", scripts: { test: "vitest run -c suite.mjs" } }),
+    );
+    expect(p.census("script.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest could not uniquely select every requested test file",
+    });
+    expect(p.census("other.test.js")).toMatchObject({ state: "ok", tests: [{ name: "other" }] });
+  }, 30_000);
+
+  it("names isolate: false as the reason a Vitest project cannot be censused", () => {
+    const p = project("vitest");
+    p.write("script.test.js", `import { test } from 'vitest'; test('case', () => {});`);
+    p.write("vitest.config.mjs", "export default { test: { name: 'runtime', isolate: false } };\n");
+    expect(p.census("script.test.js")).toMatchObject({
+      state: "unverified",
+      reason: expect.stringContaining('Vitest project "runtime" sets isolate: false'),
+    });
   }, 30_000);
 
   it("includes assertions in onTestFinished callbacks", () => {
@@ -801,14 +842,67 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
   it("fails closed when a Jest test script cannot be preserved", () => {
     const p = project("jest");
     p.write("script.test.cjs", `test('case', () => {});`);
-    for (const script of ["jest --config suite.cjs", "jest -c suite.cjs", "jest && echo done"]) {
-      p.write("package.json", JSON.stringify({ type: "commonjs", scripts: { test: script } }));
+    for (const script of [
+      "jest && echo done",
+      "jest script",
+      "jest -t case",
+      "jest --config missing.cjs",
+      "npm run lint && jest --maxWorkers=2",
+    ]) {
+      p.write(
+        "package.json",
+        JSON.stringify({ type: "commonjs", scripts: { test: script, lint: "eslint ." } }),
+      );
       expect(p.census("script.test.cjs").state).toBe("unverified");
     }
-    for (const script of ["jest", "jest --runInBand"]) {
-      p.write("package.json", JSON.stringify({ type: "commonjs", scripts: { test: script } }));
+    for (const script of [
+      "jest",
+      "jest --runInBand",
+      "jest --coverage --ci --verbose",
+      "jest --maxWorkers=2 && npm run lint",
+    ]) {
+      p.write(
+        "package.json",
+        JSON.stringify({ type: "commonjs", scripts: { test: script, lint: "eslint ." } }),
+      );
       expect(p.census("script.test.cjs").state).toBe("ok");
     }
+  }, 30_000);
+
+  it("refuses a Jest run reached through a nested npm script", () => {
+    const p = project("jest");
+    p.write(
+      "profile.test.cjs",
+      "(process.env.npm_lifecycle_event === 'unit' ? test : test.skip)('unit profile', () => {});",
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({ type: "commonjs", scripts: { test: "npm run unit", unit: "jest" } }),
+    );
+    expect(p.census("profile.test.cjs")).toMatchObject({
+      state: "unverified",
+      reason: expect.stringContaining("whose native launch environment Sniff does not establish"),
+    });
+  }, 30_000);
+
+  it("passes the script's Jest config through to the census", () => {
+    const p = project("jest");
+    p.write(
+      "script.test.cjs",
+      `test('case', () => { if (!globalThis.fromSuite) throw new Error('suite config was not used'); });`,
+    );
+    p.write("setup.cjs", "globalThis.fromSuite = true;\n");
+    p.write(
+      "suite.cjs",
+      "module.exports = { testMatch: ['**/*.test.cjs'], setupFiles: ['<rootDir>/setup.cjs'] };\n",
+    );
+    p.write("package.json", JSON.stringify({ type: "commonjs", scripts: { test: "jest" } }));
+    expect(p.census("script.test.cjs").state).toBe("failed");
+    p.write(
+      "package.json",
+      JSON.stringify({ type: "commonjs", scripts: { test: "jest --config ./suite.cjs" } }),
+    );
+    expect(p.census("script.test.cjs")).toMatchObject({ state: "ok", tests: [{ name: "case" }] });
   }, 30_000);
 
   it("does not attribute a shared beforeAll assertion to a test", () => {
@@ -1000,8 +1094,22 @@ describe.skipIf(!jestPackage)("Jest runtime census", () => {
     );
     expect(p.census("docblock.test.cjs")).toMatchObject({
       state: "unverified",
-      reason: "Jest Circus focus instrumentation did not run",
+      reason: expect.stringMatching(
+        /^Jest ran (?:.*\/)?docblock\.test\.cjs in another test environment, such as one selected with @jest-environment/,
+      ),
     });
+  }, 30_000);
+
+  it("reports why a Jest test file could not run", () => {
+    const p = project("jest");
+    p.write("broken.test.cjs", "require('./missing-module');\ntest('one', () => {});\n");
+    expect(p.census("broken.test.cjs")).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(
+        /^Jest could not load (?:.*\/)?broken\.test\.cjs; see the local Sniff output/,
+      ),
+    });
+    expect(p.census("broken.test.cjs").reason).not.toContain("missing-module");
   }, 30_000);
 
   it.each(["skip", "todo"])(

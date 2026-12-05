@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { resolveTestScript } from "../src/census/script.js";
+
+const resolve = (test: string, scripts: Record<string, string> = {}) =>
+  resolveTestScript({ ...scripts, test });
+const reasonOf = (result: ReturnType<typeof resolveTestScript>) => {
+  expect(result).toHaveProperty("reason");
+  return (result as { reason: string }).reason;
+};
+const LAUNCH =
+  "through a package manager or wrapper, whose native launch environment Sniff does not establish";
+
+describe("test script classifier", () => {
+  it.each([
+    ["vitest", {}],
+    ["vitest run", {}],
+    ["vitest --run", {}],
+    ["jest", {}],
+    ["jest --runInBand", {}],
+  ])("keeps the plain script %s plain", (script) => {
+    expect(resolve(script)).toMatchObject({ projects: [] });
+    expect(resolve(script)).not.toHaveProperty("config");
+  });
+
+  it("accepts a direct runner and steps strictly after it", () => {
+    expect(resolve("jest --coverage --verbose")).toEqual({ runner: "jest", projects: [] });
+    expect(resolve("jest --config ./scripts/jest/jest.config.js")).toEqual({
+      runner: "jest",
+      config: "./scripts/jest/jest.config.js",
+      projects: [],
+    });
+    expect(resolve("vitest run --coverage && pnpm lint && pnpm test:types")).toEqual({
+      runner: "vitest",
+      projects: [],
+    });
+    expect(resolve("jest && npm run check:type:ts")).toEqual({ runner: "jest", projects: [] });
+    expect(resolve("jest && tsc -p tsconfig.json && tsup")).toEqual({
+      runner: "jest",
+      projects: [],
+    });
+    expect(resolve("node_modules/.bin/vitest run --dir src")).toEqual({
+      runner: "vitest",
+      dir: "src",
+      projects: [],
+    });
+    expect(resolve("jest --ci --rootDir packages")).toEqual({
+      runner: "jest",
+      ci: true,
+      root: "packages",
+      projects: [],
+    });
+  });
+
+  it.each([
+    ["npm run unit", { unit: "jest" }],
+    ["npm test", {}],
+    ["npm exec -- mocha", {}],
+    ["npx jest", {}],
+    ["pnpm unit", { unit: "mocha" }],
+    ["pnpm run unit", { unit: "mocha" }],
+    ["pnpm -r test", {}],
+    ['pnpm run "/^test:/"', { "test:unit": "jest" }],
+    ["yarn jest --ci", {}],
+    ["nr unit", { unit: "vitest" }],
+    ["run-s test:*", { "test:a": "jest" }],
+    ["cross-env TZ=UTC jest", {}],
+    ["npm run lint && jest", { lint: "eslint ." }],
+  ])("refuses the package-manager or wrapper launch %s", (script, scripts) => {
+    expect(reasonOf(resolve(script, scripts))).toContain(LAUNCH);
+  });
+
+  it.each([
+    [
+      "tsc -p tsconfig.spec.json && vp test --run",
+      "`vp test`, which Sniff's census does not support",
+    ],
+    ["node --test", "`node --test`, which Sniff's census does not support"],
+    ["bun test", "`bun test`, which Sniff's census does not support"],
+    ["vitest run && echo done", "`echo done`"],
+    ["vitest run src/", "filters the tests it runs"],
+    ["vitest run --globals", "`--globals` to vitest, which Sniff cannot preserve"],
+    ["jest -t name", "`-t` to jest"],
+    ["jest --ci=false", "`--ci=false` to jest"],
+    ["TZ=UTC jest", "environment variable TZ"],
+    ["jest || true", "shell syntax"],
+    ["jest; tsc", "shell syntax"],
+    ["eslint . & jest", "shell syntax"],
+    ["vitest run && jest", "more than once"],
+    ["tsc", "does not run Vitest, Jest or Mocha"],
+    ["tsc --noEmit && vitest", "runs `tsc --noEmit` before the tests"],
+    [
+      "eslint --format ./display.cjs . && mocha",
+      "runs `eslint --format ./display.cjs .` before the tests",
+    ],
+    ["./scripts/vitest", "`./scripts/vitest` by path"],
+    ["vitest --config a.ts --config b.ts", "more than once"],
+  ])("refuses %s with a specific reason", (script, reason) => {
+    expect(reasonOf(resolve(script))).toContain(reason);
+  });
+
+  it.each([
+    [
+      { test: "vitest", pretest: "node scripts/generate-fixtures.js" },
+      "`pretest` lifecycle script",
+    ],
+    [{ test: "jest", posttest: "eslint ." }, "`posttest` lifecycle script"],
+  ])("refuses lifecycle hooks around the test script: %j", (scripts, reason) => {
+    expect(reasonOf(resolveTestScript(scripts))).toContain(reason);
+  });
+});
