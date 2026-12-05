@@ -86,6 +86,7 @@ async function createIsolatedVitest5(api, scratch, viteOptions, cliOptions) {
   }
   const options = {
     ...cliOptions,
+    ...(typeof cliOptions.config === "string" && { config: configFile(viteOptions, cliOptions) }),
     watch: false,
     reporters: [],
     allowOnly: true,
