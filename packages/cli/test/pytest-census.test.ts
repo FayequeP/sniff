@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -945,10 +946,25 @@ def install():
     );
 
     const { python } = pytestVenv(join(origin, ".venv"));
-    const backend = spawnSync(python, ["-c", "import pip, setuptools, wheel"], {
-      encoding: "utf8",
-    });
-    if (backend.status !== 0) context.skip();
+    const backend = spawnSync(
+      python,
+      [
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "setuptools==84.2.1",
+        "wheel==0.48.0",
+      ],
+      { encoding: "utf8" },
+    );
+    if (backend.status !== 0) {
+      expect(
+        process.env.CI,
+        `CI must run the editable-install test: ${backend.stderr}`,
+      ).toBeFalsy();
+      context.skip();
+    }
     const installed = spawnSync(
       python,
       ["-m", "pip", "install", "--no-build-isolation", "--no-deps", "-e", originalProject],
@@ -1008,7 +1024,14 @@ def install():
       state: "unverified",
       reason: expect.stringMatching(/Python environment/),
     });
-  }, 60_000);
+    const version = spawnSync(python, ["-c", "import platform; print(platform.python_version())"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const marker = `pytest census real editable-install test ran on Python ${version}`;
+    console.log(marker);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${marker}\n`);
+  }, 120_000);
 });
 
 describe("pytest census input and environment validation", () => {
