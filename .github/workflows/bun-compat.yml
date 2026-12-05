@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   bun-compat:
-    runs-on: namespace-profile-sniff-linux
+    runs-on: namespace-profile-sniff-linux;job.priority=1
     timeout-minutes: 12
     strategy:
       fail-fast: false
