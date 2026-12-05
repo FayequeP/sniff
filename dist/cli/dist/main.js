@@ -6,12 +6,13 @@ import {
 import "./chunk-WX5NAWU6.js";
 
 // ../cli/src/main.ts
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 var USAGE = `Usage:
   sniff check [--base <ref>] [--head <ref>] [--threshold <0-1>] [--max-minutes <minutes>]
               [--format json|text|markdown|prompt] [--no-mutation]
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
-              [--equivalence auto|native|off]
+              [--equivalence auto|native|off] [--witness-diagnostics <dir>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
   sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
@@ -29,6 +30,8 @@ check   Compare the working tree (or --head) against its merge-base with --base
         --equivalence off (default) trusts only bare runner commands; auto also runs the
         project's own test script when it is not a bare runner command and verifies the
         census only if both agree; native does so for every test script.
+        --witness-diagnostics <dir> (or SNIFF_WITNESS_DIAGNOSTICS) keeps each witnessed
+        command's output, reports and guard changes there; they may contain secrets.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
@@ -45,7 +48,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-TYMOH5AU.js");
+      const { runHook } = await import("./chunk-TICMDR5R.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -58,7 +61,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-JLYQRSYM.js");
+      const { serveMcp } = await import("./chunk-BZLXOQZ6.js");
       await serveMcp();
       return 0;
     } catch {
@@ -169,6 +172,7 @@ async function check(argv) {
       "fail-on-weakening": { type: "string", default: "true" },
       concurrency: { type: "string" },
       equivalence: { type: "string", default: "off" },
+      "witness-diagnostics": { type: "string" },
       format: { type: "string", default: "json" },
       mutation: { type: "boolean", default: true }
     },
@@ -210,7 +214,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-VXH5UAI3.js"),
+    import("./chunk-L4ZKH222.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),
@@ -226,6 +230,7 @@ async function check(argv) {
     mutation: values.mutation,
     maxMinutes,
     equivalence,
+    witnessDiagnostics: values["witness-diagnostics"] === void 0 ? void 0 : resolve(values["witness-diagnostics"]),
     presentation: values.format !== "json",
     onDiagnostic: (message) => {
       const text = Array.from(redactEnvironment(message));

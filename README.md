@@ -71,17 +71,18 @@ The pinned Action runs project tests on its own Node 24, so init refuses a proje
 
 ### CLI options and exit codes
 
-| Option                                    | Meaning                                                                               |
-| ----------------------------------------- | ------------------------------------------------------------------------------------- |
-| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.                  |
-| `--head <ref>`                            | Check this commit instead of the working tree.                                        |
-| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                                     |
-| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run.             |
-| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                            |
-| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.                           |
-| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.                   |
-| `--equivalence <auto\|native\|off>`       | How the JavaScript census proves it matches the project's test script; default `off`. |
-| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                                        |
+| Option                                    | Meaning                                                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--base <ref>`                            | Compare against the merge base with this ref; default `origin/HEAD`.                                                                             |
+| `--head <ref>`                            | Check this commit instead of the working tree.                                                                                                   |
+| `--threshold <0-1>`                       | Minimum kill rate, default `0.8`.                                                                                                                |
+| `--no-mutation`                           | Skip mutation testing; the runtime census and weakening checks still run.                                                                        |
+| `--fail-on-weakening <true\|false>`       | Fail on error-severity weakening findings; default `true`.                                                                                       |
+| `--max-minutes <minutes>`                 | Positive run budget; default 10 minutes on Linux and macOS.                                                                                      |
+| `--concurrency <positive integer>`        | Limit engine workers; otherwise leave engine concurrency unchanged.                                                                              |
+| `--equivalence <auto\|native\|off>`       | How the JavaScript census proves it matches the project's test script; default `off`.                                                            |
+| `--witness-diagnostics <dir>`             | Keep each witnessed command's output, witness reports and guard changes in `<dir>` (also `SNIFF_WITNESS_DIAGNOSTICS`); they may contain secrets. |
+| `--format <json\|text\|markdown\|prompt>` | Output format; default `json`.                                                                                                                   |
 
 `sniff check` exits 0 for `pass` or `skipped`, 1 for `fail`, and 2 for `error`, `budget_exceeded`, or invalid usage. `sniff --version` prints the CLI version. Budget and Windows limitations are described below.
 
@@ -106,6 +107,8 @@ By default (`--equivalence off`) Sniff trusts only bare runner scripts, and any 
 - for Jest, passing-assertion counts match wherever both sides report one;
 - the command failed only if a test failed;
 - the checkout's Git status and a walk of `node_modules` entry metadata (name, size, modification time and inode, to depth 4 and at most 100,000 entries) are unchanged after each run. This detects some writes; it doesn't prevent or undo them, and it misses in-place edits deeper in the tree. Sniff doesn't start the project's command when it can't take this fingerprint.
+
+For pnpm, Sniff turns off `verifyDepsBeforeRun` for the witnessed command: pnpm 11 otherwise sees the snapshot as installed for another path and reinstalls dependencies before the script, while the census and the witness should both run on the installed dependencies.
 
 Anything else is unverified, with a specific reason. This includes a package-manager setting that replaces `NODE_OPTIONS` (such as `.npmrc` `node-options`), npm's `omit=dev` setting `NODE_ENV=production`, a lifecycle variable a test reads, a wrapper that resets the environment, and a runner Sniff can't see (nx, vite-plus, or a runner started through its API).
 

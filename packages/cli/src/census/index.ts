@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
@@ -64,6 +73,7 @@ export interface CensusOptions {
   matchesUnknownHead?: (path: string) => boolean;
   budget?: RunBudget;
   equivalence?: Equivalence;
+  witnessDiagnostics?: string;
 }
 
 export interface CensusResult {
@@ -296,6 +306,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
           { at: headAt, side: headSide },
         ],
         options.budget,
+        options.witnessDiagnostics ?? (process.env.SNIFF_WITNESS_DIAGNOSTICS || undefined),
       );
       const {
         evidence: base,
@@ -1020,9 +1031,11 @@ export function witnessSides(
   liveRoot: string,
   sides: { at: Workspace; side: { evidence: CensusRun; witnesses: Witness[] } }[],
   budget?: RunBudget,
+  diagnostics?: string,
 ): void {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
-  let before = fingerprintCheckout(liveRoot, budget);
+  let entries = diagnostics ? new Map<string, string>() : undefined;
+  let before = fingerprintCheckout(liveRoot, budget, entries);
   if (before === null) {
     for (const { side } of sides)
       if (side.witnesses.length)
@@ -1032,19 +1045,36 @@ export function witnessSides(
         );
     return;
   }
-  for (const { at, side } of sides) {
+  let run = 0;
+  for (const [index, { at, side }] of sides.entries()) {
+    const label = sides.length === 2 ? (index === 0 ? "base" : "head") : String(index);
     for (const group of side.witnesses) {
+      const directory = diagnostics
+        ? join(diagnostics, `${++run}-${label}-${group.runner}`)
+        : undefined;
       const native = runNativeTests({
         root: at.root,
         cwd: group.cwd,
         runner: group.runner,
         budget,
+        diagnostics: directory,
       });
       const reason =
         "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
+      if (directory)
+        keepDiagnostic(join(directory, "result.json"), {
+          side: label,
+          runner: group.runner,
+          cwd: relative(at.root, group.cwd) || ".",
+          files: group.files,
+          reason,
+        });
       if (reason) unverify(side.evidence, `${group.runner}: ${reason}`);
     }
-    const after = fingerprintCheckout(liveRoot, budget);
+    const next = diagnostics ? new Map<string, string>() : undefined;
+    const after = fingerprintCheckout(liveRoot, budget, next);
+    if (diagnostics && entries && next && after !== before)
+      keepDiagnostic(join(diagnostics, `guard-${label}.json`), fingerprintDiff(entries, next));
     if (after === null || after !== before) {
       const reason =
         after === null
@@ -1055,7 +1085,26 @@ export function witnessSides(
       return;
     }
     before = after;
+    entries = next;
   }
+}
+
+function fingerprintDiff(before: Map<string, string>, after: Map<string, string>) {
+  const changed = [...after]
+    .filter(([path, entry]) => before.has(path) && before.get(path) !== entry)
+    .map(([path, entry]) => ({ path, before: before.get(path), after: entry }));
+  return {
+    added: [...after.keys()].filter((path) => !before.has(path)),
+    removed: [...before.keys()].filter((path) => !after.has(path)),
+    changed,
+  };
+}
+
+function keepDiagnostic(file: string, value: unknown): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  } catch {}
 }
 
 function discoverJsFiles(

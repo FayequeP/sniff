@@ -1,4 +1,16 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,6 +79,7 @@ export interface NativeRequest {
   cwd: string;
   runner: "vitest" | "jest";
   budget?: RunBudget;
+  diagnostics?: string;
 }
 
 export type NativeResult = NativeObservation | { reason: string };
@@ -102,7 +115,7 @@ function sliceBudget(budget: RunBudget | undefined, share: number): RunBudget | 
   return new RunBudget(Math.max(remaining * share, 1 / 60_000));
 }
 
-function launchEnvironment(directory: string): NodeJS.ProcessEnv {
+function launchEnvironment(directory: string, manager: PackageManager): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (/^npm_(?:lifecycle_|package_)|^npm_command$|^SNIFF_WITNESS_/i.test(key)) continue;
@@ -111,6 +124,7 @@ function launchEnvironment(directory: string): NodeJS.ProcessEnv {
   const preload = `--require "${PRELOAD.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   env.NODE_OPTIONS = [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" ");
   env.SNIFF_WITNESS_DIR = directory;
+  if (manager === "pnpm") env.pnpm_config_verify_deps_before_run = "false";
   return env;
 }
 
@@ -230,6 +244,8 @@ export function runNativeTests(request: NativeRequest): NativeResult {
   const manager = packageManager(request.root, request.cwd);
   if (manager !== "npm" && manager !== "pnpm") return { reason: manager };
   const directory = mkdtempSync(path.join(tmpdir(), "sniff-witness-"));
+  const output = request.diagnostics ? openOutput(request.diagnostics) : undefined;
+  const record: Record<string, unknown> = { command: `${manager} test`, cwd: request.cwd };
   let expired: BudgetExceeded | undefined;
   try {
     const budget = sliceBudget(request.budget, 0.25);
@@ -241,9 +257,9 @@ export function runNativeTests(request: NativeRequest): NativeResult {
         windows ? [] : ["test"],
         {
           cwd: request.cwd,
-          env: launchEnvironment(directory),
+          env: launchEnvironment(directory, manager),
           encoding: "utf8",
-          stdio: ["ignore", "ignore", "ignore"],
+          stdio: ["ignore", output?.[0] ?? "ignore", output?.[1] ?? "ignore"],
           shell: windows,
           timeout: budget ? undefined : 1_800_000,
           killSignal: "SIGKILL",
@@ -252,9 +268,15 @@ export function runNativeTests(request: NativeRequest): NativeResult {
       );
     } catch (error) {
       if (!(error instanceof BudgetExceeded)) throw error;
+      record.timedOut = true;
       request.budget?.check();
       return { reason: "the project's test command did not finish within Sniff's time budget" };
     }
+    Object.assign(record, {
+      status: result.status,
+      signal: result.signal,
+      error: result.error?.message ?? null,
+    });
     if (result.error)
       return { reason: `the project's test command could not run (${manager} test)` };
     if (result.signal) return { reason: "the project's test command was stopped by a signal" };
@@ -267,8 +289,29 @@ export function runNativeTests(request: NativeRequest): NativeResult {
     if (error instanceof BudgetExceeded) expired = error;
     throw error;
   } finally {
+    if (output) for (const fd of output) closeSync(fd);
+    if (request.diagnostics) keepEvidence(request.diagnostics, directory, record);
     removeDirectory(directory, expired);
   }
+}
+
+function openOutput(diagnostics: string): [number, number] | undefined {
+  try {
+    mkdirSync(diagnostics, { recursive: true });
+    return [
+      openSync(path.join(diagnostics, "stdout.log"), "w"),
+      openSync(path.join(diagnostics, "stderr.log"), "w"),
+    ];
+  } catch {
+    return undefined;
+  }
+}
+
+function keepEvidence(diagnostics: string, directory: string, record: object): void {
+  try {
+    cpSync(directory, path.join(diagnostics, "witness"), { recursive: true });
+    writeFileSync(path.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}\n`);
+  } catch {}
 }
 
 function removeDirectory(directory: string, expired?: BudgetExceeded): void {
