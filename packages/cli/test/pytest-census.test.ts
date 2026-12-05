@@ -846,6 +846,87 @@ def test_feature():
     });
   });
 
+  function pytestVenv(directory: string, options: string[] = []) {
+    const created = spawnSync(
+      "python3",
+      ["-m", "venv", "--system-site-packages", ...options, directory],
+      {
+        encoding: "utf8",
+      },
+    );
+    expect(created.status, created.stderr).toBe(0);
+    const python = join(directory, "bin/python");
+    const probe = "import pathlib, pytest; print(pathlib.Path(pytest.__file__).parent.parent)";
+    const sourceSite = spawnSync("python3", ["-c", probe], { encoding: "utf8" });
+    const targetSite = spawnSync(python, ["-c", "import site; print(site.getsitepackages()[0])"], {
+      encoding: "utf8",
+    });
+    expect(sourceSite.status, sourceSite.stderr).toBe(0);
+    expect(targetSite.status, targetSite.stderr).toBe(0);
+    const site = targetSite.stdout.trim();
+    for (const entry of readdirSync(sourceSite.stdout.trim())) {
+      if (
+        /^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments|attr|attrs|tomli|exceptiongroup)(?:$|-)|^py\.py$/.test(
+          entry,
+        )
+      ) {
+        cpSync(join(sourceSite.stdout.trim(), entry), join(site, entry), { recursive: true });
+      }
+    }
+    return { python, site };
+  }
+
+  it("watches subprocesses when a flat-layout editable finder maps into the original checkout", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    const originalProject = join(root, "original/project");
+    projectFile("original/project/census_flat/__init__.py", 'VALUE = "dirty"\n');
+    projectFile("snapshot/project/census_flat/__init__.py", 'VALUE = "snapshot"\n');
+    projectFile(
+      "snapshot/project/tests/child.py",
+      "import census_flat\nprint(census_flat.VALUE)\n",
+    );
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'import pathlib, subprocess, sys\n\ndef test_child():\n    out = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("child.py"))], check=True, capture_output=True, text=True)\n    assert out.stdout.strip() in ("dirty", "snapshot")\n',
+    );
+    const { site } = pytestVenv(join(root, "original/.venv"), ["--without-pip"]);
+    writeFileSync(
+      join(site, "__editable___census_flat_finder.py"),
+      `import importlib.util, sys
+MAPPING = {"census_flat": ${JSON.stringify(join(originalProject, "census_flat"))}}
+NAMESPACES = {}
+
+
+class _EditableFinder:
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if fullname in MAPPING:
+            return importlib.util.spec_from_file_location(fullname, MAPPING[fullname] + "/__init__.py")
+        return None
+
+
+def install():
+    if _EditableFinder not in sys.meta_path:
+        sys.meta_path.append(_EditableFinder)
+`,
+    );
+    writeFileSync(
+      join(site, "__editable__.census_flat-0.0.1.pth"),
+      "import __editable___census_flat_finder; __editable___census_flat_finder.install()\n",
+    );
+    expect(
+      runPytestCensus({
+        root: join(root, "snapshot"),
+        cwd: join(root, "snapshot/project"),
+        originRoot: join(root, "original"),
+        files: ["project/tests/test_example.py"],
+      }),
+    ).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/a subprocess imported code from the original checkout/),
+    });
+  }, 60_000);
+
   it("imports an editable install from the snapshot and rejects code only the dirty checkout has", (context) => {
     root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
     const origin = join(root, "original");
@@ -863,35 +944,11 @@ def test_feature():
       "def test_environment():\n    assert True\n",
     );
 
-    const created = spawnSync(
-      "python3",
-      ["-m", "venv", "--system-site-packages", join(origin, ".venv")],
-      { encoding: "utf8" },
-    );
-    expect(created.status, created.stderr).toBe(0);
-    const python = join(origin, ".venv/bin/python");
+    const { python } = pytestVenv(join(origin, ".venv"));
     const backend = spawnSync(python, ["-c", "import pip, setuptools, wheel"], {
       encoding: "utf8",
     });
     if (backend.status !== 0) context.skip();
-    const probe = "import pathlib, pytest; print(pathlib.Path(pytest.__file__).parent.parent)";
-    const sourceSite = spawnSync("python3", ["-c", probe], { encoding: "utf8" });
-    const targetSite = spawnSync(python, ["-c", "import site; print(site.getsitepackages()[0])"], {
-      encoding: "utf8",
-    });
-    expect(sourceSite.status, sourceSite.stderr).toBe(0);
-    expect(targetSite.status, targetSite.stderr).toBe(0);
-    for (const entry of readdirSync(sourceSite.stdout.trim())) {
-      if (
-        /^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments|attr|attrs|tomli|exceptiongroup)(?:$|-)|^py\.py$/.test(
-          entry,
-        )
-      ) {
-        cpSync(join(sourceSite.stdout.trim(), entry), join(targetSite.stdout.trim(), entry), {
-          recursive: true,
-        });
-      }
-    }
     const installed = spawnSync(
       python,
       ["-m", "pip", "install", "--no-build-isolation", "--no-deps", "-e", originalProject],
