@@ -4,6 +4,7 @@ import { z } from "zod";
 import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget, spawnWithBudget } from "./budget.js";
 import { compareCensus } from "./census/compare.js";
 import { type CensusResult, runCensus } from "./census/index.js";
+import type { Equivalence } from "./census/script.js";
 import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
 import { runMutmut } from "./engines/mutmut.js";
@@ -38,6 +39,7 @@ export interface CheckOptions {
   mutation?: boolean;
   testGlobs?: string[];
   maxMinutes?: number;
+  equivalence?: Equivalence;
   presentation?: boolean;
   quietEngineOutput?: boolean;
   onDiagnostic?: (message: string) => void;
@@ -244,6 +246,7 @@ export function runCheck(options: CheckOptions): Verdict {
         matchesUnknownBase: baseGlobs ? createTestMatcher(baseGlobs) : undefined,
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
         budget,
+        equivalence: options.equivalence,
       });
       if (!census) {
         uncollected = diff.files
