@@ -125,7 +125,7 @@ jobs:
             target="$RUNNER_TEMP/sniff-vitest-$version"
             mkdir -p "$target"
             cp "fixtures/census-vitest4/$version/package.json" "$target/package.json"
-            npm install --prefix "$target" --no-package-lock --no-audit --no-fund
+            pnpm install --dir "$target" --ignore-workspace --lockfile=false
             SNIFF_TEST_VITEST="$target/node_modules/vitest" pnpm exec vitest run packages/cli/test/census-js.test.ts packages/cli/test/census-discovery.test.ts -t "Vitest runtime census|configured Vitest discovery"
           done
       - name: Verify pytest focus plugins
