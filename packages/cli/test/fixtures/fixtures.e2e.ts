@@ -171,10 +171,7 @@ describe.each(listFixtures())("%s", (name) => {
       for (const finding of findings) {
         expect(verdict.weakening).toContainEqual({
           ...finding,
-          severity:
-            finding.rule !== "assertion_loosened" && finding.severity === "error"
-              ? "warning"
-              : finding.severity,
+          severity: finding.severity === "error" ? "warning" : finding.severity,
         });
       }
     }
