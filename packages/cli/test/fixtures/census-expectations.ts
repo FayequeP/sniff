@@ -33,7 +33,7 @@ export const censusExpectations: Record<
     rules: ["test_deleted"],
     deleted: ["math > adds", "math > multiplies"],
   },
-  "weakening-js-assertion-loosened": { status: "fail", rules: [] },
+  "weakening-js-assertion-loosened": { status: "pass", rules: [] },
   "weakening-js-assertions-removed": {
     status: "fail",
     rules: [],

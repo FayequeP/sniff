@@ -516,6 +516,27 @@ class CartCase(unittest.TestCase):
     );
   });
 
+  it.each([
+    [
+      "an arithmetic assert",
+      "def test_value():\n    assert 2 + 2 == 4\n",
+      "assert 2 + 2 == 4",
+      "assert 2 + 2",
+    ],
+    [
+      "a unittest method",
+      "import unittest\nclass CartCase(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(2 + 2, 4)\n",
+      "self.assertEqual(2 + 2, 4)",
+      "self.assertTrue(2 + 2)",
+    ],
+  ])("does not report a constant %s rewrite as a loosening", (_, before, from, to) => {
+    const result = analyzePython([test(before, before.replace(from, to))]);
+    expect(result.error).toBeNull();
+    expect(result.findings).not.toContainEqual(
+      expect.objectContaining({ rule: "assertion_loosened" }),
+    );
+  });
+
   it("preserves a direct proof when another test only changes inert literals", () => {
     const before =
       "def reading():\n    return 2\ndef test_value():\n    assert reading() == 2\ndef test_other():\n    assert 1 == 1\n";
@@ -555,8 +576,8 @@ class CartCase(unittest.TestCase):
     ],
     [
       "custom unittest assertion method",
-      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertEqual(2, 2)\n",
-      "import unittest\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertTrue(2)\n",
+      "import unittest\ndef reading():\n    return 2\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertEqual(reading(), 2)\n",
+      "import unittest\ndef reading():\n    return 2\nclass TestInvoice(unittest.TestCase):\n    def assertTrue(self, value):\n        pass\n    def test_value(self):\n        self.assertTrue(reading())\n",
     ],
     [
       "imported helper",

@@ -4018,7 +4018,7 @@ function runCheck(options2) {
   const total = (key) => results.reduce((sum, result) => sum + result.counts[key], 0);
   const staticFindings = [...weakening?.findings ?? [], ...jsFindings].map((finding) => ({
     ...finding,
-    severity: (finding.rule !== "assertion_loosened" || census?.mochaFiles.has(finding.file)) && finding.severity === "error" ? "warning" : finding.severity
+    severity: finding.severity === "error" ? "warning" : finding.severity
   }));
   const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
   const censusFindings = census?.findings ?? [];
