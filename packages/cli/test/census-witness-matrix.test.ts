@@ -232,6 +232,92 @@ describe.skipIf(!matrix || process.platform === "win32")("witness across runner 
     400_000,
   );
 
+  it("resolves the Yarn 4 linker from the command's directory, as Yarn does", () => {
+    const yarn = path.join(modules("yarn-4"), "@yarnpkg/cli-dist");
+    const version = JSON.parse(readFileSync(path.join(yarn, "package.json"), "utf8")).version;
+    const shims = mkdtempSync(path.join(tmpdir(), "sniff-witness-yarn-"));
+    roots.push(shims);
+    writeFileSync(
+      path.join(shims, "yarn"),
+      `#!/bin/sh\nexec "${process.execPath}" "${path.join(yarn, "bin/yarn.js")}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const resolve = (
+      files: Record<string, string>,
+      root: object,
+      workspace?: object,
+      env: Record<string, string> = {},
+    ) => {
+      const dir = fixture(undefined, root, files, { "yarn.lock": "" });
+      if (workspace)
+        writeFileSync(
+          path.join(dir, "packages/a/package.json"),
+          JSON.stringify({ name: "a", scripts: { test: "jest" }, ...workspace }),
+        );
+      const cwd = workspace ? path.join(dir, "packages/a") : dir;
+      const previous = { ...process.env };
+      Object.assign(process.env, { PATH: `${shims}:${process.env.PATH ?? ""}`, ...env });
+      try {
+        const result = runNativeTests({ root: dir, cwd, runner: "jest" });
+        return "reason" in result ? result.reason : "observed";
+      } finally {
+        for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
+        Object.assign(process.env, previous);
+      }
+    };
+    const supported = "the project's test command did not start jest under Sniff's observation";
+    const refused = (linker: string) =>
+      `Sniff runs Yarn test scripts natively only with the node-modules linker, not ${linker}`;
+    const manager = { packageManager: `yarn@${version}` };
+    const workspaces = { private: true, workspaces: ["packages/*"] };
+    const script = { scripts: { test: "jest" } };
+    expect(
+      resolve(
+        { ".yarnrc.yml": "nodeLinker: node-modules\n", "packages/a/.keep": "" },
+        workspaces,
+        manager,
+      ),
+      "workspace declaring Yarn 4 inherits the root linker",
+    ).toBe(supported);
+    expect(
+      resolve(
+        { "packages/a/.yarnrc.yml": "nodeLinker: node-modules\n" },
+        { ...workspaces, ...manager },
+        {},
+      ),
+      "workspace-local rc with the manager declared at the root",
+    ).toBe(supported);
+    expect(
+      resolve({ ".yarnrc.yml": '"nodeLinker": "node-modules"\n' }, { ...manager, ...script }),
+      "quoted YAML key",
+    ).toBe(supported);
+    expect(
+      resolve(
+        { ".yarnrc.yml": 'nodeLinker: "${SNIFF_TEST_LINKER:-node-modules}"\n' },
+        { ...manager, ...script },
+      ),
+      "environment fallback",
+    ).toBe(supported);
+    expect(
+      resolve({}, { ...manager, ...script }, undefined, { YARN_NODE_LINKER: "node-modules" }),
+      "YARN_NODE_LINKER",
+    ).toBe(supported);
+    expect(resolve({}, { ...manager, ...script }), "default linker").toBe(refused("pnp"));
+    expect(
+      resolve({ ".yarnrc.yml": "nodeLinker: pnpm\n" }, { ...manager, ...script }),
+      "pnpm linker",
+    ).toBe(refused("pnpm"));
+    expect(
+      resolve(
+        { ".yarnrc.yml": "nodeLinker: node-modules\n" },
+        { ...manager, ...script },
+        undefined,
+        { YARN_NODE_LINKER: "pnp" },
+      ),
+      "environment overrides the rc file",
+    ).toBe(refused("pnp"));
+  }, 300_000);
+
   it("verifies a wrapped Mocha script end to end and refuses a failing post-step", () => {
     const check = (test: string) => {
       const repo = createRepo();

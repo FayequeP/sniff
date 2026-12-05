@@ -21,9 +21,9 @@ check   Compare the working tree (or --head) against its merge-base with --base
         (default origin/HEAD). The default output is a sniff.verdict/v1 JSON verdict.
         On POSIX, the run budget defaults to 10 minutes; override it with --max-minutes.
         Weakening fails by default; engine concurrency is unchanged unless specified.
-        --equivalence auto (default) also runs the project's own test script when it is
-        not a bare runner command and verifies the census only if both agree; native
-        does so for every test script; off trusts only bare runner commands.
+        --equivalence off (default) trusts only bare runner commands; auto also runs the
+        project's own test script when it is not a bare runner command and verifies the
+        census only if both agree; native does so for every test script.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
@@ -165,7 +165,7 @@ async function check(argv: string[]): Promise<number> {
       "max-minutes": { type: "string" },
       "fail-on-weakening": { type: "string", default: "true" },
       concurrency: { type: "string" },
-      equivalence: { type: "string", default: "auto" },
+      equivalence: { type: "string", default: "off" },
       format: { type: "string", default: "json" },
       mutation: { type: "boolean", default: true },
     },

@@ -2604,7 +2604,11 @@ var vitestReport2 = external_exports.object({
     })
   )
 });
-var mochaEntry = external_exports.object({ fullTitle: external_exports.string(), file: external_exports.string().optional() });
+var mochaEntry = external_exports.object({
+  fullTitle: external_exports.string(),
+  file: external_exports.string().optional(),
+  currentRetry: external_exports.number().int().nonnegative()
+});
 var mochaReport2 = external_exports.object({
   tests: external_exports.array(mochaEntry),
   passes: external_exports.array(mochaEntry),
@@ -2621,19 +2625,30 @@ var logLine = external_exports.union([
   }),
   external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() })
 ]);
-function yarnRefusal(dir, manifest) {
-  const refusal = "Sniff runs Yarn test scripts natively only with the node-modules linker";
-  if ([".pnp.cjs", ".pnp.js", ".pnp.loader.mjs"].some((name) => existsSync6(path3.join(dir, name))))
-    return refusal;
-  if (manifest.installConfig?.pnp === true) return refusal;
-  const rcPath = path3.join(dir, ".yarnrc.yml");
-  const rc = existsSync6(rcPath) ? readFileSync7(rcPath, "utf8") : void 0;
-  const lockPath = path3.join(dir, "yarn.lock");
-  const field = typeof manifest.packageManager === "string" ? manifest.packageManager : "";
-  const berry = rc !== void 0 || /^yarn@(?:[2-9]|\d{2,})\./.test(field) || existsSync6(lockPath) && /^__metadata:/m.test(readFileSync7(lockPath, "utf8").slice(0, 4096));
-  if (!berry) return void 0;
-  const linker = process.env.YARN_NODE_LINKER ?? /^nodeLinker:\s*["']?([\w-]+)["']?\s*(?:#.*)?$/m.exec(rc ?? "")?.[1];
-  return linker === "node-modules" ? void 0 : refusal;
+var Retried = class extends Error {
+};
+function yarnClassicPnp(root, cwd) {
+  for (let dir = cwd; ; dir = path3.dirname(dir)) {
+    if ([".pnp.cjs", ".pnp.js"].some((name) => existsSync6(path3.join(dir, name)))) return true;
+    try {
+      const manifest = JSON.parse(readFileSync7(path3.join(dir, "package.json"), "utf8"));
+      if (manifest?.installConfig?.pnp === true)
+        return true;
+    } catch {
+    }
+    if (dir === root || path3.dirname(dir) === dir) return false;
+  }
+}
+function yarnLinkerRefusal(request, query) {
+  const major = /^(\d+)\.\d+\.\d+(?:[-+][\w.+-]*)?$/.exec(query(["--version"]) ?? "")?.[1];
+  if (!major) return "Sniff could not determine the project's Yarn version";
+  if (major === "1")
+    return yarnClassicPnp(request.root, request.cwd) ? "Sniff runs Yarn test scripts natively only with the node-modules linker, not pnp" : void 0;
+  const linker = query(["config", "get", "nodeLinker"]);
+  if (linker === "node-modules") return void 0;
+  if (linker && /^[a-z][a-z-]*$/.test(linker))
+    return `Sniff runs Yarn test scripts natively only with the node-modules linker, not ${linker}`;
+  return "Sniff could not determine the project's Yarn linker";
 }
 function packageManager(root, cwd) {
   for (let dir = cwd; ; dir = path3.dirname(dir)) {
@@ -2652,10 +2667,9 @@ function packageManager(root, cwd) {
       return { reason: "Sniff cannot tell which package manager runs the project's test script" };
     const [manager] = managers;
     if (manager) {
-      if (!(manager in LOCKFILES))
+      if (!Object.hasOwn(LOCKFILES, manager))
         return { reason: `Sniff does not run ${manager} test scripts natively` };
-      const reason = manager === "yarn" ? yarnRefusal(dir, manifest) : void 0;
-      return reason ? { reason } : { manager };
+      return { manager };
     }
     if (dir === root || path3.dirname(dir) === dir) return { manager: "npm" };
   }
@@ -2711,6 +2725,10 @@ function fileRuns(runner, report) {
     }));
   }
   const data = mochaReport2.parse(report);
+  if ([data.tests, data.passes, data.pending, data.failures].some(
+    (entries) => entries.some((entry) => entry.currentRetry > 0)
+  ))
+    throw new Retried();
   const key = (entry) => JSON.stringify([entry.file ?? null, entry.fullTitle]);
   const ended = /* @__PURE__ */ new Map();
   for (const entry of data.tests) ended.set(key(entry), (ended.get(key(entry)) ?? 0) + 1);
@@ -2785,7 +2803,11 @@ function collect(request, directory, exit) {
     let data;
     try {
       data = fileRuns(start.runner, readReport(start.report));
-    } catch {
+    } catch (error) {
+      if (error instanceof Retried)
+        return {
+          reason: `a ${start.runner} run started by the project's test command retried a test`
+        };
       return {
         reason: `a ${start.runner} run started by the project's test command wrote an invalid report`
       };
@@ -2828,23 +2850,35 @@ function runNativeTests(request) {
   let expired;
   try {
     const budget = sliceBudget(request.budget, 0.25);
-    let result;
-    try {
+    const env = launchEnvironment(directory);
+    const spawn = (args, options2) => {
       const windows = process.platform === "win32";
-      result = spawnWithBudget(
-        windows ? command.join(" ") : command[0],
-        windows ? [] : command.slice(1),
+      return spawnWithBudget(
+        windows ? args.join(" ") : args[0],
+        windows ? [] : args.slice(1),
         {
           cwd: request.cwd,
-          env: launchEnvironment(directory),
+          env: options2.env,
           encoding: "utf8",
-          stdio: ["ignore", "ignore", "ignore"],
+          stdio: ["ignore", options2.capture ? "pipe" : "ignore", "ignore"],
           shell: windows,
           timeout: budget ? void 0 : 18e5,
           killSignal: "SIGKILL"
         },
         budget
       );
+    };
+    let result;
+    try {
+      if (resolved.manager === "yarn") {
+        const { SNIFF_WITNESS_DIR: _, ...queryEnv } = env;
+        const reason = yarnLinkerRefusal(request, (args) => {
+          const answer = spawn(["yarn", ...args], { env: queryEnv, capture: true });
+          return answer.status === 0 && !answer.error && typeof answer.stdout === "string" ? answer.stdout.trim().split(/\r?\n/).pop()?.trim() : void 0;
+        });
+        if (reason) return { reason };
+      }
+      result = spawn(command, { env, capture: false });
     } catch (error) {
       if (!(error instanceof BudgetExceeded)) throw error;
       request.budget?.check();
