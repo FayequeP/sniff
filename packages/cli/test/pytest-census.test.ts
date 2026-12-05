@@ -1028,7 +1028,7 @@ def install():
       encoding: "utf8",
     }).stdout.trim();
     const marker = `pytest census real editable-install test ran on Python ${version}`;
-    console.log(marker);
+    console.log(process.env.GITHUB_ACTIONS ? `::notice title=pytest census::${marker}` : marker);
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${marker}\n`);
   }, 120_000);
