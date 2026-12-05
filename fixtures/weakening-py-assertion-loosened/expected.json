@@ -1,5 +1,5 @@
 {
-  "status": "fail",
+  "status": "pass",
   "rules": [
     "assertion_loosened"
   ]

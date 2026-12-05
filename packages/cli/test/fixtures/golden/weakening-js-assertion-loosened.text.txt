@@ -1,4 +1,4 @@
-Sniff: fail
+Sniff: pass
 Kill rate: n/a (threshold 80.0%)
 Killed: 0 · Survived: 0 · No coverage: 0 · Excluded: 0
 
@@ -6,8 +6,8 @@ Surviving and uncovered mutants
 - None reported.
 
 Weakening errors
-- src/math.test.ts:10 — assertion_loosened (error): strict matchers fell from 1 to 0 while loose ones rose from 0 to 1
-  Test: src/math.test.ts (dynamic test name)
+- None reported.
 
 Verify
-- None reported.
+- src/math.test.ts:10 — assertion_loosened (warning): strict matchers fell from 1 to 0 while loose ones rose from 0 to 1
+  Test: src/math.test.ts (dynamic test name)

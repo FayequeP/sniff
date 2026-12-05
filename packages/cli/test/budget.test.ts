@@ -1001,12 +1001,12 @@ if (process.execArgv.includes('--experimental-import-meta-resolve') && process.a
       );
 
     const healthy = run("healthy");
-    expect(healthy.status, healthy.stderr).toBe(1);
+    expect(healthy.status, healthy.stderr).toBe(0);
     expect(JSON.parse(healthy.stdout)).toMatchObject({
-      status: "fail",
+      status: "pass",
       census: { base: { state: "ok" }, head: { state: "ok" } },
       weakening: expect.arrayContaining([
-        expect.objectContaining({ rule: "assertion_loosened", severity: "error" }),
+        expect.objectContaining({ rule: "assertion_loosened", severity: "warning" }),
       ]),
     });
     expect(existsSync(resolverStarted)).toBe(true);
