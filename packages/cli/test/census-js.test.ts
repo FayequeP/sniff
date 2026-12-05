@@ -212,6 +212,21 @@ describe("Vitest runtime census", () => {
     30_000,
   );
 
+  it("does not load a Vitest configuration from a parent directory", () => {
+    const p = project("vitest");
+    const marker = path.join(p.root, "parent-config-loaded");
+    writeFileSync(
+      path.join(p.root, "vitest.config.mjs"),
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'yes'); export default {};`,
+    );
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    expect(p.census("local.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "local", status: "passed" }],
+    });
+    expect(existsSync(marker)).toBe(false);
+  }, 30_000);
+
   it("resolves the Vitest project configuration only once", () => {
     const p = project("vitest");
     const marker = path.join(p.root, "config-runs");
