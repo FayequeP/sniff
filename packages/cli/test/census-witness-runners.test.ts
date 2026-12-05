@@ -161,6 +161,26 @@ describe.skipIf(process.platform === "win32")("witnessed compare with real runne
     );
   }, 180_000);
 
+  it("verifies todo and skipped tests through a wrapped script", () => {
+    const body = (extra: string) =>
+      vitestTest(
+        `it("one", () => expect(1).toBe(1)); it.todo("later"); it.skip("off", () => expect(1).toBe(2));${extra}`,
+      );
+    const check = scenario(
+      "vitest",
+      { test: "node -e 0 && vitest run" },
+      body(""),
+      body(" /* head */"),
+    );
+    const verdict = check("auto");
+    expect(states(verdict), JSON.stringify(verdict.census)).toEqual(["ok", "ok"]);
+    expect(verdict.census?.head.tests.map((test) => test.status).sort()).toEqual([
+      "passed",
+      "skipped",
+      "todo",
+    ]);
+  }, 180_000);
+
   it("matches duplicate titles by location", () => {
     const check = scenario(
       "vitest",
