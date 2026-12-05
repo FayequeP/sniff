@@ -297,7 +297,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       timeout: 120_000,
     });
     expect(native.status, native.stderr).toBe(0);
-    expect(native.stdout).not.toContain("pending");
+    expect(native.stdout).toContain("✔ formats in French");
     const verdict = check(fixture);
     expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
   });
@@ -320,7 +320,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       timeout: 120_000,
     });
     expect(native.status, native.stderr).toBe(0);
-    expect(native.stdout).toContain("1 pending");
+    expect(native.stdout).toContain("- default profile");
     const verdict = check(fixture);
     expect(verdict).toMatchObject({ status: "error", error: { code: "census_unverified" } });
   });
