@@ -2,11 +2,13 @@ import ast
 import builtins
 import dis
 import glob
+import importlib.util
 import inspect
 import json
 import multiprocessing.process
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -14,29 +16,13 @@ import _thread
 from collections import Counter
 from pathlib import Path
 
+child_spec = importlib.util.spec_from_file_location("sniff_census_child", Path(__file__).resolve().with_name("sniff_census_child.py"))
+child = importlib.util.module_from_spec(child_spec)
+child_spec.loader.exec_module(child)
+inside = child.inside
+redirect_to_snapshot = child.redirect_to_snapshot
+
 sys.path.insert(0, os.getcwd())
-
-
-def inside(path, root):
-    return path == root or root in path.parents
-
-
-def redirect_to_snapshot(root, origin, runtime):
-    if origin == root:
-        return False
-    live = False
-    for index, entry in enumerate(sys.path):
-        if not entry:
-            continue
-        path = Path(entry).resolve()
-        if not inside(path, origin) or inside(path, root) or inside(path, runtime):
-            continue
-        live = True
-        target = root / path.relative_to(origin)
-        if target.is_dir():
-            sys.path[index] = str(target)
-    return live
-
 
 ORIGIN_PATHS = redirect_to_snapshot(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), Path(sys.prefix).resolve())
 
@@ -130,6 +116,7 @@ class Census:
         self.categories = {}
         self.project_frames = 0
         self.helper = Path(__file__).resolve()
+        self.watch = None
 
     def resolved(self, filename):
         if filename not in self.paths:
@@ -160,9 +147,15 @@ class Census:
             self.project_files[filename] = path is not None and inside(path, self.root) and not inside(path, self.runtime_dir)
         return self.project_files[filename]
 
+    def watch_subprocesses(self):
+        bootstrap = self.scratch / "child"
+        bootstrap.mkdir()
+        shutil.copyfile(child.__file__, bootstrap / "sitecustomize.py")
+        self.watch = child.Watch(str(self.scratch / "subprocesses.log"), self.root, self.origin, self.runtime_dir)
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(bootstrap), os.environ.get("PYTHONPATH"))))
+        os.environ.update(SNIFF_CENSUS_ROOT=str(self.root), SNIFF_CENSUS_ORIGIN=str(self.origin), SNIFF_CENSUS_LOG=self.watch.log)
+
     def subprocess_started(self, frame=None):
-        if ORIGIN_PATHS:
-            self.issue("a subprocess can import code from the original checkout, because the Python path points into it")
         self.count_issue("assertions in subprocesses cannot be instrumented", frame or sys._getframe(1))
 
     def check_live_path(self, filename):
@@ -176,6 +169,8 @@ class Census:
             self.issue("Python imported code from the original checkout instead of the snapshot")
 
     def audit(self, event, args):
+        if self.watch is not None:
+            self.watch.process(event, args)
         if event == "exec":
             self.check_live_path(args[0].co_filename)
         elif event == "import" and len(args) > 1 and args[1]:
@@ -559,6 +554,9 @@ class Census:
     def result(self, exit_code):
         tests = []
         self.check_loaded_modules()
+        if self.watch is not None:
+            for reason in self.watch.verify():
+                self.issue(reason)
         if not self.collection_finished:
             self.issue("pytest did not complete collection")
         for item in self.selected_items:
@@ -609,6 +607,8 @@ if not sys.pycache_prefix or Path(sys.pycache_prefix).resolve() != scratch / "by
     sys.exit(0)
 census = Census(root, origin, cwd, files, scratch)
 try:
+    if ORIGIN_PATHS:
+        census.watch_subprocesses()
     census.check_loaded_modules()
     sys.addaudithook(census.audit)
     sys.audit("sniff_census.audit_probe")

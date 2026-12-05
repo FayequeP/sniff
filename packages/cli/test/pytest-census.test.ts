@@ -691,7 +691,7 @@ def test_plain():
     }
   });
 
-  it("fails the run when a test's subprocess can import from the original checkout", () => {
+  it("gives a subprocess the parent's import order when the Python path points into the original checkout", () => {
     root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
     for (const side of ["original", "snapshot"]) {
       projectFile(`${side}/src/app_settings.py`, "MODE = 'standard'\n");
@@ -732,8 +732,117 @@ def test_feature():
       tests: [{ name: "test_feature", status: "skipped" }],
     });
     expect(census("original/src")).toMatchObject({
-      state: "unverified",
-      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+      state: "ok",
+      tests: [{ name: "test_feature", status: "skipped" }],
+    });
+  });
+
+  describe("subprocesses while the Python path points into the original checkout", () => {
+    function census(test: string, extraPath: string[] = []) {
+      root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+      for (const side of ["original", "snapshot"]) {
+        projectFile(`${side}/src/app_settings.py`, `SIDE = "${side}"\n`);
+      }
+      projectFile("original/extra/dirty_only.py", "VALUE = 1\n");
+      projectFile("custom/sitecustomize.py", 'MARK = "project"\n');
+      projectFile("snapshot/pytest.ini", "[pytest]\n");
+      projectFile(
+        "snapshot/test_child.py",
+        `import os, subprocess, sys\n\n\ndef test_child():\n${test}`,
+      );
+      const previous = process.env.PYTHONPATH;
+      process.env.PYTHONPATH = [...extraPath, "original/src", "original/extra"]
+        .map((path) => join(root, path))
+        .join(delimiter);
+      try {
+        return runPytestCensus({
+          root: join(root, "snapshot"),
+          cwd: join(root, "snapshot"),
+          originRoot: join(root, "original"),
+          files: ["test_child.py"],
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PYTHONPATH;
+        else process.env.PYTHONPATH = previous;
+      }
+    }
+    const child = (code: string, options = "") =>
+      `    out = subprocess.run([sys.executable, "-c", ${JSON.stringify(code)}], check=True, capture_output=True, text=True${options})\n`;
+
+    it("verifies a child that imports only snapshot code", () => {
+      expect(
+        census(
+          `${child("import app_settings; print(app_settings.SIDE)")}    assert out.stdout.strip() == "snapshot"\n`,
+        ),
+      ).toMatchObject({
+        state: "ok",
+        reason: expect.stringMatching(/assertions in subprocesses cannot be instrumented/),
+        tests: [{ name: "test_child", status: "passed", assertions: null }],
+      });
+    });
+
+    it("keeps the project's own sitecustomize in the child", () => {
+      expect(
+        census(
+          `${child("import sitecustomize; print(sitecustomize.MARK)")}    assert out.stdout.strip() == "project" and out.stderr == ""\n`,
+          ["custom"],
+        ),
+      ).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
+    });
+
+    it.each([
+      [
+        "imports a module only the original checkout has",
+        child("import dirty_only"),
+        /a subprocess imported code from the original checkout/,
+      ],
+      [
+        "exits with os._exit right after importing original checkout code",
+        child("import dirty_only, os; os._exit(0)"),
+        /a subprocess imported code from the original checkout/,
+      ],
+      [
+        "runs isolated with -I",
+        '    subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)\n',
+        /did not run the census bootstrap/,
+      ],
+      [
+        "runs without site with -S",
+        '    subprocess.run([sys.executable, "-S", "-c", "pass"], check=True)\n',
+        /did not run the census bootstrap/,
+      ],
+      [
+        "replaces the environment",
+        '    subprocess.run([sys.executable, "-c", "pass"], check=True, env={"PATH": os.environ["PATH"]})\n',
+        /did not run the census bootstrap/,
+      ],
+      [
+        "starts an isolated grandchild",
+        child(
+          'import subprocess, sys; subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)',
+        ),
+        /did not run the census bootstrap/,
+      ],
+      [
+        "starts a shell",
+        '    subprocess.run("true", shell=True, check=True)\n',
+        /a program other than the census Python/,
+      ],
+      [
+        "calls os.system",
+        '    assert os.system("true") == 0\n',
+        /a process was started outside subprocess/,
+      ],
+      [
+        "forks",
+        "    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n    os.waitpid(pid, 0)\n",
+        /a process was started outside subprocess/,
+      ],
+    ])("refuses a child that %s", (_, test, reason) => {
+      expect(census(test)).toMatchObject({
+        state: "unverified",
+        reason: expect.stringMatching(reason),
+      });
     });
   });
 
@@ -811,8 +920,8 @@ def test_feature():
       'import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, "-c", "import census_editable; assert census_editable.VALUE == \'snapshot\'"], check=True)\n',
     );
     expect(runPytestCensus(request)).toMatchObject({
-      state: "unverified",
-      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+      state: "ok",
+      tests: [{ name: "test_child", status: "passed" }],
     });
 
     projectFile(
@@ -820,6 +929,18 @@ def test_feature():
       'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
     );
     rmSync(join(snapshotProject, "src"), { recursive: true, force: true });
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, "-c", "import census_editable"], check=True)\n',
+    );
+    expect(runPytestCensus(request)).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/a subprocess imported code from the original checkout/),
+    });
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
+    );
     expect(runPytestCensus(request)).toMatchObject({
       state: "unverified",
       reason: expect.stringMatching(/original checkout/),
