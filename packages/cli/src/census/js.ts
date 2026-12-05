@@ -684,7 +684,7 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
       return unverified("Project directory is outside the repository");
     let script: TestScript;
     try {
-      script = projectTestScript(cwd, request.runner);
+      script = projectTestScript(cwd, request.runner, request.equivalence);
     } catch (error) {
       return unverified((error as Error).message);
     }

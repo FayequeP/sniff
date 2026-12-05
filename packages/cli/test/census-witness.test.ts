@@ -1,0 +1,342 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { compareNative, type NativeObservation } from "../src/census/equivalence.js";
+import { runNativeTests } from "../src/census/native.js";
+import { resolveTestScript } from "../src/census/script.js";
+import type { AnyCensusCase } from "../src/census/types.js";
+
+const preload = fileURLToPath(new URL("../census/witness-preload.cjs", import.meta.url));
+const roots: string[] = [];
+const temp = (prefix: string) => {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  roots.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const fakeJest = `
+const fs = require("node:fs");
+const out = process.argv.find((arg) => arg.startsWith("--outputFile="));
+const tests = JSON.parse(process.env.FAKE_TESTS || "[]");
+if (out) fs.writeFileSync(out.slice("--outputFile=".length), JSON.stringify({ testResults: tests }));
+process.stdout.write(JSON.stringify(process.argv.slice(2)));
+process.exit(Number(process.env.FAKE_EXIT || 0));
+`;
+
+function project(version = "29.7.0", test = "node node_modules/jest/bin/jest.js") {
+  const root = temp("sniff-witness-project-");
+  mkdirSync(path.join(root, "node_modules", "jest", "bin"), { recursive: true });
+  writeFileSync(
+    path.join(root, "node_modules", "jest", "package.json"),
+    JSON.stringify({ version }),
+  );
+  writeFileSync(path.join(root, "node_modules", "jest", "bin", "jest.js"), fakeJest);
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test } }));
+  writeFileSync(path.join(root, "package-lock.json"), "{}");
+  return root;
+}
+
+function withEnv<T>(values: Record<string, string | undefined>, run: () => T): T {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return run();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+const report = (root: string, file: string, tests: object[], extra: object = {}) => ({
+  name: path.join(root, file),
+  assertionResults: tests,
+  ...extra,
+});
+const passing = (title: string, line: number, numPassingAsserts = 1) => ({
+  ancestorTitles: ["suite"],
+  title,
+  status: "passed",
+  numPassingAsserts,
+  location: { line, column: 3 },
+});
+
+describe("witness preload", () => {
+  const node = (args: string[], env: NodeJS.ProcessEnv) =>
+    spawnSync(process.execPath, args, { encoding: "utf8", env: { ...process.env, ...env } });
+
+  it("leaves a non-runner process byte-identical", () => {
+    const dir = temp("sniff-witness-log-");
+    const script = path.join(dir, "plain.js");
+    writeFileSync(
+      script,
+      "process.stdout.write('out'); process.stderr.write('err'); process.exit(3);",
+    );
+    const plain = node([script], {});
+    const loaded = node(["--require", preload, script], { SNIFF_WITNESS_DIR: dir });
+    expect([loaded.stdout, loaded.stderr, loaded.status]).toEqual([
+      plain.stdout,
+      plain.stderr,
+      plain.status,
+    ]);
+    expect(readdirSync(dir)).toEqual(["plain.js"]);
+  });
+
+  it("appends report flags once to a supported runner and records its exit", () => {
+    const root = project();
+    const dir = temp("sniff-witness-log-");
+    const bin = path.join(root, "node_modules", "jest", "bin", "jest.js");
+    const run = node(["--require", preload, bin, "--ci"], {
+      SNIFF_WITNESS_DIR: dir,
+      SNIFF_WITNESS_CLAIMED: "",
+      FAKE_EXIT: "4",
+    });
+    const report = path.join(dir, `jest-${run.pid}.json`);
+    expect(JSON.parse(run.stdout)).toEqual([
+      "--ci",
+      "--json",
+      `--outputFile=${report}`,
+      "--testLocationInResults",
+    ]);
+    expect(run.status).toBe(4);
+    const log = readFileSync(path.join(dir, "witness.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as unknown);
+    expect(log).toEqual([
+      { event: "start", pid: run.pid, runner: "jest", version: "29.7.0", report },
+      { event: "exit", pid: run.pid, code: 4 },
+    ]);
+    const claimed = node(["--require", preload, bin], {
+      SNIFF_WITNESS_DIR: dir,
+      SNIFF_WITNESS_CLAIMED: "1",
+    });
+    expect(JSON.parse(claimed.stdout)).toEqual([]);
+  });
+
+  it("does nothing without a witness directory and records unsupported versions without flags", () => {
+    const root = project("28.1.3");
+    const bin = path.join(root, "node_modules", "jest", "bin", "jest.js");
+    const plain = node(["--require", preload, bin], { SNIFF_WITNESS_DIR: "" });
+    expect(JSON.parse(plain.stdout)).toEqual([]);
+    const dir = temp("sniff-witness-log-");
+    const old = node(["--require", preload, bin], { SNIFF_WITNESS_DIR: dir });
+    expect(JSON.parse(old.stdout)).toEqual([]);
+    expect(readFileSync(path.join(dir, "witness.log"), "utf8")).toContain('"report":null');
+  });
+
+  it("keeps the host process running when the log cannot be written", () => {
+    const root = project();
+    const bin = path.join(root, "node_modules", "jest", "bin", "jest.js");
+    const missing = path.join(temp("sniff-witness-log-"), "missing");
+    const run = node(["--require", preload, bin, "--ci"], { SNIFF_WITNESS_DIR: missing });
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout)).toEqual(["--ci"]);
+  });
+});
+
+describe("native test command", () => {
+  const native = (root: string, tests: object[], env: Record<string, string> = {}) =>
+    withEnv({ FAKE_TESTS: JSON.stringify(tests), FAKE_EXIT: "0", ...env }, () =>
+      runNativeTests({ root, cwd: root, runner: "jest" }),
+    );
+
+  it("observes the runner inside the project's own npm script", () => {
+    const root = project("29.7.0", "node -e 0 && npm run unit");
+    const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+    pkg.scripts.unit = "node node_modules/jest/bin/jest.js";
+    writeFileSync(path.join(root, "package.json"), JSON.stringify(pkg));
+    const result = native(root, [report(root, "a.test.js", [passing("one", 2)])]);
+    expect(result).toEqual({
+      tests: [
+        {
+          file: "a.test.js",
+          identity: JSON.stringify(["suite", "one"]),
+          status: "passed",
+          line: 2,
+          assertions: 1,
+        },
+      ],
+      files: new Map([["a.test.js", 1]]),
+      fileErrors: new Set(),
+      failed: false,
+      exit: 0,
+    });
+  }, 60_000);
+
+  it("refuses runs it could not observe", () => {
+    const root = project("29.7.0", "node -e 0");
+    expect(native(root, [])).toEqual({
+      reason: "the project's test command did not start jest under Sniff's observation",
+    });
+    const old = project("28.1.3");
+    expect(native(old, [])).toEqual({ reason: "jest 28.1.3 is not supported by Sniff's witness" });
+  }, 60_000);
+
+  it("refuses a runner that fails without a failing test, and package managers it does not run", () => {
+    const root = project();
+    expect(
+      native(root, [report(root, "a.test.js", [passing("one", 2)])], { FAKE_EXIT: "1" }),
+    ).toEqual({
+      reason: "a jest run started by the project's test command failed without a failing test",
+    });
+    writeFileSync(path.join(root, "yarn.lock"), "");
+    expect(native(root, [])).toEqual({
+      reason: "Sniff cannot tell which package manager runs the project's test script",
+    });
+  }, 60_000);
+});
+
+describe("native comparison", () => {
+  const census = (
+    status: AnyCensusCase["status"],
+    line: number | null = 2,
+    assertions: number | null = 1,
+    title = "one",
+  ): AnyCensusCase => ({
+    file: "a.test.js",
+    name: `suite ${title}`,
+    identity: JSON.stringify(["suite", title]),
+    status,
+    assertions,
+    line,
+  });
+  const observed = (tests: AnyCensusCase[], overrides: Partial<NativeObservation> = {}) => ({
+    tests: tests.map(({ file, identity, status, line, assertions }) => ({
+      file,
+      identity: identity as string,
+      status,
+      line,
+      assertions,
+    })),
+    files: new Map([["a.test.js", 1]]),
+    fileErrors: new Set<string>(),
+    failed: tests.some((test) => test.status === "failed"),
+    exit: tests.some((test) => test.status === "failed") ? 1 : 0,
+    ...overrides,
+  });
+
+  it("accepts an exact match, including duplicate titles told apart by line", () => {
+    const ours = [census("passed", 2), census("skipped", 3)];
+    expect(compareNative(["a.test.js"], ours, observed(ours))).toBeNull();
+    const failing = [census("failed", 2, null)];
+    expect(compareNative(["a.test.js"], failing, observed(failing))).toBeNull();
+  });
+
+  it("refuses status, line and count differences", () => {
+    expect(compareNative(["a.test.js"], [census("passed")], observed([census("skipped")]))).toBe(
+      "1 test in a.test.js ran differently under the project's test command than in Sniff's census",
+    );
+    expect(
+      compareNative(
+        ["a.test.js"],
+        [census("passed", 2), census("skipped", 3)],
+        observed([census("skipped", 2), census("passed", 3)]),
+      ),
+    ).toContain("ran differently");
+    expect(
+      compareNative(["a.test.js"], [census("passed", 2, 2)], observed([census("passed", 2, 1)])),
+    ).toBe(
+      "1 test in a.test.js counted different assertions under the project's test command than in Sniff's census",
+    );
+    expect(
+      compareNative(
+        ["a.test.js"],
+        [census("passed", null, 2)],
+        observed([census("passed", 2, null)]),
+      ),
+    ).toBeNull();
+    expect(
+      compareNative(
+        ["a.test.js"],
+        [census("passed")],
+        observed([census("passed"), census("passed", 4, 1, "two")]),
+      ),
+    ).toContain("ran differently");
+  });
+
+  it("refuses missing, repeated or broken files and unexplained command failures", () => {
+    const ours = [census("passed")];
+    expect(compareNative(["a.test.js"], ours, observed(ours, { files: new Map() }))).toContain(
+      "did not run 1 selected test file exactly once",
+    );
+    expect(
+      compareNative(["a.test.js"], ours, observed(ours, { files: new Map([["a.test.js", 2]]) })),
+    ).toContain("exactly once");
+    expect(
+      compareNative(["a.test.js"], ours, observed(ours, { fileErrors: new Set(["a.test.js"]) })),
+    ).toBe("the project's test command could not run a.test.js");
+    expect(compareNative(["a.test.js"], ours, observed(ours, { exit: 1 }))).toBe(
+      "the project's test command failed outside the test runs Sniff observed",
+    );
+  });
+});
+
+describe("witnessed test scripts", () => {
+  const resolve = (scripts: Record<string, string>, equivalence: "auto" | "native" | "off") =>
+    resolveTestScript(scripts, equivalence);
+
+  it("keeps bare scripts modeled unless native equivalence is requested", () => {
+    expect(resolve({ test: "vitest run" }, "auto")).toEqual({ runner: "vitest", projects: [] });
+    expect(resolve({ test: "vitest run" }, "native")).toEqual({
+      runner: "vitest",
+      projects: [],
+      witness: true,
+    });
+  });
+
+  it.each([
+    [{ test: "oxlint . && vitest run" }],
+    [{ test: "eslint . && vitest run --config vitest.config.ts" }],
+    [{ test: "npm run unit", unit: "vitest run" }],
+    [{ test: "pnpm unit", unit: "jest --ci" }],
+    [{ test: "pnpm run /^test:.*/", "test:lint": "eslint .", "test:spec": "vitest run" }],
+    [{ test: "run-s lint test:*", lint: "eslint .", "test:unit": "jest" }],
+    [{ test: "jest", pretest: "npm run build", build: "tsc" }],
+    [{ test: "cross-env TZ=UTC jest" }],
+    [{ test: "TZ=UTC jest" }],
+    [{ test: "npx jest" }],
+    [{ test: "npm exec -- jest" }],
+    [{ test: "node ./build.cjs && jest" }],
+  ])("witnesses %j", (scripts) => {
+    expect(resolve(scripts, "off")).toHaveProperty("reason");
+    expect(resolve(scripts, "auto")).toMatchObject({ witness: true });
+  });
+
+  it("returns the census leaf's options", () => {
+    expect(
+      resolve({ test: "npm run unit", unit: "vitest run --config a.ts --project x" }, "auto"),
+    ).toEqual({
+      runner: "vitest",
+      config: "a.ts",
+      projects: ["x"],
+      witness: true,
+    });
+  });
+
+  it.each([
+    [{ test: "vitest run && jest" }],
+    [{ test: "npm run a", a: "npm run b", b: "npm run a" }],
+    [{ test: "pnpm -r test" }],
+    [{ test: "npm run unit -- --coverage", unit: "jest" }],
+    [{ test: "nx run-many -t test" }],
+    [{ test: "vp test" }],
+    [{ test: "vitest run src/a.test.ts" }],
+    [{ test: "jest --watch" }],
+    [{ test: "./node_modules/jest/bin/jest.js" }],
+    [{ test: "npm run missing" }],
+  ])("keeps refusing %j", (scripts) => {
+    expect(resolve(scripts, "auto")).toEqual(resolve(scripts, "off"));
+    expect(resolve(scripts, "auto")).toHaveProperty("reason");
+  });
+});

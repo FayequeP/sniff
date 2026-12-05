@@ -1,4 +1,5 @@
 import type { RunBudget } from "../budget.js";
+import type { Equivalence } from "./script.js";
 
 export type CensusRunner = "vitest" | "jest" | "mocha" | "pytest";
 type WireRunner = Exclude<CensusRunner, "mocha">;
@@ -38,4 +39,5 @@ export interface CensusRequest {
   files: readonly string[];
   originRoot?: string;
   budget?: RunBudget;
+  equivalence?: Equivalence;
 }
