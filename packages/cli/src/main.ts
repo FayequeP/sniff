@@ -26,7 +26,8 @@ check   Compare the working tree (or --head) against its merge-base with --base
         project's own test script when it is not a bare runner command and verifies the
         census only if both agree; native does so for every test script.
         --witness-diagnostics <dir> (or SNIFF_WITNESS_DIAGNOSTICS) keeps each witnessed
-        command's output, reports and guard changes there; they may contain secrets.
+        command's unredacted output, reports and guard changes in an owner-only run
+        directory there; they can contain secrets. A dir inside the checkout is refused.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an

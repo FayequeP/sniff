@@ -31,7 +31,8 @@ check   Compare the working tree (or --head) against its merge-base with --base
         project's own test script when it is not a bare runner command and verifies the
         census only if both agree; native does so for every test script.
         --witness-diagnostics <dir> (or SNIFF_WITNESS_DIAGNOSTICS) keeps each witnessed
-        command's output, reports and guard changes there; they may contain secrets.
+        command's unredacted output, reports and guard changes in an owner-only run
+        directory there; they can contain secrets. A dir inside the checkout is refused.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
@@ -48,7 +49,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-KQDBQIQZ.js");
+      const { runHook } = await import("./chunk-N2EAJRQM.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -61,7 +62,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-J4ASO6LJ.js");
+      const { serveMcp } = await import("./chunk-JIIDOD54.js");
       await serveMcp();
       return 0;
     } catch {
@@ -214,7 +215,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-TK52AXKI.js"),
+    import("./chunk-UL5CKXYP.js"),
     import("./chunk-LLAAK7PV.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-7EW3ZPQ7.js"),

@@ -249,6 +249,7 @@ export function runCheck(options: CheckOptions): Verdict {
         budget,
         equivalence: options.equivalence,
         witnessDiagnostics: options.witnessDiagnostics,
+        onDiagnostic: options.onDiagnostic,
       });
       if (!census) {
         uncollected = diff.files
