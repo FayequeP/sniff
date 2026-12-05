@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -62,19 +62,21 @@ describe("witness checkout guard", () => {
         });
       const base = side();
       witnessSides("/live", [{ at, side: base }], undefined, diagnostics);
+      const [runDir] = readdirSync(diagnostics);
+      const evidence = path.join(diagnostics, runDir as string);
       expect(base.evidence.reason).toContain(
         "the project's test command changed files outside Sniff's snapshot",
       );
-      expect(JSON.parse(readFileSync(path.join(diagnostics, "guard-0.json"), "utf8"))).toEqual({
+      expect(JSON.parse(readFileSync(path.join(evidence, "guard-0.json"), "utf8"))).toEqual({
         added: ["/live/y"],
         removed: ["/live/x"],
         changed: [{ path: "/live/node_modules/.pnpm", before: "1", after: "2" }],
       });
       expect(
-        JSON.parse(readFileSync(path.join(diagnostics, "1-0-jest", "result.json"), "utf8")),
+        JSON.parse(readFileSync(path.join(evidence, "1-0-jest", "result.json"), "utf8")),
       ).toMatchObject({ side: "0", runner: "jest", reason: "not run in this test" });
       expect(vi.mocked(runNativeTests).mock.calls.at(-1)?.[0]).toMatchObject({
-        diagnostics: path.join(diagnostics, "1-0-jest"),
+        diagnostics: path.join(evidence, "1-0-jest"),
       });
     } finally {
       rmSync(diagnostics, { recursive: true, force: true });

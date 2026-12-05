@@ -307,7 +307,7 @@ import {
 } from "node:fs";
 import { createRequire as createRequire5 } from "node:module";
 import { tmpdir as tmpdir7 } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute5, join as join7, posix, relative as relative5, sep as sep5 } from "node:path";
+import { basename, dirname as dirname5, isAbsolute as isAbsolute5, join as join7, posix, relative as relative5, resolve as resolve4, sep as sep5 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // ../cli/src/engines/stryker.ts
@@ -1276,22 +1276,22 @@ function safeJestTransform({
     if (!Array.isArray(transform)) return false;
     const jestRequire = createRequire2(jestBinary);
     const projectRequire = createRequire2(path.join(cwd, "package.json"));
-    const resolve4 = (name, project = false) => {
+    const resolve5 = (name, project = false) => {
       try {
         return realpathSync2((project ? projectRequire : jestRequire).resolve(name));
       } catch {
         return void 0;
       }
     };
-    let babelJest = resolve4("babel-jest");
+    let babelJest = resolve5("babel-jest");
     try {
       const cliRequire = createRequire2(jestRequire.resolve("jest-cli"));
       const configRequire = createRequire2(cliRequire.resolve("jest-config"));
       babelJest = realpathSync2(configRequire.resolve("babel-jest"));
     } catch {
     }
-    const tsJest = resolve4("ts-jest", true);
-    const tsJestLegacy = resolve4("ts-jest/legacy", true);
+    const tsJest = resolve5("ts-jest", true);
+    const tsJestLegacy = resolve5("ts-jest/legacy", true);
     const configured = raw.transform === void 0 ? void 0 : Object.entries(raw.transform);
     if (configured && configured.length !== transform.length) return false;
     if (!configured && transform.length > 1) return false;
@@ -2568,7 +2568,6 @@ function runMochaCensus(request) {
 // ../cli/src/census/native.ts
 import {
   closeSync,
-  cpSync,
   existsSync as existsSync6,
   mkdirSync as mkdirSync2,
   mkdtempSync as mkdtempSync5,
@@ -2932,20 +2931,23 @@ function runNativeTests(request) {
   }
 }
 function openOutput(diagnostics) {
+  let stdout;
   try {
-    mkdirSync2(diagnostics, { recursive: true });
-    return [
-      openSync(path3.join(diagnostics, "stdout.log"), "w"),
-      openSync(path3.join(diagnostics, "stderr.log"), "w")
-    ];
+    mkdirSync2(diagnostics, { recursive: true, mode: 448 });
+    stdout = openSync(path3.join(diagnostics, "stdout.log"), "wx", 384);
+    return [stdout, openSync(path3.join(diagnostics, "stderr.log"), "wx", 384)];
   } catch {
+    if (stdout !== void 0) closeSync(stdout);
     return void 0;
   }
 }
 function keepEvidence(diagnostics, directory, record) {
+  const keep = (file, data) => writeFileSync2(file, data, { mode: 384, flag: "wx" });
   try {
-    cpSync(directory, path3.join(diagnostics, "witness"), { recursive: true });
-    writeFileSync2(path3.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}
+    mkdirSync2(path3.join(diagnostics, "witness"), { recursive: true, mode: 448 });
+    for (const name of readdirSync4(directory))
+      keep(path3.join(diagnostics, "witness", name), readFileSync7(path3.join(directory, name)));
+    keep(path3.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}
 `);
   } catch {
   }
@@ -3295,7 +3297,8 @@ function runCensus(options2) {
           { at: headAt, side: headSide }
         ],
         options2.budget,
-        options2.witnessDiagnostics ?? (process.env.SNIFF_WITNESS_DIAGNOSTICS || void 0)
+        options2.witnessDiagnostics ?? (process.env.SNIFF_WITNESS_DIAGNOSTICS || void 0),
+        options2.onDiagnostic
       );
       const {
         evidence: base,
@@ -3914,8 +3917,10 @@ function unverify(run2, reason) {
   run2.unverified = [...run2.unverified ?? [], reason];
   run2.reason = [run2.reason, reason].filter(Boolean).join("; ");
 }
-function witnessSides(liveRoot, sides, budget, diagnostics) {
+function witnessSides(liveRoot, sides, budget, requested, warn = (message) => process.stderr.write(`${message}
+`)) {
   if (!sides.some(({ side }) => side.witnesses.length)) return;
+  const diagnostics = requested === void 0 ? void 0 : privateDiagnostics(requested, [liveRoot, ...sides.map(({ at }) => at.root)], warn);
   let entries = diagnostics ? /* @__PURE__ */ new Map() : void 0;
   let before = fingerprintCheckout(liveRoot, budget, entries);
   if (before === null) {
@@ -3974,9 +3979,9 @@ function fingerprintDiff(before, after) {
 }
 function keepDiagnostic(file, value) {
   try {
-    mkdirSync3(dirname5(file), { recursive: true });
+    mkdirSync3(dirname5(file), { recursive: true, mode: 448 });
     writeFileSync3(file, `${JSON.stringify(value, null, 2)}
-`);
+`, { mode: 384, flag: "wx" });
   } catch {
   }
 }
@@ -4192,6 +4197,36 @@ function findProject(at, file) {
   if (hasViteConfig)
     return `Cannot establish a test runner for ${file}; a Vite configuration may define tests.`;
   return `Cannot identify a Vitest or Jest project for ${file}.${unsupportedRunner ? ` ${unsupportedRunner}` : ""}`;
+}
+function privateDiagnostics(requested, roots, warn) {
+  const target = resolveExisting(requested);
+  if (roots.some((root) => inside3(resolveExisting(root), target))) {
+    warn(
+      `Sniff ignored the witness diagnostics directory ${requested}: it is inside the checkout or a Sniff snapshot, where its files would change what the witness guard observes.`
+    );
+    return void 0;
+  }
+  try {
+    mkdirSync3(requested, { recursive: true, mode: 448 });
+    return mkdtempSync7(join7(requested, "run-"));
+  } catch (error) {
+    warn(
+      `Sniff could not create the witness diagnostics directory ${requested}: ${error.message}`
+    );
+    return void 0;
+  }
+}
+function resolveExisting(path4) {
+  const absolute = resolve4(path4);
+  const missing = [];
+  for (let dir = absolute; ; dir = dirname5(dir)) {
+    try {
+      return join7(realpathSync7(dir), ...missing);
+    } catch {
+      if (dirname5(dir) === dir) return absolute;
+      missing.unshift(basename(dir));
+    }
+  }
 }
 function inside3(root, path4) {
   const local = relative5(root, path4);
@@ -4641,7 +4676,8 @@ function runCheck(options2) {
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : void 0,
         budget,
         equivalence: options2.equivalence,
-        witnessDiagnostics: options2.witnessDiagnostics
+        witnessDiagnostics: options2.witnessDiagnostics,
+        onDiagnostic: options2.onDiagnostic
       });
       if (!census) {
         uncollected = diff.files.filter(
