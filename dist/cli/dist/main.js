@@ -91,7 +91,7 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-5UJNWEBG.js"),
+    import("./chunk-3KH4CRBD.js"),
     import("./chunk-I22OK76M.js")
   ]);
   const verdict = runGate({

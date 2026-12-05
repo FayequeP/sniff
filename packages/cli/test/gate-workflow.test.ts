@@ -228,6 +228,17 @@ describe("static workflow gate comparison", () => {
     );
   });
 
+  it("treats moving deletions to the separate check as weakening and the reverse as strengthening", () => {
+    expectViolation(
+      workflow(),
+      workflow({ inputs: ["deletions: separate"] }),
+      "deletions changed from inline to separate",
+    );
+    expect(compare(workflow({ inputs: ["deletions: separate"] }), workflow())).toEqual([]);
+    expect(compare(workflow({ inputs: ["deletions: inline"] }), workflow())).toEqual([]);
+    expectAdvisory(workflow(), workflow({ inputs: ["deletions: sometimes"] }));
+  });
+
   it("proves gate downgrade, fail-on-weakening disablement, and literal skip settings", () => {
     const base = workflow();
     expectViolation(

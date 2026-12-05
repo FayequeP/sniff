@@ -24554,245 +24554,6 @@ function getOctokit(token, options, ...additionalPlugins) {
   return new GitHubWithPlugins(getOctokitOptions(token, options));
 }
 
-// ../cli/dist/redact.js
-var REDACTED = "[redacted]";
-var TRUNCATED = "\u2026[truncated]";
-function redactSecrets(value) {
-  return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/g, REDACTED).replace(/\b(Bearer\s+|Basic\s+)[^\s"']+/gi, `$1${REDACTED}`).replace(/\b(?:gh[pousr]_[\w]+|github_pat_[\w]+|sk-[\w-]{12,}|AKIA[\w]{16})\b/g, REDACTED).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*["']?\s*[:=]\s*["'`])[^"'`\r\n]*(["'`])/gi, `$1${REDACTED}$2`).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*[:=]\s*)[^\s,"'`;&}]+/gi, `$1${REDACTED}`).replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${REDACTED}@`);
-}
-
-// ../cli/dist/presentation.js
-function safeText() {
-  return (value, limit = 500) => {
-    const text = redactSecrets(value);
-    const characters = Array.from(text, (char) => {
-      const code = char.codePointAt(0) ?? 0;
-      return code < 32 || code >= 127 && code <= 159 ? " " : char;
-    });
-    return characters.length > limit ? `${characters.slice(0, limit).join("")}\u2026` : characters.join("");
-  };
-}
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-function errorGuidance(code) {
-  switch (code) {
-    case "budget_exceeded":
-      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
-    case "engine_missing":
-      return "Install the required engine, then rerun Sniff.";
-    case "engine_failed":
-      return "Inspect the local engine logs, then rerun Sniff.";
-    case "git":
-      return "Check the repository and refs, then rerun Sniff.";
-    default:
-      return "Inspect the local verdict and logs, then rerun Sniff.";
-  }
-}
-function findingDetail(finding) {
-  if (finding.rule === "test_parse_failed") {
-    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
-  }
-  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
-    return "Verification was incomplete; inspect the local JSON verdict for details.";
-  }
-  return finding.detail;
-}
-function column(value) {
-  const candidate = value.column;
-  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
-}
-function stableText(value) {
-  return JSON.stringify(value, (_key, item) => item !== null && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b))) : item);
-}
-function survivors(verdict) {
-  return [...verdict.mutants].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.mutator, b.mutator) || compare(a.original, b.original) || compare(a.replacement, b.replacement) || compare(a.status, b.status) || a.endLine - b.endLine || compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) || compare(stableText(a), stableText(b)));
-}
-function findings(verdict) {
-  return [...verdict.weakening].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.rule, b.rule) || compare(a.detail, b.detail) || compare(a.severity, b.severity) || compare(a.test ?? "", b.test ?? "") || compare(stableText(a), stableText(b)));
-}
-function skippedEntries(verdict) {
-  return [...verdict.skipped].sort((a, b) => compare(a.file, b.file) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0) || column(a) - column(b) || compare(a.reason, b.reason) || compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) || compare(stableText(a), stableText(b)));
-}
-
-// ../cli/dist/verdict.js
-var count = external_exports.int().nonnegative();
-var lineNumber = external_exports.int().positive();
-var rate = external_exports.number().min(0).max(1);
-var STATUSES = ["pass", "fail", "skipped", "error", "budget_exceeded"];
-var ERROR_CODES = [
-  "engine_missing",
-  "engine_failed",
-  "budget_exceeded",
-  "git",
-  "census_unverified",
-  "test_failed"
-];
-var RULES = [
-  "test_file_deleted",
-  "test_deleted",
-  "test_skipped",
-  "test_todo",
-  "test_focused",
-  "assertions_removed",
-  "assertion_count_unverified",
-  "assertion_loosened",
-  "no_assertions",
-  "test_config_changed",
-  "census_unverified",
-  "test_parse_failed",
-  "weakening_unverified"
-];
-var Score = external_exports.object({
-  killed: count,
-  survived: count,
-  noCoverage: count,
-  excluded: count,
-  killRate: rate.nullable()
-});
-var Mutant = external_exports.object({
-  file: external_exports.string(),
-  line: lineNumber,
-  endLine: lineNumber,
-  status: external_exports.enum(["survived", "no_coverage"]),
-  mutator: external_exports.string(),
-  original: external_exports.string(),
-  replacement: external_exports.string(),
-  tests: external_exports.array(external_exports.string())
-});
-var WeakeningFinding = external_exports.object({
-  rule: external_exports.enum(RULES),
-  severity: external_exports.enum(["error", "warning", "info"]),
-  file: external_exports.string(),
-  line: lineNumber,
-  test: external_exports.string().nullable(),
-  tests: external_exports.array(external_exports.string()).optional().describe("Affected test names for a file-level warning."),
-  detail: external_exports.string()
-});
-var Skipped = external_exports.object({
-  file: external_exports.string(),
-  lines: external_exports.array(lineNumber),
-  reason: external_exports.string()
-});
-var VerdictError = external_exports.object({
-  code: external_exports.enum(ERROR_CODES),
-  message: external_exports.string()
-});
-var CensusTest = external_exports.object({
-  file: external_exports.string(),
-  name: external_exports.string(),
-  identity: external_exports.string().optional(),
-  runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
-  status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
-  assertions: count.nullable(),
-  line: lineNumber.nullable()
-});
-var CensusRun = external_exports.object({
-  tests: external_exports.array(CensusTest),
-  focused: external_exports.array(external_exports.object({
-    file: external_exports.string(),
-    name: external_exports.string().nullable(),
-    identity: external_exports.string().optional(),
-    runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
-    line: lineNumber.nullable()
-  })),
-  state: external_exports.enum(["ok", "failed", "unverified"]),
-  reason: external_exports.string().nullable(),
-  unverified: external_exports.array(external_exports.string()).optional()
-});
-var ASSERTION_CONTRACT = {
-  vitest: "expect",
-  jest: "expect",
-  pytest: "rewritten_assert",
-  otherAssertions: "advisory_only",
-  nullCount: "unobservable",
-  nullCountWarning: "per_file",
-  attribution: "static_runtime_corroboration",
-  comparison: "positive_base_only"
-};
-var Census = external_exports.object({
-  assertionContract: external_exports.object({
-    vitest: external_exports.literal(ASSERTION_CONTRACT.vitest),
-    jest: external_exports.literal(ASSERTION_CONTRACT.jest),
-    pytest: external_exports.literal(ASSERTION_CONTRACT.pytest),
-    otherAssertions: external_exports.literal(ASSERTION_CONTRACT.otherAssertions),
-    nullCount: external_exports.literal(ASSERTION_CONTRACT.nullCount).describe("A null count was not observed and is not zero; skipped and todo tests did not run."),
-    nullCountWarning: external_exports.literal(ASSERTION_CONTRACT.nullCountWarning).optional().describe("One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs."),
-    attribution: external_exports.literal(ASSERTION_CONTRACT.attribution).optional().describe("A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory."),
-    comparison: external_exports.literal(ASSERTION_CONTRACT.comparison).describe("A runtime count drop requires a positive observable base count and an observable head count.")
-  }),
-  base: CensusRun,
-  head: CensusRun
-});
-var GateTamperEvidence = external_exports.object({
-  version: external_exports.literal(1),
-  anchor: external_exports.enum(["local", "external"]),
-  repository: external_exports.string().nullable(),
-  pullRequest: external_exports.int().positive().nullable(),
-  baseSha: external_exports.string().nullable(),
-  headSha: external_exports.string().nullable(),
-  candidateSha: external_exports.string().nullable(),
-  policy: external_exports.enum(["enrolled", "not_enrolled", "unverified"]),
-  coverage: external_exports.literal("incomplete"),
-  findings: external_exports.array(external_exports.object({
-    kind: external_exports.enum(["violation", "advisory"]),
-    surface: external_exports.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
-    path: external_exports.string(),
-    detail: external_exports.string()
-  }))
-});
-var Verdict = external_exports.object({
-  schema: external_exports.literal("sniff.verdict/v1"),
-  tool: external_exports.object({
-    name: external_exports.literal("sniff"),
-    version: external_exports.string(),
-    engines: external_exports.record(external_exports.string(), external_exports.string())
-  }),
-  base: external_exports.string().nullable(),
-  head: external_exports.string().nullable(),
-  status: external_exports.enum(STATUSES),
-  threshold: rate,
-  score: Score,
-  mutants: external_exports.array(Mutant),
-  weakening: external_exports.array(WeakeningFinding),
-  census: Census.optional(),
-  gateTamper: external_exports.unknown().optional(),
-  skipped: external_exports.array(Skipped),
-  error: VerdictError.nullable(),
-  durationMs: count
-});
-function redactIdentity(value) {
-  const trimmed = value.trimStart();
-  const unescaped = value.replace(/\\+(?=["'`])/g, "");
-  const fallback = value.includes("\\") && (/^(?:\[|\{|")/.test(trimmed) || /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/i.test(value) || unescaped !== value && redactSecrets(unescaped) !== unescaped) ? REDACTED : void 0;
-  if (!trimmed.startsWith("["))
-    return fallback;
-  try {
-    const parsed = JSON.parse(value);
-    if (!Array.isArray(parsed))
-      return fallback;
-    if (parsed.every((segment) => typeof segment === "string")) {
-      return JSON.stringify(parsed.map(redactSecrets));
-    }
-    if (parsed.length === 2 && (parsed[0] === "test" || parsed[0] === "suite") && Array.isArray(parsed[1]) && parsed[1].every((segment) => typeof segment === "string")) {
-      return JSON.stringify([parsed[0], parsed[1].map(redactSecrets)]);
-    }
-  } catch {
-    return fallback;
-  }
-  return fallback;
-}
-function serializeVerdict(verdict, space) {
-  const safeVerdict = verdict.error ? { ...verdict, error: { ...verdict.error, message: errorGuidance(verdict.error.code) } } : verdict;
-  return JSON.stringify(safeVerdict, (key, value) => {
-    if (typeof value !== "string")
-      return value;
-    const identity = key === "identity" ? redactIdentity(value) : void 0;
-    const text = Array.from(identity ?? redactSecrets(value));
-    return text.length > 2e3 ? `${text.slice(0, 2e3 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}` : text.join("");
-  }, space);
-}
-
 // ../cli/dist/budget.js
 var PROCESS_INSPECTION = String.raw`
 function readProcStat(path, pid) {
@@ -25137,6 +24898,13 @@ if (process.hrtime.bigint() >= deadline) {
 }
 `;
 
+// ../cli/dist/redact.js
+var REDACTED = "[redacted]";
+var TRUNCATED = "\u2026[truncated]";
+function redactSecrets(value) {
+  return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/g, REDACTED).replace(/\b(Bearer\s+|Basic\s+)[^\s"']+/gi, `$1${REDACTED}`).replace(/\b(?:gh[pousr]_[\w]+|github_pat_[\w]+|sk-[\w-]{12,}|AKIA[\w]{16})\b/g, REDACTED).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*["']?\s*[:=]\s*["'`])[^"'`\r\n]*(["'`])/gi, `$1${REDACTED}$2`).replace(/((?:secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?(?:id|key))[\w-]*\s*[:=]\s*)[^\s,"'`;&}]+/gi, `$1${REDACTED}`).replace(/([a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, `$1${REDACTED}@`);
+}
+
 // ../cli/dist/source-titles.js
 var titles = /* @__PURE__ */ new WeakMap();
 function displayTestNames(verdict, mutant) {
@@ -25145,6 +24913,238 @@ function displayTestNames(verdict, mutant) {
 }
 function displayFindingTest(verdict, finding) {
   return finding.test && titles.get(verdict)?.get(finding)?.get(finding.test) || `${finding.file} (dynamic test name)`;
+}
+
+// ../cli/dist/presentation.js
+function safeText() {
+  return (value, limit = 500) => {
+    const text = redactSecrets(value);
+    const characters = Array.from(text, (char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code < 32 || code >= 127 && code <= 159 ? " " : char;
+    });
+    return characters.length > limit ? `${characters.slice(0, limit).join("")}\u2026` : characters.join("");
+  };
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function errorGuidance(code) {
+  switch (code) {
+    case "budget_exceeded":
+      return "Narrow the diff or raise --max-minutes, then rerun Sniff.";
+    case "engine_missing":
+      return "Install the required engine, then rerun Sniff.";
+    case "engine_failed":
+      return "Inspect the local engine logs, then rerun Sniff.";
+    case "git":
+      return "Check the repository and refs, then rerun Sniff.";
+    default:
+      return "Inspect the local verdict and logs, then rerun Sniff.";
+  }
+}
+function findingDetail(finding) {
+  if (finding.rule === "test_parse_failed") {
+    return "Test source could not be parsed or verified; inspect the local JSON verdict for details.";
+  }
+  if (["census_unverified", "weakening_unverified"].includes(finding.rule)) {
+    return "Verification was incomplete; inspect the local JSON verdict for details.";
+  }
+  return finding.detail;
+}
+function column(value) {
+  const candidate = value.column;
+  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
+}
+function stableText(value) {
+  return JSON.stringify(value, (_key, item) => item !== null && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compare(a, b))) : item);
+}
+function survivors(verdict) {
+  return [...verdict.mutants].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.mutator, b.mutator) || compare(a.original, b.original) || compare(a.replacement, b.replacement) || compare(a.status, b.status) || a.endLine - b.endLine || compare(JSON.stringify([...a.tests].sort()), JSON.stringify([...b.tests].sort())) || compare(stableText(a), stableText(b)));
+}
+function findings(verdict) {
+  return [...verdict.weakening].sort((a, b) => compare(a.file, b.file) || a.line - b.line || column(a) - column(b) || compare(a.rule, b.rule) || compare(a.detail, b.detail) || compare(a.severity, b.severity) || compare(a.test ?? "", b.test ?? "") || compare(stableText(a), stableText(b)));
+}
+function skippedEntries(verdict) {
+  return [...verdict.skipped].sort((a, b) => compare(a.file, b.file) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0) || column(a) - column(b) || compare(a.reason, b.reason) || compare(JSON.stringify(a.lines), JSON.stringify(b.lines)) || compare(stableText(a), stableText(b)));
+}
+
+// ../cli/dist/verdict.js
+var count = external_exports.int().nonnegative();
+var lineNumber = external_exports.int().positive();
+var rate = external_exports.number().min(0).max(1);
+var STATUSES = ["pass", "fail", "skipped", "error", "budget_exceeded"];
+var ERROR_CODES = [
+  "engine_missing",
+  "engine_failed",
+  "budget_exceeded",
+  "git",
+  "census_unverified",
+  "test_failed"
+];
+var RULES = [
+  "test_file_deleted",
+  "test_deleted",
+  "test_skipped",
+  "test_todo",
+  "test_focused",
+  "assertions_removed",
+  "assertion_count_unverified",
+  "assertion_loosened",
+  "no_assertions",
+  "test_config_changed",
+  "census_unverified",
+  "test_parse_failed",
+  "weakening_unverified"
+];
+var Score = external_exports.object({
+  killed: count,
+  survived: count,
+  noCoverage: count,
+  excluded: count,
+  killRate: rate.nullable()
+});
+var Mutant = external_exports.object({
+  file: external_exports.string(),
+  line: lineNumber,
+  endLine: lineNumber,
+  status: external_exports.enum(["survived", "no_coverage"]),
+  mutator: external_exports.string(),
+  original: external_exports.string(),
+  replacement: external_exports.string(),
+  tests: external_exports.array(external_exports.string())
+});
+var WeakeningFinding = external_exports.object({
+  rule: external_exports.enum(RULES),
+  severity: external_exports.enum(["error", "warning", "info"]),
+  file: external_exports.string(),
+  line: lineNumber,
+  test: external_exports.string().nullable(),
+  tests: external_exports.array(external_exports.string()).optional().describe("Affected test names for a file-level warning."),
+  detail: external_exports.string()
+});
+var Skipped = external_exports.object({
+  file: external_exports.string(),
+  lines: external_exports.array(lineNumber),
+  reason: external_exports.string()
+});
+var VerdictError = external_exports.object({
+  code: external_exports.enum(ERROR_CODES),
+  message: external_exports.string()
+});
+var CensusTest = external_exports.object({
+  file: external_exports.string(),
+  name: external_exports.string(),
+  identity: external_exports.string().optional(),
+  runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
+  status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
+  assertions: count.nullable(),
+  line: lineNumber.nullable()
+});
+var CensusRun = external_exports.object({
+  tests: external_exports.array(CensusTest),
+  focused: external_exports.array(external_exports.object({
+    file: external_exports.string(),
+    name: external_exports.string().nullable(),
+    identity: external_exports.string().optional(),
+    runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
+    line: lineNumber.nullable()
+  })),
+  state: external_exports.enum(["ok", "failed", "unverified"]),
+  reason: external_exports.string().nullable(),
+  unverified: external_exports.array(external_exports.string()).optional()
+});
+var ASSERTION_CONTRACT = {
+  vitest: "expect",
+  jest: "expect",
+  pytest: "rewritten_assert",
+  otherAssertions: "advisory_only",
+  nullCount: "unobservable",
+  nullCountWarning: "per_file",
+  attribution: "static_runtime_corroboration",
+  comparison: "positive_base_only"
+};
+var Census = external_exports.object({
+  assertionContract: external_exports.object({
+    vitest: external_exports.literal(ASSERTION_CONTRACT.vitest),
+    jest: external_exports.literal(ASSERTION_CONTRACT.jest),
+    pytest: external_exports.literal(ASSERTION_CONTRACT.pytest),
+    otherAssertions: external_exports.literal(ASSERTION_CONTRACT.otherAssertions),
+    nullCount: external_exports.literal(ASSERTION_CONTRACT.nullCount).describe("A null count was not observed and is not zero; skipped and todo tests did not run."),
+    nullCountWarning: external_exports.literal(ASSERTION_CONTRACT.nullCountWarning).optional().describe("One advisory warning per destination file lists observed, executed tests with unobservable base or head counts, including on incomplete runs."),
+    attribution: external_exports.literal(ASSERTION_CONTRACT.attribution).optional().describe("A blocking assertion-loss finding requires both a static in-test assertion loss and a runtime count drop for the matched test. Either signal alone is advisory; runtime counts do not prove assertion ownership. A JavaScript or TypeScript file that statically references a known unsupported assertion API has unobservable counts throughout, so sibling losses are advisory."),
+    comparison: external_exports.literal(ASSERTION_CONTRACT.comparison).describe("A runtime count drop requires a positive observable base count and an observable head count.")
+  }),
+  base: CensusRun,
+  head: CensusRun
+});
+var GateTamperEvidence = external_exports.object({
+  version: external_exports.literal(1),
+  anchor: external_exports.enum(["local", "external"]),
+  repository: external_exports.string().nullable(),
+  pullRequest: external_exports.int().positive().nullable(),
+  baseSha: external_exports.string().nullable(),
+  headSha: external_exports.string().nullable(),
+  candidateSha: external_exports.string().nullable(),
+  policy: external_exports.enum(["enrolled", "not_enrolled", "unverified"]),
+  coverage: external_exports.literal("incomplete"),
+  findings: external_exports.array(external_exports.object({
+    kind: external_exports.enum(["violation", "advisory"]),
+    surface: external_exports.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
+    path: external_exports.string(),
+    detail: external_exports.string()
+  }))
+});
+var Verdict = external_exports.object({
+  schema: external_exports.literal("sniff.verdict/v1"),
+  tool: external_exports.object({
+    name: external_exports.literal("sniff"),
+    version: external_exports.string(),
+    engines: external_exports.record(external_exports.string(), external_exports.string())
+  }),
+  base: external_exports.string().nullable(),
+  head: external_exports.string().nullable(),
+  status: external_exports.enum(STATUSES),
+  threshold: rate,
+  score: Score,
+  mutants: external_exports.array(Mutant),
+  weakening: external_exports.array(WeakeningFinding),
+  census: Census.optional(),
+  gateTamper: external_exports.unknown().optional(),
+  skipped: external_exports.array(Skipped),
+  error: VerdictError.nullable(),
+  durationMs: count
+});
+function redactIdentity(value) {
+  const trimmed = value.trimStart();
+  const unescaped = value.replace(/\\+(?=["'`])/g, "");
+  const fallback = value.includes("\\") && (/^(?:\[|\{|")/.test(trimmed) || /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/i.test(value) || unescaped !== value && redactSecrets(unescaped) !== unescaped) ? REDACTED : void 0;
+  if (!trimmed.startsWith("["))
+    return fallback;
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed))
+      return fallback;
+    if (parsed.every((segment) => typeof segment === "string")) {
+      return JSON.stringify(parsed.map(redactSecrets));
+    }
+    if (parsed.length === 2 && (parsed[0] === "test" || parsed[0] === "suite") && Array.isArray(parsed[1]) && parsed[1].every((segment) => typeof segment === "string")) {
+      return JSON.stringify([parsed[0], parsed[1].map(redactSecrets)]);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+function serializeVerdict(verdict, space) {
+  const safeVerdict = verdict.error ? { ...verdict, error: { ...verdict.error, message: errorGuidance(verdict.error.code) } } : verdict;
+  return JSON.stringify(safeVerdict, (key, value) => {
+    if (typeof value !== "string")
+      return value;
+    const identity = key === "identity" ? redactIdentity(value) : void 0;
+    const text = Array.from(identity ?? redactSecrets(value));
+    return text.length > 2e3 ? `${text.slice(0, 2e3 - Array.from(TRUNCATED).length).join("")}${TRUNCATED}` : text.join("");
+  }, space);
 }
 
 // ../cli/dist/prompt.js
@@ -25327,6 +25327,12 @@ function renderMarkdown(verdict) {
   return truncateBytes(render(verdict, true), MAX_MARKDOWN_BYTES - 1, "\n\n_Summary truncated to fit the GitHub check limit._");
 }
 
+// src/safe-text.ts
+function safeText2(value) {
+  const chars = Array.from(value);
+  return `${chars.slice(0, 300).join("")}${chars.length > 300 ? "\u2026" : ""}`.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/@/g, "@\u200B").replace(/[\\`*_{}[\]()#+.!|~:/-]/g, "\\$&");
+}
+
 export {
   summary,
   getInput,
@@ -25336,10 +25342,12 @@ export {
   warning,
   context2 as context,
   getOctokit,
+  displayFindingTest,
   renderMarkdown,
   GateTamperEvidence,
   Verdict,
-  serializeVerdict
+  serializeVerdict,
+  safeText2 as safeText
 };
 /*! Bundled license information:
 
