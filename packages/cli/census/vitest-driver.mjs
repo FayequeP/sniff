@@ -272,7 +272,7 @@ try {
       attributableProjects.add(project);
     config.setupFiles.unshift(setup);
   }
-  await vitest.standalone();
+  await (typeof vitest.standalone === "function" ? vitest.standalone() : vitest.init());
   const all = await vitest.globTestSpecifications();
   const wanted = new Set(input.files);
   const specifications = all.filter((spec) => wanted.has(spec.moduleId));
@@ -295,10 +295,14 @@ try {
   const run = await vitest.runTestSpecifications(specifications);
   if (run.unhandledErrors?.length) problem("Vitest reported an unhandled error");
   const files = vitest.state.getFiles();
+  const unmarkedFocus = files.every((file) => file.containsOnly === undefined);
   if (
     files.length !== wanted.size ||
     new Set(files.map((file) => file.filepath)).size !== wanted.size ||
-    files.some((file) => !wanted.has(file.filepath) || typeof file.containsOnly !== "boolean")
+    files.some(
+      (file) =>
+        !wanted.has(file.filepath) || (!unmarkedFocus && typeof file.containsOnly !== "boolean"),
+    )
   ) {
     problem("Vitest returned incomplete file or focus evidence");
   }
@@ -321,7 +325,11 @@ try {
     }
   }
   const focusedFiles = new Set(
-    files.filter((file) => file.containsOnly).map((file) => file.filepath),
+    files
+      .filter((file) =>
+        unmarkedFocus ? tests.some((test) => test.file === file.filepath) : file.containsOnly,
+      )
+      .map((file) => file.filepath),
   );
   const focused = [];
   if (focusedFiles.size) {
@@ -339,7 +347,8 @@ try {
     for (const file of collectedFiles) {
       const start = focused.length;
       scanFocus(file, file.filepath, focused);
-      if (focused.length === start) problem("Vitest did not identify the focused task");
+      if (focused.length === start && !unmarkedFocus)
+        problem("Vitest did not identify the focused task");
     }
   }
   await vitest.close();
