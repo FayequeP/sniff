@@ -6,7 +6,7 @@ import {
   MAX_MANIFEST_BYTES,
   deletionManifest,
   waivableDeletions
-} from "./cli/dist/chunk-6Q4N6KZY.js";
+} from "./cli/dist/chunk-3ARVC4OK.js";
 import {
   Verdict,
   context,
@@ -19,8 +19,8 @@ import {
   setOutput,
   summary,
   warning
-} from "./cli/dist/chunk-OUQML7LI.js";
-import "./cli/dist/chunk-EBUMQO4B.js";
+} from "./cli/dist/chunk-S44YGOQE.js";
+import "./cli/dist/chunk-C73L45KY.js";
 import "./cli/dist/chunk-WX5NAWU6.js";
 
 // src/run.ts
@@ -167,10 +167,11 @@ async function run() {
     const reporting = getInput("reporting") || "checks";
     const maxMinutes = getInput("max-minutes") || "10";
     const concurrency = getInput("concurrency");
+    const equivalence = getInput("equivalence") || "auto";
     const token = getInput("token", { required: reporting === "checks" });
     const directory = getInput("working-directory") || ".";
     const deletions = getInput("deletions") || "inline";
-    if (!["inline", "separate"].includes(deletions) || !Number.isFinite(Number(threshold)) || Number(threshold) < 0 || Number(threshold) > 1 || !["true", "false"].includes(failOnWeakening) || !["gate", "advisory"].includes(mode) || !["checks", "summary"].includes(reporting) || !Number.isFinite(Number(maxMinutes)) || Number(maxMinutes) <= 0 || concurrency !== "" && (!/^[1-9]\d*$/.test(concurrency) || !Number.isSafeInteger(Number(concurrency)))) {
+    if (!["inline", "separate"].includes(deletions) || !Number.isFinite(Number(threshold)) || Number(threshold) < 0 || Number(threshold) > 1 || !["true", "false"].includes(failOnWeakening) || !["gate", "advisory"].includes(mode) || !["checks", "summary"].includes(reporting) || !["auto", "native", "off"].includes(equivalence) || !Number.isFinite(Number(maxMinutes)) || Number(maxMinutes) <= 0 || concurrency !== "" && (!/^[1-9]\d*$/.test(concurrency) || !Number.isSafeInteger(Number(concurrency)))) {
       throw new Error("Invalid Action inputs");
     }
     if (context.eventName === "pull_request_target") {
@@ -241,6 +242,8 @@ async function run() {
       maxMinutes,
       "--format",
       "json",
+      "--equivalence",
+      equivalence,
       ...concurrency ? ["--concurrency", concurrency] : []
     ];
     const child = spawnSync(process.execPath, args, {
