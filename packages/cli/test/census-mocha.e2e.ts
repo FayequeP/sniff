@@ -1109,6 +1109,46 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     );
   });
 
+  it.each([
+    ["a .mocharc.yml", { config: "spec:\n  - 'spec/**/*.spec.js'\ntimeout: 5000\n" }],
+    ["script arguments", { test: "mocha spec --recursive --extension spec.js --timeout 5000" }],
+  ] as [string, { config?: string; test?: string }][])(
+    "detects a test that becomes skipped in a project configured with %s",
+    (_, form) => {
+      const specPath = "project/spec/unit/add.spec.js";
+      const fixture = makeRepo({
+        before: (repo) => {
+          repo.write(
+            specPath,
+            readFileSync(join(repo.dir, testPath), "utf8").replace("../src/add", "../../src/add"),
+          );
+          repo.remove(testPath);
+          if (form.config) repo.write("project/.mocharc.yml", form.config);
+          if (form.test) {
+            const manifest = JSON.parse(
+              readFileSync(join(repo.dir, "project/package.json"), "utf8"),
+            );
+            manifest.scripts.test = form.test;
+            repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+          }
+        },
+        after: (repo) =>
+          edit(repo, specPath, 'it("adds positive numbers"', 'it.skip("adds positive numbers"'),
+      });
+      const verdict = check(fixture);
+      expect(verdict).toMatchObject({
+        status: "fail",
+        error: null,
+        census: { base: { state: "ok" }, head: { state: "ok" } },
+      });
+      expect(verdict.census?.base.tests).toHaveLength(3);
+      expect(caseIn(verdict, "head", "adds positive numbers")).toMatchObject({ status: "skipped" });
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({ rule: "test_skipped", severity: "error", file: specPath }),
+      );
+    },
+  );
+
   it("reports a failing head test without treating other tests as deleted", () => {
     const fixture = makeRepo({
       after: (repo) =>

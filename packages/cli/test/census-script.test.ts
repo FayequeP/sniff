@@ -107,4 +107,13 @@ describe("test script classifier", () => {
   ])("refuses lifecycle hooks around the test script: %j", (scripts, reason) => {
     expect(reasonOf(resolveTestScript(scripts))).toContain(reason);
   });
+
+  it("keeps Mocha's arguments for Mocha to resolve", () => {
+    expect(resolve("mocha")).toEqual({ runner: "mocha", projects: [], args: [] });
+    expect(resolve('mocha "test/**/*.spec.js" --recursive --timeout 20000 && eslint .')).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["test/**/*.spec.js", "--recursive", "--timeout", "20000"],
+    });
+  });
 });

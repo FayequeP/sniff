@@ -11,6 +11,7 @@ export interface TestScript {
   projects: string[];
   root?: string;
   dir?: string;
+  args?: string[];
 }
 
 type Scripts = Record<string, unknown>;
@@ -88,7 +89,7 @@ interface FlagTable {
   subcommands: Set<string>;
 }
 
-const FLAGS: Record<ScriptRunner, FlagTable> = {
+const FLAGS: Record<Exclude<ScriptRunner, "mocha">, FlagTable> = {
   vitest: {
     pass: {
       config: "config",
@@ -137,12 +138,6 @@ const FLAGS: Record<ScriptRunner, FlagTable> = {
       "watchman",
       "json",
     ]),
-    subcommands: new Set(),
-  },
-  mocha: {
-    pass: {},
-    values: new Set(["reporter", "R"]),
-    booleans: new Set(["color", "colors", "exit"]),
     subcommands: new Set(),
   },
 };
@@ -223,6 +218,7 @@ function classify(step: string[]): Leaf {
 }
 
 function options(runner: ScriptRunner, args: string[]): TestScript {
+  if (runner === "mocha") return { runner, projects: [], args };
   const table = FLAGS[runner];
   const script: TestScript = { runner, projects: [] };
   let positional = 0;
@@ -304,7 +300,8 @@ export function isPlainScript(script: TestScript): boolean {
     script.config === undefined &&
     script.root === undefined &&
     script.dir === undefined &&
-    script.projects.length === 0
+    script.projects.length === 0 &&
+    !script.args?.length
   );
 }
 

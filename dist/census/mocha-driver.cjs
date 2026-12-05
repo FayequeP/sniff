@@ -1,4 +1,5 @@
 const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
 
 const input = JSON.parse(process.env.SNIFF_MOCHA_CENSUS);
 const Mocha = require(input.runner);
@@ -80,7 +81,7 @@ async function main() {
       });
     }
   }
-  const mocha = new Mocha({ reporter: Reporter });
+  const mocha = new Mocha({ ...input.options, reporter: Reporter });
   mocha.cleanReferencesAfterRun(false);
   for (const file of input.files) mocha.addFile(file);
   await mocha.loadFilesAsync();
@@ -112,7 +113,7 @@ async function main() {
   }
   const failures = await new Promise((resolve) => mocha.run(resolve));
   if (process.listenerCount("beforeExit") > 0) incomplete = true;
-  process.once("beforeExit", () => {
+  const finish = () => {
     const current = new Map(cases);
     cases.clear();
     collect(mocha.suite);
@@ -139,9 +140,125 @@ async function main() {
       return;
     }
     write(failed ? "failed" : "ok", failed ? "Mocha tests failed" : null);
-  });
+  };
+  if (!input.exit) {
+    process.once("beforeExit", finish);
+    return;
+  }
+  finish();
+  process.exit(0);
 }
 
-main().catch(() => {
+const SELECTION = new Set(["spec", "extension", "ignore", "recursive", "sort", "file"]);
+const RUN = new Set([
+  "ui",
+  "timeout",
+  "slow",
+  "bail",
+  "retries",
+  "check-leaks",
+  "global",
+  "async-only",
+  "forbid-only",
+  "forbid-pending",
+  "fail-zero",
+]);
+const OUTPUT = new Set([
+  "reporter",
+  "reporter-option",
+  "color",
+  "no-colors",
+  "diff",
+  "inline-diffs",
+  "full-trace",
+  "posix-exit-codes",
+  "watch-files",
+  "watch-ignore",
+  "exit",
+  "config",
+  "package",
+]);
+const REFUSED = {
+  require: "loads `--require` modules or root hooks, which can change test registration",
+  "node-option": "passes Node options",
+  grep: "filters tests with `--grep`",
+  fgrep: "filters tests with `--fgrep`",
+  invert: "inverts a test filter",
+  parallel: "runs files in parallel",
+  delay: "delays the root suite",
+  "dry-run": "skips test execution",
+  "allow-uncaught": "changes uncaught error handling",
+  watch: "watches files",
+  "pass-on-failing-test-suite": "passes failing suites",
+  "fail-hook-affected-tests": "changes how hook failures are reported",
+};
+
+function select() {
+  const { loadOptions } = require(join(input.mochaDir, "lib/cli/options.js"));
+  const collectFiles = require(join(input.mochaDir, "lib/cli/collect-files.js"));
+  const { types, aliases } = require(join(input.mochaDir, "lib/cli/run-option-metadata.js"));
+  const canonical = new Map();
+  for (const name of Object.values(types).flat()) {
+    canonical.set(name, name);
+    canonical.set(
+      name.replace(/-([a-z])/g, (_, c) => c.toUpperCase()),
+      name,
+    );
+  }
+  for (const [name, list] of Object.entries(aliases))
+    for (const alias of list) canonical.set(alias, name);
+  const refuse = (reason) => {
+    writeFileSync(input.output, JSON.stringify({ reason }));
+  };
+  const args = loadOptions(input.args);
+  const values = new Map();
+  for (const [key, value] of Object.entries(args)) {
+    if (key === "_") continue;
+    const name = canonical.get(key);
+    if (!name || key === "extends")
+      return refuse(`passes the option \`${key}\`, which Sniff does not model`);
+    if (values.has(name) && JSON.stringify(values.get(name)) !== JSON.stringify(value))
+      return refuse(`sets \`${name}\` inconsistently`);
+    values.set(name, value);
+  }
+  for (const [name, value] of values) {
+    const set = Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false;
+    if (name in REFUSED) {
+      if (set) return refuse(REFUSED[name]);
+    } else if (name === "jobs") {
+      if (values.get("parallel")) return refuse(REFUSED.parallel);
+    } else if (!SELECTION.has(name) && !RUN.has(name) && !OUTPUT.has(name)) {
+      return refuse(`passes the option \`${name}\`, which Sniff does not model`);
+    }
+  }
+  const ui = values.get("ui");
+  if (ui !== undefined && !Object.hasOwn(Mocha.interfaces, ui))
+    return refuse(`uses the custom interface \`${ui}\``);
+  const reporter = values.get("reporter");
+  if (reporter !== undefined && !Object.hasOwn(Mocha.reporters, reporter))
+    return refuse(`uses the custom reporter \`${reporter}\``);
+  const collected = collectFiles({
+    ignore: values.get("ignore") ?? [],
+    extension: values.get("extension") ?? [],
+    file: values.get("file") ?? [],
+    recursive: Boolean(values.get("recursive")),
+    sort: Boolean(values.get("sort")),
+    spec: args._.length ? args._ : ["test"],
+  });
+  const files = Array.isArray(collected) ? collected : collected.files;
+  if (!Array.isArray(collected) && collected.unmatchedFiles.length)
+    return refuse("names a `--file` that does not exist");
+  const options = {};
+  for (const name of RUN) {
+    if (values.has(name))
+      options[name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = values.get(name);
+  }
+  writeFileSync(
+    input.output,
+    JSON.stringify({ files, options, exit: Boolean(values.get("exit")) }),
+  );
+}
+
+(input.mode === "select" ? Promise.resolve().then(select) : main()).catch(() => {
   process.exitCode = 1;
 });
