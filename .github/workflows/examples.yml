@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   example:
-    runs-on: namespace-profile-sniff-linux
+    runs-on: namespace-profile-sniff-linux;job.priority=1
     strategy:
       fail-fast: false
       matrix:
