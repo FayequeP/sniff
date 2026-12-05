@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { witnessSides } from "../src/census/index.js";
 import { runNativeTests } from "../src/census/native.js";
@@ -37,5 +40,44 @@ describe("witness checkout guard", () => {
     vi.mocked(fingerprintCheckout).mockReturnValue("baseline");
     witnessSides("/live", [{ at, side: side() }]);
     expect(runNativeTests).toHaveBeenCalledTimes(1);
+  });
+  it("records which live entries changed when diagnostics are requested", () => {
+    const diagnostics = mkdtempSync(path.join(tmpdir(), "sniff-guard-diagnostics-"));
+    try {
+      const states = [
+        {
+          hash: "a",
+          entries: { "git status": "", "/live/node_modules/.pnpm": "1", "/live/x": "1" },
+        },
+        {
+          hash: "b",
+          entries: { "git status": "", "/live/node_modules/.pnpm": "2", "/live/y": "1" },
+        },
+      ];
+      vi.mocked(fingerprintCheckout).mockReset();
+      for (const state of states)
+        vi.mocked(fingerprintCheckout).mockImplementationOnce((_root, _budget, record) => {
+          for (const [key, value] of Object.entries(state.entries)) record?.set(key, value);
+          return state.hash;
+        });
+      const base = side();
+      witnessSides("/live", [{ at, side: base }], undefined, diagnostics);
+      expect(base.evidence.reason).toContain(
+        "the project's test command changed files outside Sniff's snapshot",
+      );
+      expect(JSON.parse(readFileSync(path.join(diagnostics, "guard-0.json"), "utf8"))).toEqual({
+        added: ["/live/y"],
+        removed: ["/live/x"],
+        changed: [{ path: "/live/node_modules/.pnpm", before: "1", after: "2" }],
+      });
+      expect(
+        JSON.parse(readFileSync(path.join(diagnostics, "1-0-jest", "result.json"), "utf8")),
+      ).toMatchObject({ side: "0", runner: "jest", reason: "not run in this test" });
+      expect(vi.mocked(runNativeTests).mock.calls.at(-1)?.[0]).toMatchObject({
+        diagnostics: path.join(diagnostics, "1-0-jest"),
+      });
+    } finally {
+      rmSync(diagnostics, { recursive: true, force: true });
+    }
   });
 });

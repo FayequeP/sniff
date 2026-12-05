@@ -40,6 +40,7 @@ export interface CheckOptions {
   testGlobs?: string[];
   maxMinutes?: number;
   equivalence?: Equivalence;
+  witnessDiagnostics?: string;
   presentation?: boolean;
   quietEngineOutput?: boolean;
   onDiagnostic?: (message: string) => void;
@@ -247,6 +248,7 @@ export function runCheck(options: CheckOptions): Verdict {
         matchesUnknownHead: headGlobs ? createTestMatcher(headGlobs) : undefined,
         budget,
         equivalence: options.equivalence,
+        witnessDiagnostics: options.witnessDiagnostics,
       });
       if (!census) {
         uncollected = diff.files
