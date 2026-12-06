@@ -1,11 +1,15 @@
 import {
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -449,13 +453,32 @@ function openOutput(diagnostics: string): [number, number] | undefined {
   }
 }
 
+function readEvidence(file: string): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    if (!lstatSync(file).isFile()) return undefined;
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > REPORT_LIMIT) return undefined;
+    const data = Buffer.alloc(stat.size);
+    return data.subarray(0, readSync(fd, data, 0, stat.size, 0));
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 function keepEvidence(diagnostics: string, directory: string, record: object): void {
   const keep = (file: string, data: string | Buffer) =>
     writeFileSync(file, data, { mode: 0o600, flag: "wx" });
   try {
     mkdirSync(path.join(diagnostics, "witness"), { recursive: true, mode: 0o700 });
-    for (const name of readdirSync(directory))
-      keep(path.join(diagnostics, "witness", name), readFileSync(path.join(directory, name)));
+    for (const name of readdirSync(directory)) {
+      if (!/^(?:witness\.log|(?:jest|vitest|mocha)-\d+\.json)$/.test(name)) continue;
+      const data = readEvidence(path.join(directory, name));
+      if (data) keep(path.join(diagnostics, "witness", name), data);
+    }
     keep(path.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}\n`);
   } catch {}
 }

@@ -118,6 +118,8 @@ jobs:
             mkdir -p "$RUNNER_TEMP/witness/${spec%%=*}"
             npm install --prefix "$RUNNER_TEMP/witness/${spec%%=*}" --no-package-lock --no-audit --no-fund --loglevel=error "${spec#*=}"
           done
+          mkdir -p "$RUNNER_TEMP/witness/coverage"
+          npm install --prefix "$RUNNER_TEMP/witness/coverage" --no-package-lock --no-audit --no-fund --loglevel=error mocha@11.7 c8@10 nyc@17
           echo "SNIFF_TEST_WITNESS=$RUNNER_TEMP/witness" >> "$GITHUB_ENV"
       - run: pnpm test --maxWorkers=2
         if: *run_tests

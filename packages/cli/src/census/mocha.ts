@@ -150,7 +150,7 @@ function selection(request: CensusRequest) {
       scripts: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(JSON.parse(readFileSync(manifestPath, "utf8")));
-  const script = resolveTestScript(manifest.scripts, request.equivalence);
+  const script = resolveTestScript(manifest.scripts, request.equivalence, cwd);
   if (
     !(script && "witness" in script && script.witness) &&
     (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined)
@@ -194,6 +194,7 @@ function selection(request: CensusRequest) {
             runner,
             mochaDir: dirname(metadataPath),
             args,
+            witness: script.witness === true,
             output,
           }),
         },
