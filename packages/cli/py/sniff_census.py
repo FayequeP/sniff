@@ -172,6 +172,7 @@ class Census:
         bootstrap.mkdir()
         shutil.copyfile(child.__file__, bootstrap / "sitecustomize.py")
         self.watch = child.Watch(str(self.scratch / "subprocesses.log"), self.root, self.origin, self.runtime_dir)
+        self.watch.follow_launches()
         os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(bootstrap), os.environ.get("PYTHONPATH"))))
         os.environ.update(SNIFF_CENSUS_ROOT=str(self.root), SNIFF_CENSUS_ORIGIN=str(self.origin), SNIFF_CENSUS_LOG=self.watch.log)
 
