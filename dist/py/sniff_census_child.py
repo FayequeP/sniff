@@ -71,14 +71,31 @@ class Watch:
     def runs_census_python(self, executable, cwd, env):
         try:
             executable = os.fsdecode(executable)
-            if os.path.dirname(executable):
-                path = os.path.join(os.getcwd() if cwd is None else os.fsdecode(cwd), executable)
-            else:
-                import shutil
-                path = shutil.which(executable, path=os.pathsep.join(map(os.fsdecode, os.get_exec_path(env))))
-            return path is not None and os.path.realpath(path) == self.python
+            base = os.getcwd() if cwd is None else os.fsdecode(cwd)
+            directories = [""] if os.path.dirname(executable) else map(os.fsdecode, os.get_exec_path(env))
+            for directory in directories:
+                path = os.path.join(base, directory, executable)
+                if os.path.isfile(path) and os.access(path, os.X_OK):
+                    return os.path.realpath(path) == self.python
+            return False
         except Exception:
             return False
+
+    def follow_launches(self):
+        import subprocess
+        launch = subprocess.Popen._execute_child
+
+        def _execute_child(popen, *args, **kwargs):
+            spawns = self.spawns
+            try:
+                return launch(popen, *args, **kwargs)
+            except BaseException:
+                if self.spawns > spawns:
+                    self.spawns -= 1
+                    self.write(f"failed {os.getpid()}")
+                raise
+
+        subprocess.Popen._execute_child = _execute_child
 
     def process(self, event, args):
         if event == "subprocess.Popen":
@@ -113,6 +130,8 @@ class Watch:
                 started[values[1]] += 1
             elif kind == "spawn" and len(values) == 1:
                 spawned[values[0]] += 1
+            elif kind == "failed" and len(values) == 1:
+                spawned[values[0]] -= 1
             elif kind in REASONS and not values:
                 reasons.add(REASONS[kind])
             else:
@@ -132,6 +151,7 @@ def bootstrap():
     watch = Watch(os.environ["SNIFF_CENSUS_LOG"], root, origin, runtime)
     redirect_to_snapshot(root, origin, runtime)
     sys.addaudithook(watch.audit)
+    watch.follow_launches()
     for module in list(sys.modules.values()):
         watch.check(getattr(module, "__file__", None))
     watch.write(f"started {os.getpid()} {os.getppid()}")

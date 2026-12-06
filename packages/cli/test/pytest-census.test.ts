@@ -791,7 +791,27 @@ def test_feature():
       ).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
     });
 
+    const failedLaunch =
+      '    try:\n        subprocess.run([sys.executable, "-c", "pass"], cwd=os.path.join(os.getcwd(), "missing"))\n    except OSError:\n        pass\n    else:\n        raise AssertionError("the launch should fail")\n';
+
+    it("resolves a bare interpreter name from a relative PATH entry in the child's working directory", () => {
+      expect(
+        census(
+          '    import tempfile\n    work = tempfile.mkdtemp()\n    os.mkdir(os.path.join(work, "bin"))\n    os.symlink(sys.executable, os.path.join(work, "bin", "census-python"))\n    subprocess.run(["census-python", "-c", "pass"], cwd=work, env=dict(os.environ, PATH="bin"), check=True)\n',
+        ),
+      ).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
+    });
+
+    it("keeps a run verified when a launch fails before any child exists", () => {
+      expect(census(failedLaunch)).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
+    });
+
     it.each([
+      [
+        "follows a failed launch and skips the bootstrap",
+        `${failedLaunch}    subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)\n`,
+        /did not run the census bootstrap/,
+      ],
       [
         "imports a module only the original checkout has",
         child("import dirty_only"),
