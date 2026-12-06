@@ -149,6 +149,30 @@ const COVERAGE: Record<string, { booleans: Set<string>; commands: Set<string> }>
   },
 };
 
+const EXEC_FLAGS = new Set(["--no-install", "--yes", "-y", "--no"]);
+const NO_FLAGS = new Set<string>();
+const EXEC: Record<
+  string,
+  { options: Set<string>; separator?: true; ownsAll?: true; downloads?: true }
+> = {
+  npx: { options: EXEC_FLAGS, separator: true },
+  "npm exec": { options: EXEC_FLAGS, separator: true, ownsAll: true },
+  "npm x": { options: EXEC_FLAGS, separator: true, ownsAll: true },
+  bunx: { options: EXEC_FLAGS },
+  "pnpm exec": { options: NO_FLAGS },
+  "yarn exec": { options: NO_FLAGS },
+  "yarnpkg exec": { options: NO_FLAGS },
+  "pnpm <bin>": { options: NO_FLAGS },
+  "yarn <bin>": { options: NO_FLAGS },
+  "yarnpkg <bin>": { options: NO_FLAGS },
+  "cross-env": { options: NO_FLAGS },
+  pnpx: { options: NO_FLAGS, downloads: true },
+  "pnpm dlx": { options: NO_FLAGS, downloads: true },
+  "yarn dlx": { options: NO_FLAGS, downloads: true },
+  "yarnpkg dlx": { options: NO_FLAGS, downloads: true },
+};
+const SCRIPT_COMMANDS = new Set(["test", "t", "tst", "run", "run-script", "rum", "urn"]);
+
 interface FlagTable {
   pass: Record<string, keyof Omit<TestScript, "runner">>;
   values: Set<string>;
@@ -438,11 +462,36 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
     const child = coverageCommand(name, args);
     return child ? expandStep(scripts, child, stack) : [{ tool: tokens.join(" ") }];
   }
+  const scoped = (owned: string[]) => {
+    if (owned.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0] as string)))
+      refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
+  };
+  const launcher = execLauncher(scripts, name, args);
+  if (launcher) {
+    const entry = EXEC[launcher] as (typeof EXEC)[string];
+    const rest = launcher.includes(" ") && !launcher.endsWith("<bin>") ? args.slice(1) : args;
+    let index = rest.findIndex((arg) => !arg.startsWith("-") || (entry.separator && arg === "--"));
+    if (index < 0) index = rest.length;
+    const prefix = rest.slice(0, index);
+    const child = rest[index] === "--" ? rest.slice(index + 1) : rest.slice(index);
+    scoped(
+      entry.ownsAll && rest.includes("--")
+        ? rest.slice(0, rest.indexOf("--"))
+        : entry.ownsAll
+          ? rest
+          : prefix,
+    );
+    if (entry.downloads)
+      refuse(
+        `runs \`${tokens.join(" ")}\`, which downloads a package instead of running the installed one`,
+      );
+    if (!child.length || prefix.some((arg) => !entry.options.has(arg)))
+      refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
+    return expandStep(scripts, child, stack);
+  }
   if (args.includes("--") && name !== "npm") refuse(`forwards arguments through \`${name}\``);
   const runner = name === "vitest" || name === "jest" || name === "mocha";
-  const owned = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
-  if (!runner && owned.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0] as string)))
-    refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
+  if (!runner) scoped(args.includes("--") ? args.slice(0, args.indexOf("--")) : args);
   const named = (rest: string[]) => {
     const names = rest.filter((arg) => !SCRIPT_FLAGS.has(arg));
     if (names.length !== 1 || names[0]?.startsWith("-"))
@@ -451,19 +500,6 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
       expandScript(scripts, script, stack),
     );
   };
-  const bin = (rest: string[]) => {
-    const index = rest.findIndex((arg) => !arg.startsWith("-"));
-    if (
-      index < 0 ||
-      rest
-        .slice(0, index)
-        .some((arg) => !["--no-install", "--yes", "-y", "--no", "--"].includes(arg))
-    )
-      refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
-    return expandStep(scripts, rest.slice(index), stack);
-  };
-  if (name === "cross-env") return expandStep(scripts, args, stack);
-  if (["npx", "pnpx", "bunx"].includes(name)) return bin(args);
   if (name === "nr") return named(args);
   if (["run-s", "run-p", "npm-run-all", "npm-run-all2"].includes(name)) {
     const names = args.filter((arg) => !RUN_ALL_FLAGS.has(arg));
@@ -478,17 +514,25 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
     if (["test", "t", "tst"].includes(sub) && rest.every((arg) => SCRIPT_FLAGS.has(arg)))
       return expandScript(scripts, "test", stack);
     if (["run", "run-script", "rum", "urn"].includes(sub)) return named(rest);
-    if (sub === "exec" || (name === "npm" && sub === "x")) return bin(rest);
-    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
-      if (typeof scripts[sub] === "string") return named([sub, ...rest]);
-      return expandStep(scripts, [sub, ...rest], stack);
-    }
+    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun")
+      return named([sub, ...rest]);
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
   if (runner) return [classify(tokens)];
   const unsupported = unsupportedRunner(name, args);
   return [unsupported ? { tool: tokens.join(" "), unsupported } : { tool: tokens.join(" ") }];
+}
+
+function execLauncher(scripts: Scripts, name: string, args: string[]): string | undefined {
+  const [sub = ""] = args;
+  if (["npx", "bunx", "pnpx", "cross-env"].includes(name)) return name;
+  if (name === "npm" && (sub === "exec" || sub === "x")) return `npm ${sub}`;
+  if (!["pnpm", "yarn", "yarnpkg"].includes(name)) return undefined;
+  if (sub === "exec" || sub === "dlx") return `${name} ${sub}`;
+  if (!sub || sub.startsWith("-") || SCRIPT_COMMANDS.has(sub) || typeof scripts[sub] === "string")
+    return undefined;
+  return `${name} <bin>`;
 }
 
 function coverageCommand(name: string, args: string[]): string[] | undefined {

@@ -781,6 +781,49 @@ describe("witnessed test scripts", () => {
     });
   });
 
+  it.each([
+    ["npx", "npx -w a mocha", "npx -w a mocha"],
+    ["npm exec --", "npm exec --workspaces -- mocha", "npm exec --workspaces -- mocha"],
+    ["npm x --", "npm x -w a -- mocha", "npm x -w a -- mocha"],
+    ["bunx", "bunx --filter a mocha", "bunx --filter a mocha"],
+    ["pnpm exec", "pnpm exec -r mocha", "pnpm exec -r mocha"],
+    ["yarn exec", "yarn -w exec mocha", "yarn -w exec mocha"],
+    ["yarnpkg exec", "yarnpkg -w exec mocha", "yarnpkg -w exec mocha"],
+    ["pnpm", "pnpm -r mocha", "pnpm -r mocha"],
+    ["yarn", "yarn -w mocha", "yarn -w mocha"],
+    ["yarnpkg", "yarnpkg -w mocha", "yarnpkg -w mocha"],
+    ["cross-env TZ=UTC", "cross-env TZ=UTC pnpm --filter a mocha", "pnpm --filter a mocha"],
+    ["npx npm exec --", "npx npm exec -w a -- mocha", "npm exec -w a -- mocha"],
+  ])(
+    "passes the child's arguments through `%s` and refuses its own scope flags",
+    (launcher, scope, refused) => {
+      for (const flag of ["-r", "--require"])
+        expect(resolve({ test: `${launcher} mocha ${flag} ./setup.cjs` }, "auto")).toEqual({
+          runner: "mocha",
+          projects: [],
+          requires: ["./setup.cjs"],
+          witness: true,
+        });
+      const refusal = (command: string) => ({
+        reason: `The test script runs \`${command}\` in another package or directory.`,
+      });
+      expect(resolve({ test: scope }, "auto")).toEqual(refusal(refused));
+      expect(resolve({ test: `${launcher} pnpm -r test` }, "auto")).toEqual(
+        refusal("pnpm -r test"),
+      );
+    },
+  );
+
+  it.each(["pnpx", "pnpm dlx", "yarn dlx", "yarnpkg dlx"])(
+    "refuses `%s`, which downloads the runner",
+    (launcher) => {
+      const test = `${launcher} mocha -r ./setup.cjs`;
+      expect(resolve({ test }, "auto")).toEqual({
+        reason: `The test script runs \`${test}\`, which downloads a package instead of running the installed one.`,
+      });
+    },
+  );
+
   it("returns the census leaf's options", () => {
     expect(
       resolve({ test: "npm run unit", unit: "vitest run --config a.ts --project x" }, "auto"),
