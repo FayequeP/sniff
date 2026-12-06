@@ -744,6 +744,9 @@ describe("witnessed test scripts", () => {
     [{ test: "vitest run && c8 report" }],
     [{ test: "mocha --require ./setup.cjs" }],
     [{ test: "c8 npm exec -- mocha" }],
+    [{ test: "npm exec --yes -- mocha" }],
+    [{ test: "npx -y mocha" }],
+    [{ test: "bunx --no-install mocha" }],
     [{ test: "nyc npm exec -- mocha" }],
   ])("witnesses %j", (scripts) => {
     expect(resolve(scripts, "off")).toHaveProperty("reason");
@@ -789,9 +792,6 @@ describe("witnessed test scripts", () => {
     ["pnpm exec", "pnpm exec -r mocha", "pnpm exec -r mocha"],
     ["yarn exec", "yarn -w exec mocha", "yarn -w exec mocha"],
     ["yarnpkg exec", "yarnpkg -w exec mocha", "yarnpkg -w exec mocha"],
-    ["pnpm", "pnpm -r mocha", "pnpm -r mocha"],
-    ["yarn", "yarn -w mocha", "yarn -w mocha"],
-    ["yarnpkg", "yarnpkg -w mocha", "yarnpkg -w mocha"],
     ["cross-env TZ=UTC", "cross-env TZ=UTC pnpm --filter a mocha", "pnpm --filter a mocha"],
     ["npx npm exec --", "npx npm exec -w a -- mocha", "npm exec -w a -- mocha"],
   ])(
@@ -811,6 +811,35 @@ describe("witnessed test scripts", () => {
       expect(resolve({ test: `${launcher} pnpm -r test` }, "auto")).toEqual(
         refusal("pnpm -r test"),
       );
+    },
+  );
+
+  it.each([
+    ["npm exec mocha", "npm exec"],
+    ["npm exec --yes false -- mocha", "npm exec"],
+    ["npm exec -y=true -- mocha", "npm exec"],
+    ["npm x --package=mocha -- mocha", "npm x"],
+    ["npx --yes false mocha", "npx"],
+    ["npx --package mocha mocha", "npx"],
+    ["bunx --bun mocha", "bunx"],
+    ["bunx -p mocha mocha", "bunx"],
+  ])("refuses `%s`, whose launcher arguments Sniff can't parse", (test, launcher) => {
+    expect(resolve({ test }, "auto")).toEqual({
+      reason: `The test script runs \`${test}\` with ${launcher} arguments Sniff can't parse unambiguously.`,
+    });
+  });
+
+  it.each(["pnpm", "yarn", "yarnpkg"])(
+    "refuses the `%s <bin>` shorthand and points at exec",
+    (manager) => {
+      const test = `${manager} mocha -r ./setup.cjs`;
+      expect(resolve({ test }, "auto")).toEqual({
+        reason: `The test script runs \`${test}\`, which ${manager} can resolve to a built-in command or a workspace script before a binary; use \`${manager} exec mocha\`.`,
+      });
+      expect(resolve({ test: `${manager} unit`, unit: "mocha" }, "auto")).toMatchObject({
+        runner: "mocha",
+        witness: true,
+      });
     },
   );
 
@@ -874,7 +903,7 @@ describe("witnessed test scripts", () => {
       "runs `npm exec -w a -- mocha -r ./setup.cjs` in another package or directory",
     ],
     [
-      { test: "jest && yarn jest --config b.js", pretest: "yarn build", build: "tsup" },
+      { test: "jest && yarn exec jest --config b.js", pretest: "yarn build", build: "tsup" },
       "runs the test runner more than once",
     ],
   ])("keeps refusing %j with the witnessed reason", (scripts, reason) => {
