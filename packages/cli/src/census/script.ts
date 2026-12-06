@@ -12,6 +12,7 @@ export interface TestScript {
   projects: string[];
   root?: string;
   dir?: string;
+  requires?: string[];
   witness?: true;
 }
 
@@ -84,6 +85,68 @@ const UNSUPPORTED: Record<string, string | null> = {
   "web-test-runner": null,
   cypress: null,
   mochify: null,
+};
+
+const COVERAGE: Record<string, { booleans: Set<string>; commands: Set<string> }> = {
+  c8: {
+    booleans: new Set([
+      "all",
+      "excludeNodeModules",
+      "excludeAfterRemap",
+      "a",
+      "skipFull",
+      "checkCoverage",
+      "perFile",
+      "100",
+      "clean",
+      "omitRelative",
+      "allowExternal",
+      "mergeAsync",
+      "experimentalMonocart",
+      "help",
+      "version",
+    ]),
+    commands: new Set(["report", "check-coverage"]),
+  },
+  nyc: {
+    booleans: new Set([
+      "silent",
+      "s",
+      "all",
+      "a",
+      "cache",
+      "c",
+      "clean",
+      "eager",
+      "babelCache",
+      "useSpawnWrap",
+      "hookRequire",
+      "hookRunInContext",
+      "hookRunInThisContext",
+      "checkCoverage",
+      "perFile",
+      "skipEmpty",
+      "skipFull",
+      "showProcessTree",
+      "excludeNodeModules",
+      "excludeAfterRemap",
+      "autoWrap",
+      "esModules",
+      "compact",
+      "preserveComments",
+      "produceSourceMap",
+      "sourceMap",
+      "instrument",
+      "inPlace",
+      "exitOnError",
+      "delete",
+      "completeCopy",
+      "h",
+      "help",
+      "version",
+    ]),
+    commands: new Set(["report", "check-coverage", "instrument", "merge"]),
+  },
 };
 
 interface FlagTable {
@@ -232,7 +295,7 @@ function classify(step: string[]): Leaf {
   );
 }
 
-function options(runner: ScriptRunner, args: string[]): TestScript {
+function options(runner: ScriptRunner, args: string[], witnessed = false): TestScript {
   const table = FLAGS[runner];
   const script: TestScript = { runner, projects: [] };
   let positional = 0;
@@ -255,7 +318,7 @@ function options(runner: ScriptRunner, args: string[]): TestScript {
       continue;
     }
     if (table.booleans.has(name)) continue;
-    const value = () => {
+    const value = (): string => {
       if (inline !== undefined) return inline;
       const next = args[index + 1];
       if (next === undefined || next.startsWith("-"))
@@ -265,6 +328,10 @@ function options(runner: ScriptRunner, args: string[]): TestScript {
     };
     if (table.values.has(name)) {
       value();
+      continue;
+    }
+    if (witnessed && runner === "mocha" && (raw === "require" || raw === "r")) {
+      script.requires = [...(script.requires ?? []), value()];
       continue;
     }
     const key = table.pass[raw];
@@ -368,7 +435,12 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
   if (args.includes("--") && name !== "npm") refuse(`forwards arguments through \`${name}\``);
-  if (args.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0] as string)))
+  if (name in COVERAGE) {
+    const child = coverageCommand(name, args);
+    return child ? expandStep(scripts, child, stack) : [{ tool: tokens.join(" ") }];
+  }
+  const runner = name === "vitest" || name === "jest" || name === "mocha";
+  if (!runner && args.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0] as string)))
     refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
   const named = (rest: string[]) => {
     const names = rest.filter((arg) => !SCRIPT_FLAGS.has(arg));
@@ -413,9 +485,38 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
-  if (name === "vitest" || name === "jest" || name === "mocha") return [classify(tokens)];
+  if (runner) return [classify(tokens)];
   const unsupported = unsupportedRunner(name, args);
   return [unsupported ? { tool: tokens.join(" "), unsupported } : { tool: tokens.join(" ") }];
+}
+
+function coverageCommand(name: string, args: string[]): string[] | undefined {
+  const { booleans, commands } = COVERAGE[name] as (typeof COVERAGE)[string];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] as string;
+    if (!arg.startsWith("-")) {
+      if (commands.has(arg)) return undefined;
+      if (args.indexOf(arg) !== index)
+        refuse(
+          `runs \`${name} ${args.join(" ")}\`, whose command Sniff cannot tell from ${name}'s options`,
+        );
+      return args.slice(index);
+    }
+    const flag = /^(?:--([^=]+)|-([^-=]))(=.*)?$/.exec(arg);
+    if (!flag) refuse(`passes \`${arg}\` to ${name}, which Sniff cannot interpret`);
+    const [, long, short, inline] = flag as RegExpExecArray;
+    if (inline !== undefined || long?.startsWith("no-")) continue;
+    if (
+      booleans.has((long ?? short ?? "").replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()))
+    ) {
+      if (args[index + 1] === "true" || args[index + 1] === "false") index++;
+      continue;
+    }
+    if (args[index + 1] === undefined || args[index + 1]?.startsWith("-"))
+      refuse(`passes \`${arg}\` to ${name} without a value`);
+    index++;
+  }
+  return refuse(`runs \`${name}\` without a command`);
 }
 
 function resolveWitnessedScript(scripts: Scripts): TestScript | { reason: string } {
@@ -436,7 +537,7 @@ function resolveWitnessedScript(scripts: Scripts): TestScript | { reason: string
     }
     if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves as [Extract<Leaf, { runner: ScriptRunner }>];
-    return { ...options(leaf.runner, leaf.args), witness: true };
+    return { ...options(leaf.runner, leaf.args, true), witness: true };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;

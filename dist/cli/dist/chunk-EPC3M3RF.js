@@ -1389,6 +1389,67 @@ var UNSUPPORTED = {
   cypress: null,
   mochify: null
 };
+var COVERAGE = {
+  c8: {
+    booleans: /* @__PURE__ */ new Set([
+      "all",
+      "excludeNodeModules",
+      "excludeAfterRemap",
+      "a",
+      "skipFull",
+      "checkCoverage",
+      "perFile",
+      "100",
+      "clean",
+      "omitRelative",
+      "allowExternal",
+      "mergeAsync",
+      "experimentalMonocart",
+      "help",
+      "version"
+    ]),
+    commands: /* @__PURE__ */ new Set(["report", "check-coverage"])
+  },
+  nyc: {
+    booleans: /* @__PURE__ */ new Set([
+      "silent",
+      "s",
+      "all",
+      "a",
+      "cache",
+      "c",
+      "clean",
+      "eager",
+      "babelCache",
+      "useSpawnWrap",
+      "hookRequire",
+      "hookRunInContext",
+      "hookRunInThisContext",
+      "checkCoverage",
+      "perFile",
+      "skipEmpty",
+      "skipFull",
+      "showProcessTree",
+      "excludeNodeModules",
+      "excludeAfterRemap",
+      "autoWrap",
+      "esModules",
+      "compact",
+      "preserveComments",
+      "produceSourceMap",
+      "sourceMap",
+      "instrument",
+      "inPlace",
+      "exitOnError",
+      "delete",
+      "completeCopy",
+      "h",
+      "help",
+      "version"
+    ]),
+    commands: /* @__PURE__ */ new Set(["report", "check-coverage", "instrument", "merge"])
+  }
+};
 var FLAGS = {
   vitest: {
     pass: {
@@ -1520,7 +1581,7 @@ function classify(step) {
     `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`
   );
 }
-function options(runner, args) {
+function options(runner, args, witnessed = false) {
   const table = FLAGS[runner];
   const script = { runner, projects: [] };
   let positional = 0;
@@ -1551,6 +1612,10 @@ function options(runner, args) {
     };
     if (table.values.has(name)) {
       value();
+      continue;
+    }
+    if (witnessed && runner === "mocha" && (raw === "require" || raw === "r")) {
+      script.requires = [...script.requires ?? [], value()];
       continue;
     }
     const key = table.pass[raw];
@@ -1639,7 +1704,12 @@ function expandStep(scripts, step, stack) {
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
   if (args.includes("--") && name !== "npm") refuse(`forwards arguments through \`${name}\``);
-  if (args.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0])))
+  if (name in COVERAGE) {
+    const child = coverageCommand(name, args);
+    return child ? expandStep(scripts, child, stack) : [{ tool: tokens.join(" ") }];
+  }
+  const runner = name === "vitest" || name === "jest" || name === "mocha";
+  if (!runner && args.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0])))
     refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
   const named = (rest) => {
     const names = rest.filter((arg) => !SCRIPT_FLAGS.has(arg));
@@ -1679,9 +1749,35 @@ function expandStep(scripts, step, stack) {
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
-  if (name === "vitest" || name === "jest" || name === "mocha") return [classify(tokens)];
+  if (runner) return [classify(tokens)];
   const unsupported = unsupportedRunner(name, args);
   return [unsupported ? { tool: tokens.join(" "), unsupported } : { tool: tokens.join(" ") }];
+}
+function coverageCommand(name, args) {
+  const { booleans, commands } = COVERAGE[name];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith("-")) {
+      if (commands.has(arg)) return void 0;
+      if (args.indexOf(arg) !== index)
+        refuse(
+          `runs \`${name} ${args.join(" ")}\`, whose command Sniff cannot tell from ${name}'s options`
+        );
+      return args.slice(index);
+    }
+    const flag = /^(?:--([^=]+)|-([^-=]))(=.*)?$/.exec(arg);
+    if (!flag) refuse(`passes \`${arg}\` to ${name}, which Sniff cannot interpret`);
+    const [, long, short, inline] = flag;
+    if (inline !== void 0 || long?.startsWith("no-")) continue;
+    if (booleans.has((long ?? short ?? "").replace(/-([a-z])/g, (_, c) => c.toUpperCase()))) {
+      if (args[index + 1] === "true" || args[index + 1] === "false") index++;
+      continue;
+    }
+    if (args[index + 1] === void 0 || args[index + 1]?.startsWith("-"))
+      refuse(`passes \`${arg}\` to ${name} without a value`);
+    index++;
+  }
+  return refuse(`runs \`${name}\` without a command`);
 }
 function resolveWitnessedScript(scripts) {
   try {
@@ -1699,7 +1795,7 @@ function resolveWitnessedScript(scripts) {
     }
     if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves;
-    return { ...options(leaf.runner, leaf.args), witness: true };
+    return { ...options(leaf.runner, leaf.args, true), witness: true };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -2580,12 +2676,16 @@ function runMochaCensus(request) {
 // ../cli/src/census/native.ts
 import {
   closeSync,
+  constants,
   existsSync as existsSync6,
+  fstatSync,
+  lstatSync as lstatSync4,
   mkdirSync as mkdirSync2,
   mkdtempSync as mkdtempSync5,
   openSync,
   readdirSync as readdirSync4,
   readFileSync as readFileSync7,
+  readSync,
   realpathSync as realpathSync5,
   rmSync as rmSync5,
   writeFileSync as writeFileSync2
@@ -2953,12 +3053,30 @@ function openOutput(diagnostics) {
     return void 0;
   }
 }
+function readEvidence(file) {
+  let fd;
+  try {
+    if (!lstatSync4(file).isFile()) return void 0;
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > REPORT_LIMIT) return void 0;
+    const data = Buffer.alloc(stat.size);
+    return data.subarray(0, readSync(fd, data, 0, stat.size, 0));
+  } catch {
+    return void 0;
+  } finally {
+    if (fd !== void 0) closeSync(fd);
+  }
+}
 function keepEvidence(diagnostics, directory, record) {
   const keep = (file, data) => writeFileSync2(file, data, { mode: 384, flag: "wx" });
   try {
     mkdirSync2(path3.join(diagnostics, "witness"), { recursive: true, mode: 448 });
-    for (const name of readdirSync4(directory))
-      keep(path3.join(diagnostics, "witness", name), readFileSync7(path3.join(directory, name)));
+    for (const name of readdirSync4(directory)) {
+      if (!/^(?:witness\.log|(?:jest|vitest|mocha)-\d+\.json)$/.test(name)) continue;
+      const data = readEvidence(path3.join(directory, name));
+      if (data) keep(path3.join(diagnostics, "witness", name), data);
+    }
     keep(path3.join(diagnostics, "command.json"), `${JSON.stringify(record, null, 2)}
 `);
   } catch {
@@ -2976,7 +3094,7 @@ function removeDirectory(directory, expired) {
 // ../cli/src/census/pytest.ts
 import {
   existsSync as existsSync7,
-  lstatSync as lstatSync4,
+  lstatSync as lstatSync5,
   mkdtempSync as mkdtempSync6,
   readFileSync as readFileSync8,
   realpathSync as realpathSync6,
@@ -3068,7 +3186,7 @@ function runPytestCensus(request) {
       if (originRoot !== root) venvs.push(join5(directory, ".venv"));
       if (directory === root) break;
     }
-    const venv = venvs.find((path4) => lstatSync4(path4, { throwIfNoEntry: false }));
+    const venv = venvs.find((path4) => lstatSync5(path4, { throwIfNoEntry: false }));
     const python = venv ? join5(venv, venvExecutable) : process.platform === "win32" ? "python" : "python3";
     if (venv && !existsSync7(python)) {
       return unverified2("pytest virtual environment has no usable Python interpreter");
@@ -3113,7 +3231,7 @@ function runPytestCensus(request) {
 
 // ../cli/src/census/snapshot-guard.ts
 import { createHash as createHash2 } from "node:crypto";
-import { lstatSync as lstatSync5, readdirSync as readdirSync5 } from "node:fs";
+import { lstatSync as lstatSync6, readdirSync as readdirSync5 } from "node:fs";
 import { join as join6 } from "node:path";
 var DEPTH = 4;
 var LIMIT = 1e5;
@@ -3134,7 +3252,7 @@ function fingerprintCheckout(root, budget, record) {
       if (++entries > LIMIT) return false;
       if (entries % 1e3 === 0) budget?.check();
       const path4 = join6(dir, name);
-      const stat = lstatSync5(path4, { throwIfNoEntry: false });
+      const stat = lstatSync6(path4, { throwIfNoEntry: false });
       if (!stat) continue;
       const entry = `${stat.mode}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}`;
       hash.update(`${path4}\0${entry}\0`);
@@ -3826,11 +3944,13 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
       if (group.runner === "mocha" && run2.state !== "ok") discoveryUnverified = true;
       const observed = group.runner === "pytest" ? run2.consideredFiles : group.files;
       for (const file of observed ?? []) consideredFiles.add(file);
-      if (equivalence !== "off" && group.runner !== "pytest" && run2.state !== "unverified" && projectTestScript(group.cwd, group.runner, equivalence).witness) {
+      const script = equivalence !== "off" && group.runner !== "pytest" && run2.state !== "unverified" ? projectTestScript(group.cwd, group.runner, equivalence) : void 0;
+      if (script?.witness && group.runner !== "pytest") {
         witnesses.push({
           runner: group.runner,
           cwd: group.cwd,
           files: group.files,
+          requires: script.requires,
           tests: group.runner === "mocha" ? run2.tests.map((test) => ({
             ...test,
             identity: JSON.stringify([
@@ -3956,7 +4076,9 @@ function witnessSides(liveRoot, sides, budget, requested, warn = (message) => pr
         budget,
         diagnostics: directory
       });
-      const reason = "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
+      let reason = "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
+      if (reason && group.requires?.length)
+        reason = `${reason}; the test script loads ${group.requires.map((module) => `\`${module}\``).join(", ")} with Mocha's --require, which Sniff's census does not load`;
       if (directory)
         keepDiagnostic(join7(directory, "result.json"), {
           side: label,
@@ -4246,7 +4368,7 @@ function inside3(root, path4) {
 }
 
 // ../cli/src/engines/mutmut.ts
-import { lstatSync as lstatSync6, mkdirSync as mkdirSync4, realpathSync as realpathSync8, renameSync, rmSync as rmSync8 } from "node:fs";
+import { lstatSync as lstatSync7, mkdirSync as mkdirSync4, realpathSync as realpathSync8, renameSync, rmSync as rmSync8 } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isAbsolute as isAbsolute6, join as join8, relative as relative6 } from "node:path";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
@@ -4365,13 +4487,13 @@ ${tail(probe)}`);
   const selectedFiles = [...new Set(functions.map((fn) => fn.file))];
   const mutants = join8(projectDir, "mutants");
   const backup = join8(projectDir, BACKUP);
-  if (lstatSync6(backup, { throwIfNoEntry: false })) {
+  if (lstatSync7(backup, { throwIfNoEntry: false })) {
     return fail(
       "engine_failed",
       `${BACKUP} exists from an interrupted sniff run; restore it to mutants/ or delete it.`
     );
   }
-  const hadMutants = Boolean(lstatSync6(mutants, { throwIfNoEntry: false }));
+  const hadMutants = Boolean(lstatSync7(mutants, { throwIfNoEntry: false }));
   let backedUp = false;
   let owned;
   let records = [];
@@ -4383,7 +4505,7 @@ ${tail(probe)}`);
       backedUp = true;
     }
     mkdirSync4(mutants);
-    const stat = lstatSync6(mutants);
+    const stat = lstatSync7(mutants);
     owned = { dev: stat.dev, ino: stat.ino };
     const run2 = spawnWithBudget(
       python,
@@ -4436,14 +4558,14 @@ ${tail(run2)}`);
     else failure = error.message;
   } finally {
     try {
-      const current = lstatSync6(mutants, { throwIfNoEntry: false });
+      const current = lstatSync7(mutants, { throwIfNoEntry: false });
       if (current && owned && current.isDirectory() && current.dev === owned.dev && current.ino === owned.ino) {
         rmSync8(mutants, { recursive: true, force: true });
       } else if (current && owned) {
         failure = `mutants/ changed during the run and was not removed${backedUp ? `; the original is at ${BACKUP}` : ""}`;
       }
       if (backedUp) {
-        if (lstatSync6(mutants, { throwIfNoEntry: false })) {
+        if (lstatSync7(mutants, { throwIfNoEntry: false })) {
           failure = `mutants/ was not removed; the original is at ${BACKUP}${failure ? `: ${failure}` : ""}`;
         } else {
           renameSync(backup, mutants);
