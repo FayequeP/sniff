@@ -7,6 +7,7 @@ const wanted = new Set(input.wanted);
 const files = new Set(input.files);
 const cases = new Map();
 const focused = [];
+let loaded = [];
 let incomplete = false;
 let finished = false;
 let mutationSafe = true;
@@ -46,6 +47,7 @@ function write(state, reason) {
         .filter((test) => wanted.has(test.file) && test.status !== null && test.ended)
         .map(({ ended, ...test }) => test),
       focused,
+      loaded,
       mutationSafe,
       state,
       reason,
@@ -85,6 +87,7 @@ async function main() {
   mocha.cleanReferencesAfterRun(false);
   for (const file of input.files) mocha.addFile(file);
   await mocha.loadFilesAsync();
+  loaded = [...mocha.files];
   collect(mocha.suite);
   const seen = new Set();
   const fullTitles = new Set();

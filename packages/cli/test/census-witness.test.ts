@@ -578,9 +578,18 @@ describe("native comparison", () => {
     expect(compareNative(["a.test.js"], failing, observed(failing))).toBeNull();
   });
 
-  it("accepts a selected file that registers no tests on either side, such as a Mocha --file setup", () => {
+  it("accepts a test-free Mocha file only with native evidence that it loaded exactly once", () => {
     const ours = [census("passed")];
-    expect(compareNative(["setup.js", "a.test.js"], ours, observed(ours))).toBeNull();
+    const files = ["setup.js", "a.test.js"];
+    const missing = "did not run 1 selected test file exactly once";
+    expect(compareNative(files, ours, observed(ours))).toContain(missing);
+    for (const count of [0, 2])
+      expect(
+        compareNative(files, ours, observed(ours, { loaded: new Map([["setup.js", count]]) })),
+      ).toContain(missing);
+    expect(
+      compareNative(files, ours, observed(ours, { loaded: new Map([["setup.js", 1]]) })),
+    ).toBeNull();
     expect(
       compareNative(
         ["setup.js", "a.test.js"],

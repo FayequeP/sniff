@@ -18,7 +18,7 @@ export interface TestScript {
 
 type Scripts = Record<string, unknown>;
 type Leaf =
-  | { runner: ScriptRunner; args: string[] }
+  | { runner: ScriptRunner; args: string[]; glob?: boolean }
   | { tool: string; unsupported?: string }
   | { launch: string };
 
@@ -153,16 +153,18 @@ const refuse = (message: string): never => {
   throw new Refusal(message);
 };
 
-const globbed = new Set<string>();
+const globTokens = new WeakMap<string[], Set<number>>();
+const globSteps = new WeakSet<string[]>();
 
 export function tokenizeScript(script: string): string[] {
   const tokens: string[] = [];
+  const globs = new Set<number>();
   let current = "";
   let started = false;
   let glob = false;
   const push = () => {
     tokens.push(current);
-    if (glob) globbed.add(current);
+    if (glob) globs.add(tokens.length - 1);
     glob = false;
   };
   for (let index = 0; index < script.length; index++) {
@@ -194,14 +196,20 @@ export function tokenizeScript(script: string): string[] {
     }
   }
   if (started) push();
+  globTokens.set(tokens, globs);
   return tokens;
 }
 
 function steps(tokens: string[]): string[][] {
+  const globs = globTokens.get(tokens);
   const result: string[][] = [[]];
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
     if (token === "&&") result.push([]);
-    else result.at(-1)?.push(token);
+    else {
+      const step = result.at(-1) as string[];
+      step.push(token);
+      if (globs?.has(index)) globSteps.add(step);
+    }
   }
   if (result.some((step) => step.length === 0)) refuse("has an empty command");
   return result;
@@ -229,16 +237,16 @@ function classify(step: string[]): Leaf {
   const known = runner || TOOLS.has(name) || name === "vite";
   if (known && command.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(command))
     refuse(`runs \`${command}\` by path, which Sniff cannot verify is the installed ${name}`);
-  if (runner) return { runner: name, args };
+  if (runner) return { runner: name, args, glob: globSteps.has(step) };
   if (TOOLS.has(name) || (name === "vite" && args[0] === "build")) return { tool: step.join(" ") };
   return refuse(
     `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`,
   );
 }
 
-function options(runner: ScriptRunner, args: string[]): TestScript {
+function options(runner: ScriptRunner, args: string[], glob = false): TestScript {
   if (runner === "mocha") {
-    if (args.some((arg) => globbed.has(arg)))
+    if (glob)
       refuse(
         "passes an unquoted glob to mocha, which shells expand differently; quote it so Mocha expands it",
       );
@@ -293,7 +301,6 @@ export function resolveTestScript(
   scripts: Scripts | undefined,
   equivalence: Equivalence = "off",
 ): TestScript | { reason: string } | undefined {
-  globbed.clear();
   const modeled = resolveModeledScript(scripts);
   if (equivalence === "off" || modeled === undefined) return modeled;
   if (!("reason" in modeled))
@@ -374,7 +381,11 @@ function expandScript(scripts: Scripts, name: string, stack: string[]): Leaf[] {
 }
 
 function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
-  const tokens = [...step];
+  const part = (items: string[]) => {
+    if (globSteps.has(step)) globSteps.add(items);
+    return items;
+  };
+  const tokens = part([...step]);
   while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
@@ -399,9 +410,9 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
         .some((arg) => !["--no-install", "--yes", "-y", "--no", "--"].includes(arg))
     )
       refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
-    return expandStep(scripts, rest.slice(index), stack);
+    return expandStep(scripts, part(rest.slice(index)), stack);
   };
-  if (name === "cross-env") return expandStep(scripts, args, stack);
+  if (name === "cross-env") return expandStep(scripts, part(args), stack);
   if (["npx", "pnpx", "bunx"].includes(name)) return bin(args);
   if (name === "nr") return named(args);
   if (["run-s", "run-p", "npm-run-all", "npm-run-all2"].includes(name)) {
@@ -420,7 +431,7 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
     if (sub === "exec" || (name === "npm" && sub === "x")) return bin(rest);
     if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
       if (typeof scripts[sub] === "string") return named([sub, ...rest]);
-      return expandStep(scripts, [sub, ...rest], stack);
+      return expandStep(scripts, part([sub, ...rest]), stack);
     }
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
@@ -448,7 +459,7 @@ function resolveWitnessedScript(scripts: Scripts): TestScript | { reason: string
     }
     if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves as [Extract<Leaf, { runner: ScriptRunner }>];
-    return { ...options(leaf.runner, leaf.args), witness: true };
+    return { ...options(leaf.runner, leaf.args, leaf.glob), witness: true };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -479,7 +490,7 @@ function resolveModeledScript(
     const leaf = leaves[index] as Extract<Leaf, { runner: ScriptRunner }>;
     if (leaves.slice(index + 1).some((step) => "runner" in step))
       refuse("runs the test runner more than once");
-    return options(leaf.runner, leaf.args);
+    return options(leaf.runner, leaf.args, leaf.glob);
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;

@@ -1,7 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listMochaFiles, runMochaCensus } from "../src/census/mocha.js";
 import { resolveTestScript } from "../src/census/script.js";
@@ -281,6 +290,63 @@ describe.each(VERSIONS)(
       });
       expect(() => listMochaFiles({ root: dir, cwd: dir, files: [] })).toThrow(
         /outside the repository/,
+      );
+    });
+
+    it("records the files the witnessed Mocha loads, including a test-free --file", () => {
+      const dir = project("mocha --file support/setup.js", {
+        "support/setup.js": "before(function () {});\n",
+        "test/a.js": suite("witnessed"),
+      });
+      const witness = mkdtempSync(join(tmpdir(), "sniff-mocha-witness-"));
+      made.push(witness);
+      const preload = fileURLToPath(new URL("../census/witness-preload.cjs", import.meta.url));
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--require",
+          preload,
+          join(dir, "node_modules/mocha/bin/mocha.js"),
+          "--file",
+          "support/setup.js",
+        ],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            SNIFF_WITNESS_DIR: witness,
+            SNIFF_WITNESS_CLAIMED: "",
+            MOCHA_OPTIONS: "",
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const events = readFileSync(join(witness, "witness.log"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const loaded = events.find((event) => event.event === "files");
+      expect(loaded?.files.map((file: string) => realpathSync(file))).toEqual(
+        [join(dir, "support/setup.js"), join(dir, "test/a.js")].map((file) => realpathSync(file)),
+      );
+    });
+
+    it("ignores a shadowed config above the original checkout once Mocha's config is known", () => {
+      const outer = mkdtempSync(join(tmpdir(), "sniff-mocha-origin-"));
+      made.push(outer);
+      write(outer, { ".mocharc.json": '{"spec": "elsewhere"}\n', "repo/package.json": "{}\n" });
+      const originRoot = join(outer, "repo");
+      const local = project("mocha", {
+        ".mocharc.yml": "spec: 'checks/*.js'\n",
+        "checks/a.js": suite("local"),
+      });
+      expect(listMochaFiles({ root: local, cwd: local, files: [], originRoot })).toEqual([
+        "checks/a.js",
+      ]);
+      const bare = project("mocha", { "test/a.js": suite("bare") });
+      expect(() => listMochaFiles({ root: bare, cwd: bare, files: [], originRoot })).toThrow(
+        /Mocha configuration cannot be verified/,
       );
     });
 
