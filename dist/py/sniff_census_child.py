@@ -12,8 +12,16 @@ REASONS = {
     "program": "a subprocess started a program other than the census Python while the Python path points into the original checkout",
     "process": "a process was started outside subprocess while the Python path points into the original checkout",
     "raised": "a subprocess launch raised, so the census cannot prove whether a program ran",
-    "ledger": "the census could not account for a subprocess launch",
+    "evidence": "the census could not record evidence",
 }
+
+
+def append(log, line):
+    descriptor = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(descriptor, (line + "\n").encode())
+    finally:
+        os.close(descriptor)
 
 
 def inside(path, root):
@@ -50,16 +58,19 @@ class Watch:
         self.attempts = {}
 
     def write(self, line):
-        descriptor = os.open(self.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(descriptor, (line + "\n").encode())
-        finally:
-            os.close(descriptor)
+        append(self.log, line)
 
     def report(self, kind):
         if kind not in self.reported:
             self.reported.add(kind)
             self.write(kind)
+
+    def fault(self):
+        self.reported.add("evidence")
+        try:
+            self.write("evidence")
+        except Exception:
+            pass
 
     def check(self, filename):
         if not isinstance(filename, (str, bytes, os.PathLike)):
@@ -90,9 +101,13 @@ class Watch:
         launch = subprocess.Popen._execute_child
 
         def _execute_child(popen, *args, **kwargs):
-            attempts = self.attempts.setdefault(_thread.get_ident(), [])
             attempt = {}
-            attempts.append(attempt)
+            try:
+                attempts = self.attempts.setdefault(_thread.get_ident(), [])
+                attempts.append(attempt)
+            except Exception:
+                self.fault()
+                return launch(popen, *args, **kwargs)
             try:
                 return launch(popen, *args, **kwargs)
             except BaseException as error:
@@ -104,10 +119,7 @@ class Watch:
                         raise RuntimeError("unbalanced subprocess launches")
                     self.settle(popen, attempt, subprocess.SubprocessError)
                 except Exception:
-                    try:
-                        self.report("ledger")
-                    except Exception:
-                        pass
+                    self.fault()
 
         subprocess.Popen._execute_child = _execute_child
 
@@ -128,31 +140,44 @@ class Watch:
                 self.report("program")
 
     def process(self, event, args):
-        if event == "subprocess.Popen":
-            program = not self.runs_census_python(args[0], args[2], args[3])
-            attempts = self.attempts.get(_thread.get_ident())
-            attempt = attempts[-1] if attempts else None
-            if attempt is None:
-                if program:
-                    self.report("program")
-            else:
-                attempt["program"] = program
-            self.spawns += 1
-            self.write(f"spawn {os.getpid()}")
-        elif event in PROCESS_EVENTS and not (event in SUBPROCESS_INTERNAL and sys._getframe(2).f_globals.get("__name__") == "subprocess"):
-            self.report("process")
+        try:
+            if event == "subprocess.Popen":
+                self.spawns += 1
+                program = not self.runs_census_python(args[0], args[2], args[3])
+                attempts = self.attempts.get(_thread.get_ident())
+                attempt = attempts[-1] if attempts else None
+                if attempt is None:
+                    if program:
+                        self.report("program")
+                else:
+                    attempt["program"] = program
+                self.write(f"spawn {os.getpid()}")
+            elif event in PROCESS_EVENTS and not (event in SUBPROCESS_INTERNAL and sys._getframe(2).f_globals.get("__name__") == "subprocess"):
+                self.report("process")
+        except Exception:
+            self.fault()
 
     def audit(self, event, args):
-        if event == "exec":
-            self.check(args[0].co_filename)
-        elif event == "import" and len(args) > 1:
-            self.check(args[1])
-        elif event == "cpython.run_file":
-            self.check(args[0])
-        else:
+        if event not in ("exec", "import", "cpython.run_file"):
             self.process(event, args)
+            return
+        try:
+            if event == "exec":
+                self.check(args[0].co_filename)
+            elif event == "import" and len(args) > 1:
+                self.check(args[1])
+            elif event == "cpython.run_file":
+                self.check(args[0])
+        except Exception:
+            self.fault()
 
     def verify(self):
+        try:
+            return self.tally()
+        except Exception:
+            return {REASONS[kind] for kind in self.reported} | {REASONS["evidence"]}
+
+    def tally(self):
         reasons = {REASONS[kind] for kind in self.reported}
         started = Counter()
         spawned = Counter()
@@ -179,18 +204,25 @@ class Watch:
 
 
 def bootstrap():
-    directory = os.path.dirname(os.path.abspath(__file__))
-    sys.path[:] = [entry for entry in sys.path if not entry or os.path.abspath(entry) != directory]
-    root = Path(os.environ["SNIFF_CENSUS_ROOT"])
-    origin = Path(os.environ["SNIFF_CENSUS_ORIGIN"])
-    runtime = Path(sys.prefix).resolve()
-    watch = Watch(os.environ["SNIFF_CENSUS_LOG"], root, origin, runtime)
-    redirect_to_snapshot(root, origin, runtime)
-    sys.addaudithook(watch.audit)
-    watch.follow_launches()
-    for module in list(sys.modules.values()):
-        watch.check(getattr(module, "__file__", None))
-    watch.write(f"started {os.getpid()} {os.getppid()}")
+    try:
+        directory = os.path.dirname(os.path.abspath(__file__))
+        sys.path[:] = [entry for entry in sys.path if not entry or os.path.abspath(entry) != directory]
+    except Exception:
+        record_fault()
+        return
+    try:
+        root = Path(os.environ["SNIFF_CENSUS_ROOT"])
+        origin = Path(os.environ["SNIFF_CENSUS_ORIGIN"])
+        runtime = Path(sys.prefix).resolve()
+        watch = Watch(os.environ["SNIFF_CENSUS_LOG"], root, origin, runtime)
+        redirect_to_snapshot(root, origin, runtime)
+        sys.addaudithook(watch.audit)
+        watch.follow_launches()
+        for module in list(sys.modules.values()):
+            watch.check(getattr(module, "__file__", None))
+        watch.write(f"started {os.getpid()} {os.getppid()}")
+    except Exception:
+        record_fault()
     module = sys.modules.pop(__name__)
     try:
         import sitecustomize  # noqa: F401
@@ -198,6 +230,13 @@ def bootstrap():
         if error.name != "sitecustomize":
             raise
         sys.modules[__name__] = module
+
+
+def record_fault():
+    try:
+        append(os.environ["SNIFF_CENSUS_LOG"], "evidence")
+    except Exception:
+        pass
 
 
 if __name__ == "sitecustomize":

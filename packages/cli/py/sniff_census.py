@@ -192,18 +192,21 @@ class Census:
     def audit(self, event, args):
         if self.watch is not None:
             self.watch.process(event, args)
-        if event == "exec":
-            self.check_live_path(args[0].co_filename)
-        elif event == "import" and len(args) > 1 and args[1]:
-            self.check_live_path(args[1])
-        elif event in ("os.fork", "os.forkpty", "os.posix_spawn", "os.system", "os.spawn", "subprocess.Popen", "_posixsubprocess.fork_exec"):
-            self.subprocess_started()
-        elif event == "_thread.start_new_thread":
-            self.issue("assertions in spawned threads cannot be instrumented")
-        elif event == "sys.setprofile" and not self.setting_profile:
-            self.issue("the Python profiler was changed during pytest")
-        elif event == "sniff_census.audit_probe":
-            self.audit_seen = True
+        try:
+            if event == "exec":
+                self.check_live_path(args[0].co_filename)
+            elif event == "import" and len(args) > 1 and args[1]:
+                self.check_live_path(args[1])
+            elif event in ("os.fork", "os.forkpty", "os.posix_spawn", "os.system", "os.spawn", "subprocess.Popen", "_posixsubprocess.fork_exec"):
+                self.subprocess_started()
+            elif event == "_thread.start_new_thread":
+                self.issue("assertions in spawned threads cannot be instrumented")
+            elif event == "sys.setprofile" and not self.setting_profile:
+                self.issue("the Python profiler was changed during pytest")
+            elif event == "sniff_census.audit_probe":
+                self.audit_seen = True
+        except Exception:
+            self.issues.add(child.REASONS["evidence"])
 
     def set_profile(self, profile):
         self.setting_profile = True
@@ -213,10 +216,13 @@ class Census:
             self.setting_profile = False
 
     def watch_workers(self, frame, event, arg):
-        if event == "c_call" and arg in self.thread_calls or event == "call" and frame.f_code is self.thread_start:
-            self.issue("assertions in spawned threads cannot be instrumented")
-        elif event == "c_call" and arg in self.process_calls or event == "call" and frame.f_code in (self.subprocess_start, self.multiprocessing_start):
-            self.subprocess_started(frame)
+        try:
+            if event == "c_call" and arg in self.thread_calls or event == "call" and frame.f_code is self.thread_start:
+                self.issue("assertions in spawned threads cannot be instrumented")
+            elif event == "c_call" and arg in self.process_calls or event == "call" and frame.f_code in (self.subprocess_start, self.multiprocessing_start):
+                self.subprocess_started(frame)
+        except Exception:
+            self.issues.add(child.REASONS["evidence"])
 
     def check_loaded_modules(self):
         for module in list(sys.modules.values()):
