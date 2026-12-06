@@ -298,6 +298,39 @@ describe("Vitest runtime census", () => {
     });
   }, 30_000);
 
+  it("loads a local Vitest config whose path starts with a package name that does not export it", () => {
+    const p = project("vitest");
+    p.write(
+      "node_modules/tool/package.json",
+      JSON.stringify({ name: "tool", type: "module", exports: { ".": "./index.js" } }),
+    );
+    p.write("node_modules/tool/index.js", "export default {};");
+    p.write("tool/local.mjs", `export default { test: { env: { FROM: 'tool' } } };`);
+    p.write("app/local.mjs", `export default { test: { env: { FROM: 'app' } } };`);
+    for (const [config, from] of [
+      ["tool/local.mjs", "tool"],
+      ["./tool/local.mjs", "tool"],
+      ["app/local.mjs", "app"],
+    ]) {
+      p.write(
+        "local.test.js",
+        `import { test, expect } from 'vitest'; test('local', () => expect(process.env.FROM).toBe('${from}'));`,
+      );
+      p.write(
+        "package.json",
+        JSON.stringify({
+          name: "app",
+          type: "module",
+          scripts: { test: `vitest run --config ${config}` },
+        }),
+      );
+      expect(p.census("local.test.js")).toMatchObject({
+        state: "ok",
+        tests: [{ name: "local", status: "passed" }],
+      });
+    }
+  }, 60_000);
+
   it("validates the settled configuration before Vite initializes its caches", () => {
     const p = project("vitest");
     const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
