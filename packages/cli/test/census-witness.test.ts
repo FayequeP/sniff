@@ -47,6 +47,11 @@ const fs = require("node:fs");
 const flag = "--reporter-option=output=";
 const out = process.argv.find((arg) => arg.startsWith(flag));
 if (out) fs.writeFileSync(out.slice(flag.length), process.env.FAKE_MOCHA || "{}");
+if (process.env.FAKE_LOG)
+  fs.appendFileSync(
+    require("node:path").join(process.env.SNIFF_WITNESS_DIR, "witness.log"),
+    process.env.FAKE_LOG.replace("PID", process.pid) + "\\n",
+  );
 process.stdout.write(JSON.stringify(process.argv.slice(2)));
 process.exit(Number(process.env.FAKE_EXIT || 0));
 `;
@@ -427,6 +432,23 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
     }
   }, 60_000);
 
+  it("refuses a Mocha run whose load batch was rejected", () => {
+    const root = mochaProject();
+    const empty = { tests: [], passes: [], pending: [], failures: [] };
+    expect(
+      withEnv(
+        {
+          FAKE_MOCHA: JSON.stringify(empty),
+          FAKE_EXIT: "1",
+          FAKE_LOG: JSON.stringify({ event: "load-error", pid: "PID" }).replace('"PID"', "PID"),
+        },
+        () => runNativeTests({ root, cwd: root, runner: "mocha" }),
+      ),
+    ).toEqual({
+      reason: "a mocha run started by the project's test command could not load its test files",
+    });
+  }, 60_000);
+
   it("reads Mocha's JSON report and treats hook failures as file errors", () => {
     const root = mochaProject();
     const file = path.join(root, "test", "a.js");
@@ -576,6 +598,34 @@ describe("native comparison", () => {
     expect(compareNative(["a.test.js"], ours, observed(ours))).toBeNull();
     const failing = [census("failed", 2, null)];
     expect(compareNative(["a.test.js"], failing, observed(failing))).toBeNull();
+  });
+
+  it("accepts a test-free Mocha file only with native evidence that it loaded exactly once", () => {
+    const ours = [census("passed")];
+    const files = ["setup.js", "a.test.js"];
+    const missing = "did not run 1 selected test file exactly once";
+    expect(compareNative(files, ours, observed(ours))).toContain(missing);
+    for (const count of [0, 2])
+      expect(
+        compareNative(files, ours, observed(ours, { loaded: new Map([["setup.js", count]]) })),
+      ).toContain(missing);
+    expect(
+      compareNative(files, ours, observed(ours, { loaded: new Map([["setup.js", 1]]) })),
+    ).toBeNull();
+    expect(
+      compareNative(
+        ["setup.js", "a.test.js"],
+        ours,
+        observed([...ours, { ...census("passed"), file: "setup.js" }], {
+          files: new Map([
+            ["a.test.js", 1],
+            ["setup.js", 1],
+          ]),
+        }),
+      ),
+    ).toBe(
+      "1 test in setup.js ran differently under the project's test command than in Sniff's census",
+    );
   });
 
   it("refuses status, line and count differences", () => {
