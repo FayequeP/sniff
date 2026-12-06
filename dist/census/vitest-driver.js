@@ -11,9 +11,9 @@ import { dirname as dirname2, resolve as resolve2 } from "node:path";
 import { fileURLToPath, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // ../cli/census/vitest-isolated.mjs
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 var problem = () => {
   throw new Error("Vitest caches could not be isolated");
@@ -25,12 +25,32 @@ function insideScratch(scratch2) {
     return location !== ".." && !location.startsWith(`..${sep}`) && !isAbsolute(location);
   };
 }
+function localConfig(root, config) {
+  const file = resolve(root, config);
+  const specifier = posix.normalize(config.replaceAll("\\", "/"));
+  if (isAbsolute(config) || specifier === ".." || specifier.startsWith("../")) return file;
+  if (specifier.startsWith("#"))
+    throw new Error("Vitest config package import aliases are not supported");
+  const names = new Set(
+    [specifier, `${specifier}/index`].flatMap((id) => [id, ...[".mjs", ".cjs", ".js", ".json"].map((ext) => id + ext)]).map(
+      (id) => id.split("/").slice(0, id.startsWith("@") ? 2 : 1).join("/")
+    )
+  );
+  for (let directory = root; ; directory = dirname(directory)) {
+    const manifest = join(directory, "package.json");
+    if ([...names].some((name) => existsSync(join(directory, "node_modules", name))) || existsSync(manifest) && names.has(JSON.parse(readFileSync(manifest, "utf8")).name))
+      throw new Error(
+        statSync(file, { throwIfNoEntry: false })?.isFile() ? "Vitest config specifier is ambiguous between a package and a local file" : "Vitest package config specifiers are not supported"
+      );
+    if (dirname(directory) === directory) return file;
+  }
+}
 function configFile(viteOptions, cliOptions) {
   const files = ["vitest.config", "vite.config"].flatMap(
     (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`)
   );
   const root = resolve(cliOptions.root ?? ".");
-  return typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : typeof cliOptions.config === "string" ? resolve(root, cliOptions.config) : files.map((file) => resolve(root, file)).find(existsSync);
+  return typeof viteOptions.configFile === "string" ? resolve(viteOptions.configFile) : viteOptions.configFile === false ? void 0 : typeof cliOptions.config === "string" ? localConfig(root, cliOptions.config) : files.map((file) => resolve(root, file)).find(existsSync);
 }
 function configLoader(viteOptions, cliOptions) {
   let loader = viteOptions.configLoader;
@@ -76,6 +96,7 @@ async function createIsolatedVitest5(api, scratch2, viteOptions, cliOptions) {
   }
   const options = {
     ...cliOptions,
+    ...typeof cliOptions.config === "string" && { config: configFile(viteOptions, cliOptions) },
     watch: false,
     reporters: [],
     allowOnly: true,
