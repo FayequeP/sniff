@@ -710,8 +710,18 @@ describe("native comparison", () => {
 });
 
 describe("witnessed test scripts", () => {
+  const installed = (files: Record<string, string> = {}, bins = ["jest", "vitest", "mocha"]) => {
+    const root = temp("sniff-witness-bins-");
+    mkdirSync(path.join(root, "node_modules", ".bin"), { recursive: true });
+    for (const bin of bins) writeFileSync(path.join(root, "node_modules", ".bin", bin), "");
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+      writeFileSync(path.join(root, name), text);
+    }
+    return root;
+  };
   const resolve = (scripts: Record<string, string>, equivalence: "auto" | "native" | "off") =>
-    resolveTestScript(scripts, equivalence);
+    resolveTestScript(scripts, equivalence, installed());
 
   it("keeps bare scripts modeled unless native equivalence is requested", () => {
     expect(resolve({ test: "vitest run" }, "auto")).toEqual({ runner: "vitest", projects: [] });
@@ -829,19 +839,83 @@ describe("witnessed test scripts", () => {
     });
   });
 
-  it.each(["pnpm", "yarn", "yarnpkg"])(
-    "refuses the `%s <bin>` shorthand and points at exec",
-    (manager) => {
-      const test = `${manager} mocha -r ./setup.cjs`;
-      expect(resolve({ test }, "auto")).toEqual({
-        reason: `The test script runs \`${test}\`, which ${manager} can resolve to a built-in command or a workspace script before a binary; use \`${manager} exec mocha\`.`,
-      });
-      expect(resolve({ test: `${manager} unit`, unit: "mocha" }, "auto")).toMatchObject({
-        runner: "mocha",
+  describe("pnpm and Yarn binary shorthand", () => {
+    const at = (cwd: string | undefined, scripts: Record<string, string>) =>
+      resolveTestScript(scripts, "auto", cwd);
+    const refused = (test: string, manager: string, word: string) => ({
+      reason: `The test script runs \`${test}\`, which ${manager} can resolve to a built-in command or a workspace script before a binary; use \`${manager} exec ${word}\`.`,
+    });
+
+    it("resolves `yarn jest` and `pnpm vitest` to the installed binary", () => {
+      const root = installed();
+      expect(at(root, { test: "yarn jest --ci" })).toEqual({
+        runner: "jest",
+        ci: true,
+        projects: [],
         witness: true,
       });
-    },
-  );
+      expect(at(root, { test: "pnpm vitest run" })).toEqual({
+        runner: "vitest",
+        projects: [],
+        witness: true,
+      });
+      expect(at(root, { test: "yarnpkg mocha -r ./setup.cjs" })).toEqual({
+        runner: "mocha",
+        projects: [],
+        requires: ["./setup.cjs"],
+        witness: true,
+      });
+    });
+
+    it("refuses built-in commands even when a binary has the same name", () => {
+      const root = installed({}, ["workspaces", "install", "test", "run", "catalog"]);
+      expect(at(root, { test: "yarn workspaces" })).toEqual(
+        refused("yarn workspaces", "yarn", "workspaces"),
+      );
+      expect(at(root, { test: "pnpm install" })).toEqual(
+        refused("pnpm install", "pnpm", "install"),
+      );
+      expect(at(root, { test: "pnpm catalog" })).toEqual(
+        refused("pnpm catalog", "pnpm", "catalog"),
+      );
+      expect(at(root, { test: "yarn run jest" })).toEqual({
+        reason: "The test script runs the script `jest`, which is not defined.",
+      });
+      expect(at(root, { test: "pnpm test" })).toEqual({
+        reason: "The test script runs the script `test` recursively.",
+      });
+    });
+
+    it("runs a package script rather than a binary with the same name", () => {
+      expect(at(installed(), { test: "yarn jest", jest: "vitest run" })).toEqual({
+        runner: "vitest",
+        projects: [],
+        witness: true,
+      });
+    });
+
+    it("refuses Yarn colon names, workspace scripts, plugins and unproven binaries", () => {
+      const yarn = (cwd: string | undefined, word = "jest") =>
+        expect(at(cwd, { test: `yarn ${word}` })).toEqual(refused(`yarn ${word}`, "yarn", word));
+      const workspace = installed({
+        "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+        "packages/a/package.json": JSON.stringify({ scripts: { jest: "jest" } }),
+      });
+      yarn(workspace);
+      expect(at(workspace, { test: "pnpm jest" })).toMatchObject({ runner: "jest", witness: true });
+      const root = installed({
+        "package.json": JSON.stringify({ workspaces: ["packages/*"], scripts: { jest: "jest" } }),
+        "packages/a/package.json": "{}",
+        "packages/a/node_modules/.bin/jest": "",
+      });
+      yarn(path.join(root, "packages", "a"));
+      yarn(installed(), "test:unit");
+      yarn(installed({ ".yarnrc.yml": "plugins:\n  - path: .yarn/plugins/x.cjs\n" }));
+      yarn(installed({ "package.json": JSON.stringify({ workspaces: ["packages/**"] }) }));
+      yarn(installed({}, []));
+      yarn(undefined);
+    });
+  });
 
   it.each(["pnpx", "pnpm dlx", "yarn dlx", "yarnpkg dlx"])(
     "refuses `%s`, which downloads the runner",
@@ -903,7 +977,7 @@ describe("witnessed test scripts", () => {
       "runs `npm exec -w a -- mocha -r ./setup.cjs` in another package or directory",
     ],
     [
-      { test: "jest && yarn exec jest --config b.js", pretest: "yarn build", build: "tsup" },
+      { test: "jest && yarn jest --config b.js", pretest: "yarn build", build: "tsup" },
       "runs the test runner more than once",
     ],
   ])("keeps refusing %j with the witnessed reason", (scripts, reason) => {

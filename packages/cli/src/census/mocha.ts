@@ -73,7 +73,7 @@ function selection(request: CensusRequest) {
   if (manifest.mocha !== undefined) {
     throw new Error("Mocha configuration in package.json cannot be verified");
   }
-  const script = resolveTestScript(manifest.scripts, request.equivalence);
+  const script = resolveTestScript(manifest.scripts, request.equivalence, cwd);
   if (
     !(script && "witness" in script && script.witness) &&
     (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined)
