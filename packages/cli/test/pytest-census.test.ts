@@ -806,11 +806,27 @@ def test_feature():
       expect(census(failedLaunch)).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
     });
 
+    it("keeps a run verified when an absent program cannot be found", () => {
+      expect(
+        census(
+          '    try:\n        subprocess.run(["sniff-absent-program"])\n    except FileNotFoundError:\n        pass\n    else:\n        raise AssertionError("the program should be absent")\n',
+        ),
+      ).toMatchObject({
+        state: "ok",
+        reason: expect.not.stringMatching(/another program|other than/),
+      });
+    });
+
     it.each([
       [
         "follows a failed launch and skips the bootstrap",
         `${failedLaunch}    subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)\n`,
         /did not run the census bootstrap/,
+      ],
+      [
+        "raises after its launch created a child",
+        '    original = subprocess.Popen._close_pipe_fds\n\n    def fail(self, *args):\n        original(self, *args)\n        raise RuntimeError("after the child exists")\n\n    subprocess.Popen._close_pipe_fds = fail\n    try:\n        subprocess.Popen([sys.executable, "-I", "-c", "pass"])\n    except RuntimeError:\n        pass\n    finally:\n        subprocess.Popen._close_pipe_fds = original\n',
+        /a subprocess launch raised, so the census cannot prove whether a program ran/,
       ],
       [
         "imports a module only the original checkout has",

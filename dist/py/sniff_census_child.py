@@ -1,3 +1,4 @@
+import _thread
 import os
 import sys
 from collections import Counter
@@ -10,6 +11,7 @@ REASONS = {
     "bootstrap": "a subprocess did not run the census bootstrap, so its imports cannot be verified",
     "program": "a subprocess started a program other than the census Python while the Python path points into the original checkout",
     "process": "a process was started outside subprocess while the Python path points into the original checkout",
+    "raised": "a subprocess launch raised, so the census cannot prove whether a program ran",
 }
 
 
@@ -44,6 +46,7 @@ class Watch:
         self.live = {}
         self.reported = set()
         self.spawns = 0
+        self.attempts = {}
 
     def write(self, line):
         descriptor = os.open(self.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -86,21 +89,44 @@ class Watch:
         launch = subprocess.Popen._execute_child
 
         def _execute_child(popen, *args, **kwargs):
-            spawns = self.spawns
+            thread = _thread.get_ident()
+            attempt = self.attempts[thread] = {}
             try:
                 return launch(popen, *args, **kwargs)
-            except BaseException:
-                if self.spawns > spawns:
-                    self.spawns -= 1
-                    self.write(f"failed {os.getpid()}")
+            except BaseException as error:
+                attempt["error"] = error
                 raise
+            finally:
+                del self.attempts[thread]
+                self.settle(popen, attempt, subprocess.SubprocessError)
 
         subprocess.Popen._execute_child = _execute_child
 
+    def settle(self, popen, attempt, subprocess_error):
+        if "program" not in attempt:
+            return
+        error = attempt.get("error")
+        created = getattr(popen, "_child_created", True)
+        if error is None:
+            if attempt["program"]:
+                self.report("program")
+        elif isinstance(error, OSError) and not created or isinstance(error, (OSError, subprocess_error)) and created and popen.returncode is not None:
+            self.spawns -= 1
+            self.write(f"failed {os.getpid()}")
+        else:
+            self.report("raised")
+            if attempt["program"]:
+                self.report("program")
+
     def process(self, event, args):
         if event == "subprocess.Popen":
-            if not self.runs_census_python(args[0], args[2], args[3]):
-                self.report("program")
+            program = not self.runs_census_python(args[0], args[2], args[3])
+            attempt = self.attempts.get(_thread.get_ident())
+            if attempt is None:
+                if program:
+                    self.report("program")
+            else:
+                attempt["program"] = program
             self.spawns += 1
             self.write(f"spawn {os.getpid()}")
         elif event in PROCESS_EVENTS and not (event in SUBPROCESS_INTERNAL and sys._getframe(2).f_globals.get("__name__") == "subprocess"):
