@@ -578,6 +578,25 @@ describe("native comparison", () => {
     expect(compareNative(["a.test.js"], failing, observed(failing))).toBeNull();
   });
 
+  it("accepts a selected file that registers no tests on either side, such as a Mocha --file setup", () => {
+    const ours = [census("passed")];
+    expect(compareNative(["setup.js", "a.test.js"], ours, observed(ours))).toBeNull();
+    expect(
+      compareNative(
+        ["setup.js", "a.test.js"],
+        ours,
+        observed([...ours, { ...census("passed"), file: "setup.js" }], {
+          files: new Map([
+            ["a.test.js", 1],
+            ["setup.js", 1],
+          ]),
+        }),
+      ),
+    ).toBe(
+      "1 test in setup.js ran differently under the project's test command than in Sniff's census",
+    );
+  });
+
   it("refuses status, line and count differences", () => {
     expect(compareNative(["a.test.js"], [census("passed")], observed([census("skipped")]))).toBe(
       "1 test in a.test.js ran differently under the project's test command than in Sniff's census",
