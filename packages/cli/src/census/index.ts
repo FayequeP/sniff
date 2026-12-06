@@ -793,6 +793,7 @@ function runSide(
         files: [],
         budget,
         originRoot,
+        equivalence,
       });
       if (liveRoot) {
         const liveFiles = verifyMochaMutationSelection(
@@ -802,6 +803,7 @@ function runSide(
             files: [],
             budget,
             originRoot,
+            equivalence,
           },
           { checkNested: false },
         );
@@ -842,6 +844,7 @@ function runSide(
           files: [],
           budget,
           originRoot,
+          equivalence,
         });
         if (mochaSourceGroups.has(key) || discovered.length) {
           mochaSuites.set(key, { runner: "mocha", cwd: group.cwd, files: tests });
@@ -916,7 +919,7 @@ function runSide(
       for (const file of observed ?? []) consideredFiles.add(file);
       if (
         equivalence !== "off" &&
-        (group.runner === "vitest" || group.runner === "jest") &&
+        group.runner !== "pytest" &&
         run.state !== "unverified" &&
         projectTestScript(group.cwd, group.runner, equivalence).witness
       ) {
@@ -924,7 +927,15 @@ function runSide(
           runner: group.runner,
           cwd: group.cwd,
           files: group.files,
-          tests: run.tests,
+          tests:
+            group.runner === "mocha"
+              ? run.tests.map((test) => ({
+                  ...test,
+                  identity: JSON.stringify([
+                    (JSON.parse(test.identity ?? "[]") as string[]).join(" "),
+                  ]),
+                }))
+              : run.tests,
         });
       }
       if (group.runner === "vitest" && run.state === "ok") {
@@ -1017,7 +1028,7 @@ function removeScratch(directory: string, expired?: BudgetExceeded): void {
 }
 
 type Witness = {
-  runner: "vitest" | "jest";
+  runner: "vitest" | "jest" | "mocha";
   cwd: string;
   files: string[];
   tests: AnyCensusCase[];
@@ -1124,7 +1135,7 @@ function discoverJsFiles(
   equivalence: Equivalence = "off",
 ): string[] {
   if (runner === "mocha")
-    return discoverMochaFiles({ root: at.root, cwd, files, budget, originRoot });
+    return discoverMochaFiles({ root: at.root, cwd, files, budget, originRoot, equivalence });
   try {
     const physicalRoot = realpathSync(at.root);
     for (const file of files) {

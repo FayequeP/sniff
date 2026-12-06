@@ -13,27 +13,33 @@ try {
       ? "jest"
       : /\/vitest\/vitest\.mjs$/.test(entry)
         ? "vitest"
-        : undefined;
+        : /\/mocha\/bin\/(?:mocha(?:\.js)?|_mocha)$/.test(entry)
+          ? "mocha"
+          : undefined;
     if (runner && path.isAbsolute(dir) && fs.statSync(dir).isDirectory()) {
       const manifest = path.join(
         path.dirname(entry),
-        runner === "jest" ? ".." : ".",
+        runner === "vitest" ? "." : "..",
         "package.json",
       );
       const version = String(JSON.parse(fs.readFileSync(manifest, "utf8")).version);
-      const major = Number(version.split(".")[0]);
+      const [major, minor] = version.split(".").map(Number);
       const report = path.join(dir, `${runner}-${process.pid}.json`);
       const flags =
         runner === "jest" && (major === 29 || major === 30)
           ? ["--json", `--outputFile=${report}`, "--testLocationInResults"]
-          : runner === "vitest" && major === 5
+          : runner === "vitest" && major >= 3 && major <= 5
             ? [
                 "--reporter=default",
                 "--reporter=json",
                 `--outputFile.json=${report}`,
                 "--includeTaskLocation",
               ]
-            : undefined;
+            : runner === "mocha" &&
+                ((major === 9 && minor >= 1) || major === 10 || major === 11) &&
+                !/[,=]/.test(report)
+              ? ["--reporter=json", `--reporter-option=output=${report}`]
+              : undefined;
       const log = path.join(dir, "witness.log");
       process.env.SNIFF_WITNESS_CLAIMED = "1";
       fs.appendFileSync(

@@ -42,6 +42,31 @@ function project(version = "29.7.0", test = "node node_modules/jest/bin/jest.js"
   return root;
 }
 
+const fakeMocha = `
+const fs = require("node:fs");
+const flag = "--reporter-option=output=";
+const out = process.argv.find((arg) => arg.startsWith(flag));
+if (out) fs.writeFileSync(out.slice(flag.length), process.env.FAKE_MOCHA || "{}");
+process.stdout.write(JSON.stringify(process.argv.slice(2)));
+process.exit(Number(process.env.FAKE_EXIT || 0));
+`;
+
+function mochaProject(version = "11.7.5", bin = "mocha.js") {
+  const root = temp("sniff-witness-mocha-");
+  mkdirSync(path.join(root, "node_modules", "mocha", "bin"), { recursive: true });
+  writeFileSync(
+    path.join(root, "node_modules", "mocha", "package.json"),
+    JSON.stringify({ version }),
+  );
+  writeFileSync(path.join(root, "node_modules", "mocha", "bin", bin), fakeMocha);
+  writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ scripts: { test: `node node_modules/mocha/bin/${bin}` } }),
+  );
+  writeFileSync(path.join(root, "package-lock.json"), "{}");
+  return root;
+}
+
 function withEnv<T>(values: Record<string, string | undefined>, run: () => T): T {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
   for (const [key, value] of Object.entries(values)) {
@@ -160,6 +185,39 @@ describe("witness preload", () => {
     expect(readFileSync(path.join(dir, "witness.log"), "utf8")).toContain('"report":null');
   });
 
+  it("recognises Mocha entries and injects the JSON reporter only from Mocha 9.1", () => {
+    for (const [version, bin, injected] of [
+      ["11.7.5", "mocha.js", true],
+      ["9.2.2", "mocha", true],
+      ["10.8.2", "_mocha", true],
+      ["9.0.3", "mocha", false],
+      ["12.0.0", "mocha.js", false],
+    ] as const) {
+      const root = mochaProject(version, bin);
+      const dir = temp("sniff-witness-log-");
+      const run = node(
+        ["--require", preload, path.join(root, "node_modules", "mocha", "bin", bin)],
+        {
+          SNIFF_WITNESS_DIR: dir,
+          SNIFF_WITNESS_CLAIMED: "",
+        },
+      );
+      const report = path.join(dir, `mocha-${run.pid}.json`);
+      expect(JSON.parse(run.stdout)).toEqual(
+        injected ? ["--reporter=json", `--reporter-option=output=${report}`] : [],
+      );
+      expect(
+        JSON.parse(readFileSync(path.join(dir, "witness.log"), "utf8").split("\n")[0] as string),
+      ).toEqual({
+        event: "start",
+        pid: run.pid,
+        runner: "mocha",
+        version,
+        report: injected ? report : null,
+      });
+    }
+  });
+
   it("keeps the host process running when the log cannot be written", () => {
     const root = project();
     const bin = path.join(root, "node_modules", "jest", "bin", "jest.js");
@@ -261,6 +319,183 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
     expect(native(root, [])).toEqual({
       reason: "Sniff cannot tell which package manager runs the project's test script",
     });
+  }, 60_000);
+
+  it("asks Yarn for its linker before running Yarn, and runs Bun through bun run", () => {
+    const bin = temp("sniff-witness-bin-");
+    const log = path.join(bin, "args.log");
+    for (const name of ["yarn", "bun"]) {
+      writeFileSync(
+        path.join(bin, name),
+        [
+          "#!/bin/sh",
+          'printf "%s " "$0" "$@" >> "$SHIM_LOG"',
+          'case "$1" in',
+          '  --version) echo "$FAKE_YARN_VERSION"; exit 0;;',
+          '  config) echo "$FAKE_YARN_LINKER"; exit 0;;',
+          "esac",
+          "exec node node_modules/jest/bin/jest.js",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        path.join(bin, `${name}.cmd`),
+        [
+          '@echo %~n0 %* >> "%SHIM_LOG%"',
+          '@if "%1"=="--version" (echo %FAKE_YARN_VERSION%& exit /b 0)',
+          '@if "%1"=="config" (echo %FAKE_YARN_LINKER%& exit /b 0)',
+          "@node node_modules\\jest\\bin\\jest.js",
+          "",
+        ].join("\r\n"),
+      );
+    }
+    const yarnProject = (files: Record<string, string> = {}, manifest: object = {}) => {
+      const root = project();
+      rmSync(path.join(root, "package-lock.json"));
+      const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+      writeFileSync(path.join(root, "package.json"), JSON.stringify({ ...pkg, ...manifest }));
+      for (const [name, text] of Object.entries({ "yarn.lock": "", ...files }))
+        writeFileSync(path.join(root, name), text);
+      return root;
+    };
+    const run = (root: string, version: string, linker = "") => {
+      writeFileSync(log, "");
+      const result = native(root, [report(root, "a.test.js", [passing("one", 2)])], {
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        SHIM_LOG: log,
+        FAKE_YARN_VERSION: version,
+        FAKE_YARN_LINKER: linker,
+      });
+      const calls = readFileSync(log, "utf8")
+        .replace(/\S*[\\/]/g, "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .join(" ");
+      return { result, calls };
+    };
+    const ran = { files: new Map([["a.test.js", 1]]), failed: false, exit: 0 };
+    const berry = run(yarnProject(), "4.9.1", "node-modules");
+    expect(berry.result).toMatchObject(ran);
+    expect(berry.calls).toBe("yarn --version yarn config get nodeLinker yarn test");
+    expect(run(yarnProject(), "4.9.1", "pnp")).toEqual({
+      result: {
+        reason: "Sniff runs Yarn test scripts natively only with the node-modules linker, not pnp",
+      },
+      calls: "yarn --version yarn config get nodeLinker",
+    });
+    expect(run(yarnProject(), "4.9.1", "pnpm").result).toEqual({
+      reason: "Sniff runs Yarn test scripts natively only with the node-modules linker, not pnpm",
+    });
+    expect(run(yarnProject(), "4.9.1", "").result).toEqual({
+      reason: "Sniff could not determine the project's Yarn linker",
+    });
+    expect(run(yarnProject(), "warning: something").result).toEqual({
+      reason: "Sniff could not determine the project's Yarn version",
+    });
+    const classic = run(yarnProject(), "1.22.22");
+    expect(classic.result).toMatchObject(ran);
+    expect(classic.calls).toBe("yarn --version yarn test");
+    for (const root of [
+      yarnProject({ ".pnp.cjs": "" }),
+      yarnProject({}, { installConfig: { pnp: true } }),
+    ])
+      expect(run(root, "1.22.22").result).toEqual({
+        reason: "Sniff runs Yarn test scripts natively only with the node-modules linker, not pnp",
+      });
+
+    const bunRoot = project();
+    rmSync(path.join(bunRoot, "package-lock.json"));
+    writeFileSync(path.join(bunRoot, "bun.lock"), "{}");
+    const bun = run(bunRoot, "");
+    expect(bun.result).toMatchObject(ran);
+    expect(bun.calls).toBe("bun run test");
+  }, 120_000);
+
+  it("only runs package managers it knows", () => {
+    for (const declared of ["constructor@1.0.0", "toString@1.0.0", "deno@2.0.0"]) {
+      const root = project();
+      rmSync(path.join(root, "package-lock.json"));
+      const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+      writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({ ...pkg, packageManager: declared }),
+      );
+      expect(native(root, [])).toEqual({
+        reason: `Sniff does not run ${declared.split("@")[0]} test scripts natively`,
+      });
+    }
+  }, 60_000);
+
+  it("reads Mocha's JSON report and treats hook failures as file errors", () => {
+    const root = mochaProject();
+    const file = path.join(root, "test", "a.js");
+    const entry = (fullTitle: string, currentRetry = 0) => ({
+      fullTitle,
+      file,
+      currentRetry,
+      err: {},
+    });
+    const mocha = (data: object, exit = "0") =>
+      withEnv({ FAKE_MOCHA: JSON.stringify(data), FAKE_EXIT: exit }, () =>
+        runNativeTests({ root, cwd: root, runner: "mocha" }),
+      );
+    const tests = [entry("s one"), entry("s one"), entry("s two"), entry("s three")];
+    const observed = (status: string, title: string) => ({
+      file: "test/a.js",
+      identity: JSON.stringify([title]),
+      status,
+      line: null,
+      assertions: null,
+    });
+    expect(
+      mocha(
+        {
+          tests,
+          passes: [entry("s one"), entry("s one")],
+          pending: [entry("s two")],
+          failures: [entry("s three")],
+        },
+        "1",
+      ),
+    ).toEqual({
+      tests: [
+        observed("passed", "s one"),
+        observed("passed", "s one"),
+        observed("skipped", "s two"),
+        observed("failed", "s three"),
+      ],
+      files: new Map([["test/a.js", 1]]),
+      fileErrors: new Set(),
+      failed: true,
+      exit: 1,
+    });
+    const hook = mocha(
+      {
+        tests: [entry("s one")],
+        passes: [entry("s one")],
+        pending: [],
+        failures: [entry('s "after each" hook for "one"')],
+      },
+      "1",
+    );
+    expect(hook).toMatchObject({ fileErrors: new Set(["test/a.js"]), failed: true });
+    expect(
+      mocha(
+        {
+          tests: [],
+          passes: [],
+          pending: [],
+          failures: [{ fullTitle: "root hook", currentRetry: 0, err: {} }],
+        },
+        "1",
+      ),
+    ).toEqual({
+      reason: "a mocha run started by the project's test command wrote an invalid report",
+    });
+    expect(
+      mocha({ tests: [entry("s one", 1)], passes: [entry("s one", 1)], pending: [], failures: [] }),
+    ).toEqual({ reason: "a mocha run started by the project's test command retried a test" });
   }, 60_000);
 
   it("keeps the command's output and witness evidence only when diagnostics are requested", () => {
