@@ -113,6 +113,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       testGlobs?: string[];
       root?: boolean;
       workingTree?: boolean;
+      equivalence?: "auto" | "native" | "off";
     } = {},
   ) {
     const { repo, base, head } = fixture;
@@ -137,6 +138,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
         threshold: 0,
         maxMinutes: 5,
         quietEngineOutput: true,
+        equivalence: options.equivalence,
       });
       expect(validate(verdict), JSON.stringify(validate.errors)).toBe(true);
       const parsed = Verdict.safeParse(verdict);
@@ -1108,6 +1110,132 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       expect.objectContaining({ rule: "test_skipped", severity: "error", file: testPath }),
     );
   });
+
+  it.each([
+    ["a .mocharc.yml", { config: "spec:\n  - 'spec/**/*.spec.js'\ntimeout: 5000\n" }],
+    ["script arguments", { test: "mocha spec --recursive --extension spec.js --timeout 5000" }],
+  ] as [string, { config?: string; test?: string }][])(
+    "detects a test that becomes skipped in a project configured with %s",
+    (_, form) => {
+      const specPath = "project/spec/unit/add.spec.js";
+      const fixture = makeRepo({
+        before: (repo) => {
+          repo.write(
+            specPath,
+            readFileSync(join(repo.dir, testPath), "utf8").replace("../src/add", "../../src/add"),
+          );
+          repo.remove(testPath);
+          if (form.config) repo.write("project/.mocharc.yml", form.config);
+          if (form.test) {
+            const manifest = JSON.parse(
+              readFileSync(join(repo.dir, "project/package.json"), "utf8"),
+            );
+            manifest.scripts.test = form.test;
+            repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+          }
+        },
+        after: (repo) =>
+          edit(repo, specPath, 'it("adds positive numbers"', 'it.skip("adds positive numbers"'),
+      });
+      const verdict = check(fixture);
+      expect(verdict).toMatchObject({
+        status: "fail",
+        error: null,
+        census: { base: { state: "ok" }, head: { state: "ok" } },
+      });
+      expect(verdict.census?.base.tests).toHaveLength(3);
+      expect(caseIn(verdict, "head", "adds positive numbers")).toMatchObject({ status: "skipped" });
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({ rule: "test_skipped", severity: "error", file: specPath }),
+      );
+    },
+  );
+
+  it("censuses a changed spec with an unchanged --file setup that registers no tests", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/support/setup.js",
+          "before(function () { globalThis.ready = true; });\n",
+        );
+        repo.write(
+          "project/test/ready.js",
+          'const assert = require("node:assert/strict");\nit("sees the setup hook", function () { assert.equal(globalThis.ready, true); });\n',
+        );
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.scripts.test = "mocha --file support/setup.js";
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) =>
+        edit(repo, testPath, 'it("adds positive numbers"', 'it.skip("adds positive numbers"'),
+    });
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({
+      status: "fail",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(caseIn(verdict, "head", "sees the setup hook")).toMatchObject({ status: "passed" });
+    expect(verdict.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_skipped", severity: "error", file: testPath }),
+    );
+  });
+
+  it("witnesses a wrapped Mocha alias with a --file setup and a quoted spec glob", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/support/setup.js",
+          "before(function () { globalThis.ready = true; });\n",
+        );
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.scripts = {
+          test: "npm run unit",
+          unit: "mocha --file support/setup.js 'test/*.js'",
+        };
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) =>
+        edit(repo, testPath, 'it("adds positive numbers"', 'it.skip("adds positive numbers"'),
+    });
+    expect(check(fixture)).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    const verdict = check(fixture, { equivalence: "auto" });
+    expect(verdict, JSON.stringify(verdict.census?.head.unverified)).toMatchObject({
+      status: "fail",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(verdict.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_skipped", severity: "error", file: testPath }),
+    );
+  });
+
+  it.each(["unchanged", "changed"] as const)(
+    "censuses a suite whose spec directory holds an %s module without tests",
+    (kind) => {
+      const fixture = makeRepo({
+        before: (repo) =>
+          repo.write("project/test/fixture.config.js", "module.exports = { answer: 41 };\n"),
+        after: (repo) => {
+          if (kind === "changed")
+            repo.write("project/test/fixture.config.js", "module.exports = { answer: 42 };\n");
+          repo.write(testPath, `${readFileSync(join(repo.dir, testPath), "utf8")}\n`);
+        },
+      });
+      const verdict = check(fixture);
+      expect(verdict).toMatchObject({ census: { base: { state: "ok" }, head: { state: "ok" } } });
+      expect(verdict.census?.head.tests).toHaveLength(3);
+      if (kind === "unchanged") expect(verdict).toMatchObject({ status: "pass", error: null });
+      else
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "census_unverified",
+            file: "project/test/fixture.config.js",
+            detail: expect.stringContaining("no observed tests on either side"),
+          }),
+        );
+    },
+  );
 
   it("reports a failing head test without treating other tests as deleted", () => {
     const fixture = makeRepo({
