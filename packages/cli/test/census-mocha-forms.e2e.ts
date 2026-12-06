@@ -80,12 +80,30 @@ const FORMS: { name: string; test: string; files: Files; manifest?: object; fail
     },
   },
   {
+    name: "a --file that registers its own test",
+    test: "mocha --file support/setup.js",
+    files: {
+      "support/setup.js": `${ADD}before(function () { globalThis.ready = true; });\nit("setup sentinel", function () {});\n`,
+      "test/a.js": `${ADD}it("sees setup", function () { assert.equal(globalThis.ready, true); });\n`,
+    },
+  },
+  {
+    name: "Mocha's precedence between .mocharc.yml and .mocharc.json",
+    test: "mocha",
+    files: {
+      ".mocharc.yml": "spec: 'yaml/*.js'\n",
+      ".mocharc.json": '{"spec": "json/*.js"}\n',
+      "yaml/a.js": suite("yaml wins"),
+      "json/a.js": suite("not selected"),
+    },
+  },
+  {
     name: "--check-leaks with a failing test",
     test: "mocha --check-leaks",
     failed: true,
     files: {
-      "test/a.js": `${ADD}it("fails", function () { assert.equal(1, 2); });
-it("passes", function () {});
+      "test/a.js": `${ADD}it("fails", () => { assert.equal(1, 2); });
+it("passes", () => {});
 `,
     },
   },
@@ -222,11 +240,7 @@ describe.each(VERSIONS)(
       const dir = project(test, files, manifest);
       const selected = listMochaFiles({ root: dir, cwd: dir, files: [] });
       expect(selected.some((file) => file.includes("not selected"))).toBe(false);
-      const run = runMochaCensus({
-        root: dir,
-        cwd: dir,
-        files: selected.filter((file) => !file.endsWith("setup.js")),
-      });
+      const run = runMochaCensus({ root: dir, cwd: dir, files: selected });
       expect(run).toMatchObject({
         state: failed ? "failed" : "ok",
         reason: failed ? "Mocha tests failed" : null,
@@ -240,6 +254,49 @@ describe.each(VERSIONS)(
       expect(census).toEqual(nativeRun(dir, script.args ?? []));
       expect(run.tests.every((item) => !item.name.includes("not selected"))).toBe(true);
     });
+
+    it("validates an absolute --config at the path Mocha reads", () => {
+      const dir = project("mocha", {
+        "conf/options.json": '{"spec": "checks/*.js"}\n',
+        "checks/a.js": suite("absolute"),
+      });
+      const inside = join(dir, "conf/options.json").split("\\").join("/");
+      write(dir, {
+        "package.json": JSON.stringify({
+          private: true,
+          scripts: { test: `mocha --config "${inside}"` },
+        }),
+      });
+      const files = listMochaFiles({ root: dir, cwd: dir, files: [] });
+      expect(files).toEqual(["checks/a.js"]);
+      const outside = mkdtempSync(join(tmpdir(), "sniff-mocha-outside-"));
+      made.push(outside);
+      write(outside, { "options.json": '{"spec": "checks/*.js"}\n' });
+      const path = join(outside, "options.json").split("\\").join("/");
+      write(dir, {
+        "package.json": JSON.stringify({
+          private: true,
+          scripts: { test: `mocha --config "${path}"` },
+        }),
+      });
+      expect(() => listMochaFiles({ root: dir, cwd: dir, files: [] })).toThrow(
+        /outside the repository/,
+      );
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "refuses a static config symlinked outside the repository",
+      () => {
+        const outside = mkdtempSync(join(tmpdir(), "sniff-mocha-outside-"));
+        made.push(outside);
+        write(outside, { "rc.json": '{"spec": "test"}\n' });
+        const dir = project("mocha", { "test/a.js": suite("linked") });
+        symlinkSync(join(outside, "rc.json"), join(dir, ".mocharc.json"));
+        expect(() => listMochaFiles({ root: dir, cwd: dir, files: [] })).toThrow(
+          /outside the repository/,
+        );
+      },
+    );
 
     it("treats a --check-leaks leak, which Mocha reports as a pass and a failure, as unverified", () => {
       const dir = project("mocha --check-leaks", {

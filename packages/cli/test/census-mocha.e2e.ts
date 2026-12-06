@@ -1149,6 +1149,54 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     },
   );
 
+  it("censuses a changed spec with an unchanged --file setup that registers no tests", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/support/setup.js",
+          "before(function () { globalThis.ready = true; });\n",
+        );
+        repo.write(
+          "project/test/ready.js",
+          'const assert = require("node:assert/strict");\nit("sees the setup hook", function () { assert.equal(globalThis.ready, true); });\n',
+        );
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.scripts.test = "mocha --file support/setup.js";
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) =>
+        edit(repo, testPath, 'it("adds positive numbers"', 'it.skip("adds positive numbers"'),
+    });
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({
+      status: "fail",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(caseIn(verdict, "head", "sees the setup hook")).toMatchObject({ status: "passed" });
+    expect(verdict.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_skipped", severity: "error", file: testPath }),
+    );
+  });
+
+  it("censuses a suite whose spec directory holds a changed module without tests", () => {
+    const fixture = makeRepo({
+      before: (repo) =>
+        repo.write("project/test/fixture.config.js", "module.exports = { answer: 41 };\n"),
+      after: (repo) => {
+        repo.write("project/test/fixture.config.js", "module.exports = { answer: 42 };\n");
+        repo.write(testPath, `${readFileSync(join(repo.dir, testPath), "utf8")}\n`);
+      },
+    });
+    const verdict = check(fixture);
+    expect(verdict).toMatchObject({
+      status: "pass",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
+    expect(verdict.census?.head.tests).toHaveLength(3);
+  });
+
   it("reports a failing head test without treating other tests as deleted", () => {
     const fixture = makeRepo({
       after: (repo) =>
