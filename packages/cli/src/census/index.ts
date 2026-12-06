@@ -917,16 +917,16 @@ function runSide(
           ? (run as CensusRun & { consideredFiles?: string[] }).consideredFiles
           : group.files;
       for (const file of observed ?? []) consideredFiles.add(file);
-      if (
-        equivalence !== "off" &&
-        group.runner !== "pytest" &&
-        run.state !== "unverified" &&
-        projectTestScript(group.cwd, group.runner, equivalence).witness
-      ) {
+      const script =
+        equivalence !== "off" && group.runner !== "pytest" && run.state !== "unverified"
+          ? projectTestScript(group.cwd, group.runner, equivalence)
+          : undefined;
+      if (script?.witness && group.runner !== "pytest") {
         witnesses.push({
           runner: group.runner,
           cwd: group.cwd,
           files: group.files,
+          requires: script.requires,
           tests:
             group.runner === "mocha"
               ? run.tests.map((test) => ({
@@ -1031,6 +1031,7 @@ type Witness = {
   runner: "vitest" | "jest" | "mocha";
   cwd: string;
   files: string[];
+  requires?: string[];
   tests: AnyCensusCase[];
 };
 
@@ -1077,8 +1078,10 @@ export function witnessSides(
         budget,
         diagnostics: directory,
       });
-      const reason =
+      let reason =
         "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
+      if (reason && group.requires?.length)
+        reason = `${reason}; the test script loads ${group.requires.map((module) => `\`${module}\``).join(", ")} with Mocha's --require, which Sniff's census does not load`;
       if (directory)
         keepDiagnostic(join(directory, "result.json"), {
           side: label,

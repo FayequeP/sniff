@@ -518,6 +518,36 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
     });
   }, 60_000);
 
+  it("keeps only expected, regular, size-limited files from the witness directory", () => {
+    const root = project("29.7.0", "node extra.cjs && node node_modules/jest/bin/jest.js");
+    const secret = path.join(temp("sniff-witness-secret-"), "secret.txt");
+    writeFileSync(secret, "secret\n");
+    writeFileSync(
+      path.join(root, "extra.cjs"),
+      [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        "const dir = process.env.SNIFF_WITNESS_DIR;",
+        'fs.writeFileSync(path.join(dir, "notes.txt"), "unexpected");',
+        'fs.writeFileSync(path.join(dir, "jest-1.json"), Buffer.alloc(16 * 1024 * 1024 + 1));',
+        `if (process.platform !== "win32") fs.symlinkSync(${JSON.stringify(secret)}, path.join(dir, "jest-2.json"));`,
+        'fs.mkdirSync(path.join(dir, "jest-3.json"));',
+        "",
+      ].join("\n"),
+    );
+    const diagnostics = path.join(temp("sniff-witness-diagnostics-"), "run");
+    const result = withEnv({ FAKE_TESTS: "[]", FAKE_EXIT: "0" }, () =>
+      runNativeTests({ root, cwd: root, runner: "jest", diagnostics }),
+    );
+    expect(result).toEqual({
+      reason: "the witness directory holds a report Sniff did not request",
+    });
+    expect(readdirSync(path.join(diagnostics, "witness")).sort()).toEqual([
+      expect.stringMatching(/^jest-\d{2,}\.json$/),
+      "witness.log",
+    ]);
+  }, 60_000);
+
   it("runs pnpm without its pre-run dependency install", () => {
     const root = project();
     rmSync(path.join(root, "package-lock.json"));
@@ -705,9 +735,41 @@ describe("witnessed test scripts", () => {
     [{ test: "npx jest" }],
     [{ test: "npm exec -- jest" }],
     [{ test: "node ./build.cjs && jest" }],
+    [{ test: "c8 mocha" }],
+    [{ test: "c8 --reporter=lcov -r text --all --lines 90 mocha" }],
+    [{ test: "c8 --check-coverage true jest --ci" }],
+    [{ test: "nyc --reporter=html --require @babel/register vitest run" }],
+    [{ test: "nyc -s -a --no-clean mocha" }],
+    [{ test: "nyc npm run unit", unit: "jest" }],
+    [{ test: "vitest run && c8 report" }],
+    [{ test: "mocha --require ./setup.cjs" }],
   ])("witnesses %j", (scripts) => {
     expect(resolve(scripts, "off")).toHaveProperty("reason");
     expect(resolve(scripts, "auto")).toMatchObject({ witness: true });
+  });
+
+  it("finds the command a coverage wrapper runs and the modules Mocha requires", () => {
+    expect(resolve({ test: "c8 -r lcov jest --ci" }, "auto")).toEqual({
+      runner: "jest",
+      ci: true,
+      projects: [],
+      witness: true,
+    });
+    expect(
+      resolve({ test: "nyc -r text mocha -r ts-node/register --require=./setup.cjs" }, "auto"),
+    ).toEqual({
+      runner: "mocha",
+      projects: [],
+      requires: ["ts-node/register", "./setup.cjs"],
+      witness: true,
+    });
+    expect(resolve({ test: "mocha -r ./setup.cjs" }, "off")).toEqual({
+      reason: "The test script passes `-r` to mocha, which Sniff cannot preserve.",
+    });
+    expect(resolve({ test: "c8 mocha" }, "off")).toEqual({
+      reason:
+        "The test script runs `c8 mocha`, which Sniff cannot classify as a test run or a non-test step.",
+    });
   });
 
   it("returns the census leaf's options", () => {
@@ -744,6 +806,16 @@ describe("witnessed test scripts", () => {
       "runs no Vitest, Jest or Mocha command that Sniff can identify",
     ],
     [{ test: "npm run missing" }, "runs the script `missing`, which is not defined"],
+    [
+      { test: "c8 -r mocha mocha" },
+      "runs `c8 -r mocha mocha`, whose command Sniff cannot tell from c8's options",
+    ],
+    [{ test: "nyc -sa mocha" }, "passes `-sa` to nyc, which Sniff cannot interpret"],
+    [{ test: "c8 --reporter" }, "passes `--reporter` to c8 without a value"],
+    [{ test: "nyc --all" }, "runs `nyc` without a command"],
+    [{ test: "c8 report" }, "runs no Vitest, Jest or Mocha command that Sniff can identify"],
+    [{ test: "c8 -- mocha" }, "forwards arguments through `c8`"],
+    [{ test: "c8 pnpm -r test" }, "runs `pnpm -r test` in another package or directory"],
     [
       { test: "jest && yarn jest --config b.js", pretest: "yarn build", build: "tsup" },
       "runs the test runner more than once",
