@@ -942,7 +942,8 @@ function compareNative(files, census, native) {
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   const missing = files.filter((file) => {
     const count = native.files.get(file) ?? 0;
-    return count !== 1 && !(count === 0 && !census.some((test) => test.file === file));
+    if (count === 1) return false;
+    return !(count === 0 && native.loaded?.get(file) === 1 && !census.some((test) => test.file === file));
   });
   if (missing.length)
     return `the project's test command did not run ${plural(missing.length, "selected test file")} exactly once under Sniff's observation (${missing.join(", ")})`;
@@ -1449,15 +1450,17 @@ var Refusal = class extends Error {
 var refuse = (message) => {
   throw new Refusal(message);
 };
-var globbed = /* @__PURE__ */ new Set();
+var globTokens = /* @__PURE__ */ new WeakMap();
+var globSteps = /* @__PURE__ */ new WeakSet();
 function tokenizeScript(script) {
   const tokens = [];
+  const globs = /* @__PURE__ */ new Set();
   let current = "";
   let started = false;
   let glob = false;
   const push = () => {
     tokens.push(current);
-    if (glob) globbed.add(current);
+    if (glob) globs.add(tokens.length - 1);
     glob = false;
   };
   for (let index = 0; index < script.length; index++) {
@@ -1489,13 +1492,19 @@ function tokenizeScript(script) {
     }
   }
   if (started) push();
+  globTokens.set(tokens, globs);
   return tokens;
 }
 function steps(tokens) {
+  const globs = globTokens.get(tokens);
   const result = [[]];
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
     if (token === "&&") result.push([]);
-    else result.at(-1)?.push(token);
+    else {
+      const step = result.at(-1);
+      step.push(token);
+      if (globs?.has(index)) globSteps.add(step);
+    }
   }
   if (result.some((step) => step.length === 0)) refuse("has an empty command");
   return result;
@@ -1519,15 +1528,15 @@ function classify(step) {
   const known = runner || TOOLS.has(name) || name === "vite";
   if (known && command.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(command))
     refuse(`runs \`${command}\` by path, which Sniff cannot verify is the installed ${name}`);
-  if (runner) return { runner: name, args };
+  if (runner) return { runner: name, args, glob: globSteps.has(step) };
   if (TOOLS.has(name) || name === "vite" && args[0] === "build") return { tool: step.join(" ") };
   return refuse(
     `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`
   );
 }
-function options(runner, args) {
+function options(runner, args, glob = false) {
   if (runner === "mocha") {
-    if (args.some((arg) => globbed.has(arg)))
+    if (glob)
       refuse(
         "passes an unquoted glob to mocha, which shells expand differently; quote it so Mocha expands it"
       );
@@ -1576,7 +1585,6 @@ function options(runner, args) {
   return script;
 }
 function resolveTestScript(scripts, equivalence = "off") {
-  globbed.clear();
   const modeled = resolveModeledScript(scripts);
   if (equivalence === "off" || modeled === void 0) return modeled;
   if (!("reason" in modeled))
@@ -1646,7 +1654,11 @@ function expandScript(scripts, name, stack) {
   return leaves;
 }
 function expandStep(scripts, step, stack) {
-  const tokens = [...step];
+  const part = (items) => {
+    if (globSteps.has(step)) globSteps.add(items);
+    return items;
+  };
+  const tokens = part([...step]);
   while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
@@ -1666,9 +1678,9 @@ function expandStep(scripts, step, stack) {
     const index = rest.findIndex((arg) => !arg.startsWith("-"));
     if (index < 0 || rest.slice(0, index).some((arg) => !["--no-install", "--yes", "-y", "--no", "--"].includes(arg)))
       refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
-    return expandStep(scripts, rest.slice(index), stack);
+    return expandStep(scripts, part(rest.slice(index)), stack);
   };
-  if (name === "cross-env") return expandStep(scripts, args, stack);
+  if (name === "cross-env") return expandStep(scripts, part(args), stack);
   if (["npx", "pnpx", "bunx"].includes(name)) return bin(args);
   if (name === "nr") return named(args);
   if (["run-s", "run-p", "npm-run-all", "npm-run-all2"].includes(name)) {
@@ -1687,7 +1699,7 @@ function expandStep(scripts, step, stack) {
     if (sub === "exec" || name === "npm" && sub === "x") return bin(rest);
     if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
       if (typeof scripts[sub] === "string") return named([sub, ...rest]);
-      return expandStep(scripts, [sub, ...rest], stack);
+      return expandStep(scripts, part([sub, ...rest]), stack);
     }
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
@@ -1712,7 +1724,7 @@ function resolveWitnessedScript(scripts) {
     }
     if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves;
-    return { ...options(leaf.runner, leaf.args), witness: true };
+    return { ...options(leaf.runner, leaf.args, leaf.glob), witness: true };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -1740,7 +1752,7 @@ function resolveModeledScript(scripts) {
     const leaf = leaves[index];
     if (leaves.slice(index + 1).some((step) => "runner" in step))
       refuse("runs the test runner more than once");
-    return options(leaf.runner, leaf.args);
+    return options(leaf.runner, leaf.args, leaf.glob);
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -2367,6 +2379,7 @@ var mochaReport = external_exports.object({
   focused: external_exports.array(
     external_exports.object({ file: external_exports.string(), name: external_exports.string(), identity: external_exports.string(), line: external_exports.null() })
   ),
+  loaded: external_exports.array(external_exports.string()),
   mutationSafe: external_exports.boolean(),
   state: external_exports.enum(["ok", "failed", "unverified"]),
   reason: external_exports.string().nullable()
@@ -2444,7 +2457,7 @@ function configFiles(root, cwd, explicit, budget, originRoot) {
     }
     if (dir === dirname3(dir)) break;
   }
-  if (!originRoot) return found;
+  if (found || !originRoot) return found;
   for (let dir = dirname3(realpathSync4(originRoot)); ; dir = dirname3(dir)) {
     budget?.check();
     if ([...CONFIGS, ".mocharc.mjs"].some((name) => present(join4(dir, name))) || present(join4(dir, "mocha.opts")))
@@ -2678,8 +2691,12 @@ function runMochaCensus(request) {
     if (report.data.tests.some((test) => !wanted.has(test.file)) || report.data.focused.some((focus) => !allFiles.has(focus.file))) {
       return unverified3("Mocha returned invalid file evidence");
     }
+    const { loaded, ...run2 } = report.data;
+    if (run2.state !== "unverified" && (loaded.length !== selected.files.length || selected.files.some((file) => loaded.filter((item) => item === file).length !== 1))) {
+      return unverified3("Mocha did not confirm loading every selected file exactly once");
+    }
     return {
-      ...report.data,
+      ...run2,
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
@@ -2775,7 +2792,8 @@ var logLine = external_exports.union([
     version: external_exports.string(),
     report: external_exports.string().nullable()
   }),
-  external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() })
+  external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() }),
+  external_exports.object({ event: external_exports.literal("files"), pid: external_exports.number().int(), files: external_exports.array(external_exports.string()) })
 ]);
 var Retried = class extends Error {
 };
@@ -2922,10 +2940,13 @@ function collect(request, directory, exit) {
   const lines = existsSync6(logPath) ? readFileSync7(logPath, "utf8").split("\n").filter(Boolean) : [];
   const starts = /* @__PURE__ */ new Map();
   const exits = /* @__PURE__ */ new Map();
+  const loads = /* @__PURE__ */ new Map();
   for (const line of lines) {
     const parsed = logLine.safeParse(JSON.parse(line));
     if (!parsed.success) return { reason: "the witness log is invalid" };
     if (parsed.data.event === "start") starts.set(parsed.data.pid, parsed.data);
+    else if (parsed.data.event === "files")
+      loads.set(parsed.data.pid, [...loads.get(parsed.data.pid) ?? [], ...parsed.data.files]);
     else exits.set(parsed.data.pid, parsed.data.code);
   }
   const known = new Set([...starts.values()].map((start) => start.report));
@@ -2966,6 +2987,13 @@ function collect(request, directory, exit) {
       };
     }
     let runFailed = false;
+    if (start.runner === "mocha" && request.runner === "mocha")
+      for (const file of loads.get(start.pid) ?? []) {
+        const relative7 = relativeFile(roots, file);
+        if (!relative7) continue;
+        observation.loaded ??= /* @__PURE__ */ new Map();
+        observation.loaded.set(relative7, (observation.loaded.get(relative7) ?? 0) + 1);
+      }
     for (const file of data) {
       const relative7 = relativeFile(roots, file.name);
       if (file.loadError) runFailed = true;
