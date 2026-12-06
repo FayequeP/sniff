@@ -47,6 +47,11 @@ const fs = require("node:fs");
 const flag = "--reporter-option=output=";
 const out = process.argv.find((arg) => arg.startsWith(flag));
 if (out) fs.writeFileSync(out.slice(flag.length), process.env.FAKE_MOCHA || "{}");
+if (process.env.FAKE_LOG)
+  fs.appendFileSync(
+    require("node:path").join(process.env.SNIFF_WITNESS_DIR, "witness.log"),
+    process.env.FAKE_LOG.replace("PID", process.pid) + "\\n",
+  );
 process.stdout.write(JSON.stringify(process.argv.slice(2)));
 process.exit(Number(process.env.FAKE_EXIT || 0));
 `;
@@ -427,6 +432,23 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
     }
   }, 60_000);
 
+  it("refuses a Mocha run whose load batch was rejected", () => {
+    const root = mochaProject();
+    const empty = { tests: [], passes: [], pending: [], failures: [] };
+    expect(
+      withEnv(
+        {
+          FAKE_MOCHA: JSON.stringify(empty),
+          FAKE_EXIT: "1",
+          FAKE_LOG: JSON.stringify({ event: "load-error", pid: "PID" }).replace('"PID"', "PID"),
+        },
+        () => runNativeTests({ root, cwd: root, runner: "mocha" }),
+      ),
+    ).toEqual({
+      reason: "a mocha run started by the project's test command could not load its test files",
+    });
+  }, 60_000);
+
   it("reads Mocha's JSON report and treats hook failures as file errors", () => {
     const root = mochaProject();
     const file = path.join(root, "test", "a.js");
@@ -608,6 +630,34 @@ describe("native comparison", () => {
     expect(compareNative(["a.test.js"], failing, observed(failing))).toBeNull();
   });
 
+  it("accepts a test-free Mocha file only with native evidence that it loaded exactly once", () => {
+    const ours = [census("passed")];
+    const files = ["setup.js", "a.test.js"];
+    const missing = "did not run 1 selected test file exactly once";
+    expect(compareNative(files, ours, observed(ours))).toContain(missing);
+    for (const count of [0, 2])
+      expect(
+        compareNative(files, ours, observed(ours, { loaded: new Map([["setup.js", count]]) })),
+      ).toContain(missing);
+    expect(
+      compareNative(files, ours, observed(ours, { loaded: new Map([["setup.js", 1]]) })),
+    ).toBeNull();
+    expect(
+      compareNative(
+        ["setup.js", "a.test.js"],
+        ours,
+        observed([...ours, { ...census("passed"), file: "setup.js" }], {
+          files: new Map([
+            ["a.test.js", 1],
+            ["setup.js", 1],
+          ]),
+        }),
+      ),
+    ).toBe(
+      "1 test in setup.js ran differently under the project's test command than in Sniff's census",
+    );
+  });
+
   it("refuses status, line and count differences", () => {
     expect(compareNative(["a.test.js"], [census("passed")], observed([census("skipped")]))).toBe(
       "1 test in a.test.js ran differently under the project's test command than in Sniff's census",
@@ -752,7 +802,6 @@ describe("witnessed test scripts", () => {
     [{ test: "nyc -s -a --no-clean mocha" }],
     [{ test: "nyc npm run unit", unit: "jest" }],
     [{ test: "vitest run && c8 report" }],
-    [{ test: "mocha --require ./setup.cjs" }],
     [{ test: "c8 npm exec -- mocha" }],
     [{ test: "npm exec --yes -- mocha" }],
     [{ test: "npx -y mocha" }],
@@ -761,6 +810,41 @@ describe("witnessed test scripts", () => {
   ])("witnesses %j", (scripts) => {
     expect(resolve(scripts, "off")).toHaveProperty("reason");
     expect(resolve(scripts, "auto")).toMatchObject({ witness: true });
+  });
+
+  it("moves only command-line --require out of the Mocha arguments the census resolves", () => {
+    expect(
+      resolve(
+        {
+          test: "c8 npx mocha --config .mocharc.yml -r ./setup.cjs --file test/setup.js 'test/**/*.spec.js'",
+        },
+        "auto",
+      ),
+    ).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["--config", ".mocharc.yml", "--file", "test/setup.js", "test/**/*.spec.js"],
+      requires: ["./setup.cjs"],
+      witness: true,
+    });
+    for (const [test, args] of [
+      ["mocha -r=./setup.cjs", ["-r=./setup.cjs"]],
+      ["mocha -r -x", ["-r", "-x"]],
+      ["mocha -- -r ./setup.cjs", ["--", "-r", "./setup.cjs"]],
+    ] as const)
+      expect(resolve({ test }, "auto")).toEqual({ runner: "mocha", projects: [], args });
+  });
+
+  it.each([
+    "c8 mocha test/*.js",
+    "nyc npx mocha -r ./setup.cjs test/*.js",
+    "cross-env TZ=UTC npm exec -- mocha test/*.js",
+    "yarn exec mocha test/*.js",
+  ])("keeps refusing the unquoted glob in `%s` through launchers", (test) => {
+    expect(resolve({ test }, "auto")).toEqual({
+      reason:
+        "The test script passes an unquoted glob to mocha, which shells expand differently; quote it so Mocha expands it.",
+    });
   });
 
   it("finds the command a coverage wrapper runs and the modules Mocha requires", () => {
@@ -775,6 +859,7 @@ describe("witnessed test scripts", () => {
     ).toEqual({
       runner: "mocha",
       projects: [],
+      args: [],
       requires: ["ts-node/register", "./setup.cjs"],
       witness: true,
     });
@@ -782,11 +867,28 @@ describe("witnessed test scripts", () => {
       expect(resolve({ test }, "auto")).toEqual({
         runner: "mocha",
         projects: [],
+        args: [],
         requires: ["./setup.cjs"],
         witness: true,
       });
     expect(resolve({ test: "mocha -r ./setup.cjs" }, "off")).toEqual({
-      reason: "The test script passes `-r` to mocha, which Sniff cannot preserve.",
+      runner: "mocha",
+      projects: [],
+      args: ["-r", "./setup.cjs"],
+    });
+    expect(resolve({ test: "mocha --require ./setup.cjs" }, "auto")).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: [],
+      requires: ["./setup.cjs"],
+      witness: true,
+    });
+    expect(resolve({ test: "mocha --require ./setup.cjs" }, "native")).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: [],
+      requires: ["./setup.cjs"],
+      witness: true,
     });
     expect(resolve({ test: "c8 mocha" }, "off")).toEqual({
       reason:
@@ -811,6 +913,7 @@ describe("witnessed test scripts", () => {
         expect(resolve({ test: `${launcher} mocha ${flag} ./setup.cjs` }, "auto")).toEqual({
           runner: "mocha",
           projects: [],
+          args: [],
           requires: ["./setup.cjs"],
           witness: true,
         });
@@ -862,6 +965,7 @@ describe("witnessed test scripts", () => {
       expect(at(root, { test: "yarnpkg mocha -r ./setup.cjs" })).toEqual({
         runner: "mocha",
         projects: [],
+        args: [],
         requires: ["./setup.cjs"],
         witness: true,
       });

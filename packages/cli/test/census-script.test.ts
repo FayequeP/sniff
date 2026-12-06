@@ -107,4 +107,73 @@ describe("test script classifier", () => {
   ])("refuses lifecycle hooks around the test script: %j", (scripts, reason) => {
     expect(reasonOf(resolveTestScript(scripts))).toContain(reason);
   });
+
+  it("keeps Mocha's arguments for Mocha to resolve", () => {
+    expect(resolve("mocha")).toEqual({ runner: "mocha", projects: [], args: [] });
+    expect(resolve('mocha "test/**/*.spec.js" --recursive --timeout 20000 && eslint .')).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["test/**/*.spec.js", "--recursive", "--timeout", "20000"],
+    });
+  });
+
+  it("refuses an unquoted Mocha glob wherever the runner leaf comes from", () => {
+    const glob = "passes an unquoted glob to mocha";
+    expect(reasonOf(resolve("mocha test/*.js"))).toContain(glob);
+    expect(
+      reasonOf(resolveTestScript({ test: "npm run unit", unit: "mocha test/*.js" }, "auto")),
+    ).toContain(glob);
+    expect(
+      resolveTestScript(
+        { test: "npm run unit", unit: "mocha --file support/setup.js 'test/*.js'" },
+        "auto",
+      ),
+    ).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["--file", "support/setup.js", "test/*.js"],
+      witness: true,
+    });
+    for (const unit of [
+      "npx mocha test/*.js",
+      "cross-env CI=1 mocha test/*.js",
+      "NODE_ENV=test mocha test/*.js",
+    ])
+      expect(reasonOf(resolveTestScript({ test: "npm run unit", unit }, "auto"))).toContain(glob);
+    for (const unit of [
+      "LABEL=report* mocha 'test/*.js'",
+      "FOO='a*' mocha 'test/*.js'",
+      "cross-env LABEL=x* mocha 'test/*.js'",
+      "LABEL=x* npx mocha 'test/*.js'",
+    ])
+      expect(resolveTestScript({ test: "npm run unit", unit }, "auto")).toEqual({
+        runner: "mocha",
+        projects: [],
+        args: ["test/*.js"],
+        witness: true,
+      });
+    expect(
+      reasonOf(
+        resolveTestScript({ test: "npm run unit", unit: "LABEL=x* mocha test/*.js" }, "auto"),
+      ),
+    ).toContain(glob);
+  });
+
+  it("tracks quote state per command, not per text", () => {
+    expect(resolve("mocha 'test/*.js' && eslint test/*.js")).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["test/*.js"],
+    });
+    expect(
+      resolveTestScript(
+        {
+          test: "npm run unit && npm run lint",
+          unit: "mocha 'test/*.js'",
+          lint: "eslint test/*.js",
+        },
+        "auto",
+      ),
+    ).toMatchObject({ runner: "mocha", args: ["test/*.js"], witness: true });
+  });
 });

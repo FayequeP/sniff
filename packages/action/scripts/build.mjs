@@ -50,6 +50,11 @@ writeFileSync(
   thirdPartyNotices([wrapper.metafile, shared.metafile]),
 );
 writeFileSync(`${dist}/census/vitest-driver.mjs`, 'import "./vitest-driver.js";\n');
-for (const file of ["sniff_pyscan.py", "sniff_mutmut.py", "sniff_census.py"]) {
+for (const file of [
+  "sniff_pyscan.py",
+  "sniff_mutmut.py",
+  "sniff_census.py",
+  "sniff_census_child.py",
+]) {
   cpSync(`${cli}/py/${file}`, `${dist}/py/${file}`);
 }
