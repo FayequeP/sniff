@@ -11,6 +11,7 @@ import { dirname as dirname2, resolve as resolve2 } from "node:path";
 import { fileURLToPath, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // ../cli/census/vitest-isolated.mjs
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -29,14 +30,37 @@ function localConfig(root, config) {
   const specifier = posix.normalize(config.replaceAll("\\", "/"));
   if (isAbsolute(config) || specifier === ".." || specifier.startsWith("../"))
     return resolve(root, config);
-  const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-  for (let directory = root; ; directory = dirname(directory)) {
-    const manifest = join(directory, "package.json");
-    if (existsSync(join(directory, "node_modules", name)) || existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).name === name)
-      throw new Error("Vitest package config specifiers are not supported");
-    if (dirname(directory) === directory) return resolve(root, config);
-  }
+  const lookup = spawnSync(
+    process.execPath,
+    ["--experimental-import-meta-resolve", "--input-type=module", "-e", packageLookup],
+    {
+      encoding: "utf8",
+      env: { ...process.env, NODE_OPTIONS: "" },
+      input: JSON.stringify([
+        specifier,
+        pathToFileURL(root).href,
+        pathToFileURL(join(root, "_index.js")).href
+      ])
+    }
+  );
+  if (lookup.error || lookup.status !== 0) problem();
+  if (lookup.stdout) throw new Error("Vitest package config specifiers are not supported");
+  return resolve(root, config);
 }
+var packageLookup = `import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+const [specifier, ...parents] = JSON.parse(readFileSync(0, "utf8"));
+const candidates = [specifier, ...[".mjs", ".cjs", ".js", ".json"].flatMap((ext) => [specifier + ext, specifier + "/index" + ext])];
+for (const parent of parents)
+  for (const candidate of candidates) {
+    try {
+      const url = import.meta.resolve(candidate, parent);
+      if (url.startsWith("file:") && existsSync(fileURLToPath(url))) {
+        process.stdout.write(url);
+        process.exit(0);
+      }
+    } catch {}
+  }`;
 function configFile(viteOptions, cliOptions) {
   const files = ["vitest.config", "vite.config"].flatMap(
     (name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`)
