@@ -43,6 +43,9 @@ inputs:
   concurrency:
     description: Optional positive integer limiting engine workers
     required: false
+  equivalence:
+    description: auto also runs the project's test script when it is not a bare runner command and trusts the census only if both agree; native does so for every script; off trusts bare runner commands only
+    default: "off"
   token:
     description: GitHub App installation token with checks write permission
     default: ${{ github.token }}

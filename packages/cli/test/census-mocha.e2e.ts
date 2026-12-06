@@ -113,6 +113,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       testGlobs?: string[];
       root?: boolean;
       workingTree?: boolean;
+      equivalence?: "auto" | "native" | "off";
     } = {},
   ) {
     const { repo, base, head } = fixture;
@@ -137,6 +138,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
         threshold: 0,
         maxMinutes: 5,
         quietEngineOutput: true,
+        equivalence: options.equivalence,
       });
       expect(validate(verdict), JSON.stringify(validate.errors)).toBe(true);
       const parsed = Verdict.safeParse(verdict);
@@ -1174,6 +1176,35 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
       census: { base: { state: "ok" }, head: { state: "ok" } },
     });
     expect(caseIn(verdict, "head", "sees the setup hook")).toMatchObject({ status: "passed" });
+    expect(verdict.weakening).toContainEqual(
+      expect.objectContaining({ rule: "test_skipped", severity: "error", file: testPath }),
+    );
+  });
+
+  it("witnesses a wrapped Mocha alias with a --file setup and a quoted spec glob", () => {
+    const fixture = makeRepo({
+      before: (repo) => {
+        repo.write(
+          "project/support/setup.js",
+          "before(function () { globalThis.ready = true; });\n",
+        );
+        const manifest = JSON.parse(readFileSync(join(repo.dir, "project/package.json"), "utf8"));
+        manifest.scripts = {
+          test: "npm run unit",
+          unit: "mocha --file support/setup.js 'test/*.js'",
+        };
+        repo.write("project/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+      after: (repo) =>
+        edit(repo, testPath, 'it("adds positive numbers"', 'it.skip("adds positive numbers"'),
+    });
+    expect(check(fixture)).toMatchObject({ status: "error", error: { code: "census_unverified" } });
+    const verdict = check(fixture, { equivalence: "auto" });
+    expect(verdict).toMatchObject({
+      status: "fail",
+      error: null,
+      census: { base: { state: "ok" }, head: { state: "ok" } },
+    });
     expect(verdict.weakening).toContainEqual(
       expect.objectContaining({ rule: "test_skipped", severity: "error", file: testPath }),
     );

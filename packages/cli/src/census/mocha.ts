@@ -65,17 +65,6 @@ const selectionReport = z.union([
   }),
 ]);
 
-function unquotedGlob(script: string): boolean {
-  let quote: string | undefined;
-  for (const char of script) {
-    if (quote) {
-      if (char === quote) quote = undefined;
-    } else if (char === "'" || char === '"') quote = char;
-    else if (/[*?[\]{}~]/.test(char)) return true;
-  }
-  return false;
-}
-
 function staticConfig(root: string, file: string): void {
   let real: string;
   try {
@@ -144,10 +133,11 @@ function configFiles(
   return found;
 }
 
-function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: string) {
+function selection(request: CensusRequest) {
+  const { budget, originRoot } = request;
   budget?.check();
-  root = realpathSync(root);
-  cwd = realpathSync(cwd);
+  const root = realpathSync(request.root);
+  const cwd = realpathSync(request.cwd);
   if (!inside(root, cwd)) throw new Error("Mocha project directory is outside the repository");
   if (process.env.MOCHA_OPTIONS?.trim())
     throw new Error("Mocha environment options cannot be verified");
@@ -159,19 +149,17 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
       scripts: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(JSON.parse(readFileSync(manifestPath, "utf8")));
-  if (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined) {
+  const script = resolveTestScript(manifest.scripts, request.equivalence);
+  if (
+    !(script && "witness" in script && script.witness) &&
+    (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined)
+  ) {
     throw new Error("Mocha pretest or posttest scripts cannot be verified");
   }
-  const script = resolveTestScript(manifest.scripts);
   if (!script) throw new Error("The project has no Mocha test script");
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== "mocha")
     throw new Error(`The test script runs ${script.runner}, not mocha.`);
-  if (unquotedGlob(manifest.scripts?.test as string)) {
-    throw new Error(
-      "The Mocha test script has an unquoted glob, which shells expand differently; quote it so Mocha expands it",
-    );
-  }
   const args = script.args ?? [];
   const configured = configFiles(root, cwd, configArgs(root, cwd, args), budget, originRoot);
   let dependencyDir = cwd;
@@ -256,7 +244,7 @@ function driverPath(): string {
 }
 
 export function discoverMochaFiles(request: CensusRequest): string[] {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   const selected = new Set(files);
   return request.files.filter((file) => {
     const absolute = join(root, file);
@@ -268,7 +256,7 @@ export function discoverMochaFiles(request: CensusRequest): string[] {
 }
 
 export function listMochaFiles(request: CensusRequest): string[] {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   return files.map((file) => relative(root, file).split(sep).join("/"));
 }
 
@@ -276,12 +264,7 @@ export function verifyMochaMutationSelection(
   request: CensusRequest,
   { checkNested = true }: { checkNested?: boolean } = {},
 ): string[] {
-  const { root, files, plain } = selection(
-    request.root,
-    request.cwd,
-    request.budget,
-    request.originRoot,
-  );
+  const { root, files, plain } = selection(request);
   if (!plain) {
     throw new Error("Stryker mutation selection is verified only for Mocha's default discovery");
   }
@@ -350,7 +333,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
   let expired: BudgetExceeded | undefined;
   let selected: ReturnType<typeof selection>;
   try {
-    selected = selection(request.root, request.cwd, request.budget, request.originRoot);
+    selected = selection(request);
   } catch (error) {
     if (error instanceof BudgetExceeded) throw error;
     return unverified((error as Error).message);

@@ -1,7 +1,16 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
@@ -17,6 +26,7 @@ import {
 import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
 import { type Workspace, withCensusWorkspace } from "../workspace.js";
 import { assertionCountWarnings, compareCensus, matchCensus } from "./compare.js";
+import { compareNative } from "./equivalence.js";
 import { runJsCensus } from "./js.js";
 import { resolveVitestRunnerIdentities } from "./js-attribution.js";
 import {
@@ -25,15 +35,18 @@ import {
   runMochaCensus,
   verifyMochaMutationSelection,
 } from "./mocha.js";
+import { runNativeTests } from "./native.js";
 import { runPytestCensus } from "./pytest.js";
 import {
+  type Equivalence,
   isPlainScript,
   jestOptions,
   projectTestScript,
   resolveTestScript,
   vitestOptions,
 } from "./script.js";
-import type { AnyCensusRun as CensusRun } from "./types.js";
+import { fingerprintCheckout } from "./snapshot-guard.js";
+import type { AnyCensusCase, AnyCensusRun as CensusRun } from "./types.js";
 
 type Classifier = (path: string) => Classification | undefined;
 type JsRunner = "vitest" | "jest" | "mocha";
@@ -59,6 +72,9 @@ export interface CensusOptions {
   matchesUnknownBase?: (path: string) => boolean;
   matchesUnknownHead?: (path: string) => boolean;
   budget?: RunBudget;
+  equivalence?: Equivalence;
+  witnessDiagnostics?: string;
+  onDiagnostic?: (message: string) => void;
 }
 
 export interface CensusResult {
@@ -245,6 +261,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         new Set(candidates.map((file) => file.oldPath ?? file.path)),
         options.root,
         options.budget,
+        undefined,
+        options.equivalence,
       );
       const headSide = runSide(
         headAt,
@@ -257,6 +275,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         options.root,
         options.budget,
         options.workingTree ? options.root : undefined,
+        options.equivalence,
       );
       for (const file of baseSide.mochaFiles) baseFiles.add(file);
       for (const file of headSide.mochaFiles) headFiles.add(file);
@@ -281,6 +300,16 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         verify(baseSide, new Set(targets.map((file) => file.oldPath ?? file.path)));
         verify(headSide, new Set(targets.map((file) => file.path)));
       }
+      witnessSides(
+        options.root,
+        [
+          { at: baseAt, side: baseSide },
+          { at: headAt, side: headSide },
+        ],
+        options.budget,
+        options.witnessDiagnostics ?? (process.env.SNIFF_WITNESS_DIAGNOSTICS || undefined),
+        options.onDiagnostic,
+      );
       const {
         evidence: base,
         consideredFiles: baseConsidered,
@@ -654,6 +683,7 @@ function runSide(
   originRoot: string,
   budget?: RunBudget,
   liveRoot?: string,
+  equivalence: Equivalence = "off",
 ): {
   evidence: CensusRun;
   consideredFiles: Set<string>;
@@ -661,11 +691,13 @@ function runSide(
   runnerIdentity: Record<string, boolean>;
   mochaFiles: Set<string>;
   mochaMutationGroups: MochaMutationGroup[];
+  witnesses: Witness[];
 } {
   const result: CensusRun = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = new Set<string>();
   const runnerIdentity: Record<string, boolean> = Object.create(null);
   const mochaFiles = new Set<string>();
+  const witnesses: Witness[] = [];
   const groups = new Map<string, { runner: Runner; cwd: string; files: string[] }>();
   const reasons: string[] = [];
   let discoveryUnverified = false;
@@ -761,6 +793,7 @@ function runSide(
         files: [],
         budget,
         originRoot,
+        equivalence,
       });
       if (liveRoot) {
         const liveFiles = verifyMochaMutationSelection(
@@ -770,6 +803,7 @@ function runSide(
             files: [],
             budget,
             originRoot,
+            equivalence,
           },
           { checkNested: false },
         );
@@ -801,6 +835,7 @@ function runSide(
         group.files,
         budget,
         originRoot,
+        equivalence,
       );
       if (group.runner === "mocha") {
         const tests = listMochaFiles({
@@ -809,6 +844,7 @@ function runSide(
           files: [],
           budget,
           originRoot,
+          equivalence,
         });
         if (mochaSourceGroups.has(key) || discovered.length) {
           mochaSuites.set(key, { runner: "mocha", cwd: group.cwd, files: tests });
@@ -856,7 +892,14 @@ function runSide(
     let run: CensusRun;
     if (group.runner === "mocha") for (const file of group.files) mochaFiles.add(file);
     try {
-      const request = { root: at.root, cwd: group.cwd, files: group.files, originRoot, budget };
+      const request = {
+        root: at.root,
+        cwd: group.cwd,
+        files: group.files,
+        originRoot,
+        budget,
+        equivalence,
+      };
       if (group.runner === "mocha") {
         const mocha = runMochaCensus(request);
         run = mocha;
@@ -874,6 +917,27 @@ function runSide(
           ? (run as CensusRun & { consideredFiles?: string[] }).consideredFiles
           : group.files;
       for (const file of observed ?? []) consideredFiles.add(file);
+      if (
+        equivalence !== "off" &&
+        group.runner !== "pytest" &&
+        run.state !== "unverified" &&
+        projectTestScript(group.cwd, group.runner, equivalence).witness
+      ) {
+        witnesses.push({
+          runner: group.runner,
+          cwd: group.cwd,
+          files: group.files,
+          tests:
+            group.runner === "mocha"
+              ? run.tests.map((test) => ({
+                  ...test,
+                  identity: JSON.stringify([
+                    (JSON.parse(test.identity ?? "[]") as string[]).join(" "),
+                  ]),
+                }))
+              : run.tests,
+        });
+      }
       if (group.runner === "vitest" && run.state === "ok") {
         Object.assign(
           runnerIdentity,
@@ -905,6 +969,7 @@ function runSide(
     runnerIdentity,
     mochaFiles,
     mochaMutationGroups: [...mochaMutationGroups.values()],
+    witnesses,
   };
 }
 
@@ -962,6 +1027,104 @@ function removeScratch(directory: string, expired?: BudgetExceeded): void {
   }
 }
 
+type Witness = {
+  runner: "vitest" | "jest" | "mocha";
+  cwd: string;
+  files: string[];
+  tests: AnyCensusCase[];
+};
+
+function unverify(run: CensusRun, reason: string): void {
+  run.state = "unverified";
+  run.unverified = [...(run.unverified ?? []), reason];
+  run.reason = [run.reason, reason].filter(Boolean).join("; ");
+}
+
+export function witnessSides(
+  liveRoot: string,
+  sides: { at: Workspace; side: { evidence: CensusRun; witnesses: Witness[] } }[],
+  budget?: RunBudget,
+  requested?: string,
+  warn: (message: string) => void = (message) => process.stderr.write(`${message}\n`),
+): void {
+  if (!sides.some(({ side }) => side.witnesses.length)) return;
+  const diagnostics =
+    requested === undefined
+      ? undefined
+      : privateDiagnostics(requested, [liveRoot, ...sides.map(({ at }) => at.root)], warn);
+  let entries = diagnostics ? new Map<string, string>() : undefined;
+  let before = fingerprintCheckout(liveRoot, budget, entries);
+  if (before === null) {
+    for (const { side } of sides)
+      if (side.witnesses.length)
+        unverify(
+          side.evidence,
+          "the checkout's dependencies are too large for Sniff to guard the project's test command",
+        );
+    return;
+  }
+  let run = 0;
+  for (const [index, { at, side }] of sides.entries()) {
+    const label = sides.length === 2 ? (index === 0 ? "base" : "head") : String(index);
+    for (const group of side.witnesses) {
+      const directory = diagnostics
+        ? join(diagnostics, `${++run}-${label}-${group.runner}`)
+        : undefined;
+      const native = runNativeTests({
+        root: at.root,
+        cwd: group.cwd,
+        runner: group.runner,
+        budget,
+        diagnostics: directory,
+      });
+      const reason =
+        "reason" in native ? native.reason : compareNative(group.files, group.tests, native);
+      if (directory)
+        keepDiagnostic(join(directory, "result.json"), {
+          side: label,
+          runner: group.runner,
+          cwd: relative(at.root, group.cwd) || ".",
+          files: group.files,
+          reason,
+        });
+      if (reason) unverify(side.evidence, `${group.runner}: ${reason}`);
+    }
+    const next = diagnostics ? new Map<string, string>() : undefined;
+    const after = fingerprintCheckout(liveRoot, budget, next);
+    if (diagnostics && entries && next && after !== before)
+      keepDiagnostic(join(diagnostics, `guard-${label}.json`), fingerprintDiff(entries, next));
+    if (after === null || after !== before) {
+      const reason =
+        after === null
+          ? "the checkout's dependencies are too large for Sniff to guard the project's test command"
+          : "the project's test command changed files outside Sniff's snapshot";
+      for (const { side: other } of sides)
+        if (other.witnesses.length) unverify(other.evidence, reason);
+      return;
+    }
+    before = after;
+    entries = next;
+  }
+}
+
+function fingerprintDiff(before: Map<string, string>, after: Map<string, string>) {
+  const changed = [...after]
+    .filter(([path, entry]) => before.has(path) && before.get(path) !== entry)
+    .map(([path, entry]) => ({ path, before: before.get(path), after: entry }));
+  return {
+    added: [...after.keys()].filter((path) => !before.has(path)),
+    removed: [...before.keys()].filter((path) => !after.has(path)),
+    changed,
+  };
+}
+
+function keepDiagnostic(file: string, value: unknown): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  } catch {}
+}
+
 function discoverJsFiles(
   at: Workspace,
   cwd: string,
@@ -969,9 +1132,10 @@ function discoverJsFiles(
   files: string[],
   budget?: RunBudget,
   originRoot?: string,
+  equivalence: Equivalence = "off",
 ): string[] {
   if (runner === "mocha")
-    return discoverMochaFiles({ root: at.root, cwd, files, budget, originRoot });
+    return discoverMochaFiles({ root: at.root, cwd, files, budget, originRoot, equivalence });
   try {
     const physicalRoot = realpathSync(at.root);
     for (const file of files) {
@@ -981,7 +1145,7 @@ function discoverJsFiles(
       }
     }
     const packagePath = join(cwd, "package.json");
-    const script = projectTestScript(cwd, runner);
+    const script = projectTestScript(cwd, runner, equivalence);
     const require = createRequire(packagePath);
     let dependencyDir = cwd;
     while (!existsSync(join(dependencyDir, "node_modules", runner, "package.json"))) {
@@ -1207,6 +1371,42 @@ function findProject(at: Workspace, file: string): { runner: Runner; cwd: string
   if (hasViteConfig)
     return `Cannot establish a test runner for ${file}; a Vite configuration may define tests.`;
   return `Cannot identify a Vitest or Jest project for ${file}.${unsupportedRunner ? ` ${unsupportedRunner}` : ""}`;
+}
+
+function privateDiagnostics(
+  requested: string,
+  roots: string[],
+  warn: (message: string) => void,
+): string | undefined {
+  const target = resolveExisting(requested);
+  if (roots.some((root) => inside(resolveExisting(root), target))) {
+    warn(
+      `Sniff ignored the witness diagnostics directory ${requested}: it is inside the checkout or a Sniff snapshot, where its files would change what the witness guard observes.`,
+    );
+    return undefined;
+  }
+  try {
+    mkdirSync(requested, { recursive: true, mode: 0o700 });
+    return mkdtempSync(join(requested, "run-"));
+  } catch (error) {
+    warn(
+      `Sniff could not create the witness diagnostics directory ${requested}: ${(error as Error).message}`,
+    );
+    return undefined;
+  }
+}
+
+function resolveExisting(path: string): string {
+  const absolute = resolve(path);
+  const missing: string[] = [];
+  for (let dir = absolute; ; dir = dirname(dir)) {
+    try {
+      return join(realpathSync(dir), ...missing);
+    } catch {
+      if (dirname(dir) === dir) return absolute;
+      missing.unshift(basename(dir));
+    }
+  }
 }
 
 function inside(root: string, path: string): boolean {
