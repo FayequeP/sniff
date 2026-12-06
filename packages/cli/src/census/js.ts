@@ -344,6 +344,7 @@ function runVitest(
       "Vitest focus collection was incomplete",
       "Vitest did not identify the focused task",
       "Vitest caches could not be isolated",
+      "Vitest package config specifiers are not supported",
     ]);
     return unverified(
       message.success &&
