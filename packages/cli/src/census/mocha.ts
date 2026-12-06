@@ -194,6 +194,7 @@ function selection(request: CensusRequest) {
             runner,
             mochaDir: dirname(metadataPath),
             args,
+            witness: script.witness === true,
             output,
           }),
         },
