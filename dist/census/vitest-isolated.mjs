@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const problem = () => {
@@ -15,6 +15,25 @@ function insideScratch(scratch) {
   };
 }
 
+function localConfig(root, config) {
+  const specifier = posix.normalize(config.replaceAll("\\", "/"));
+  if (isAbsolute(config) || specifier === ".." || specifier.startsWith("../"))
+    return resolve(root, config);
+  const name = specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
+  for (let directory = root; ; directory = dirname(directory)) {
+    const manifest = join(directory, "package.json");
+    if (
+      existsSync(join(directory, "node_modules", name)) ||
+      (existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).name === name)
+    )
+      throw new Error("Vitest package config specifiers are not supported");
+    if (dirname(directory) === directory) return resolve(root, config);
+  }
+}
+
 function configFile(viteOptions, cliOptions) {
   const files = ["vitest.config", "vite.config"].flatMap((name) =>
     [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${name}${ext}`),
@@ -25,7 +44,7 @@ function configFile(viteOptions, cliOptions) {
     : viteOptions.configFile === false
       ? undefined
       : typeof cliOptions.config === "string"
-        ? resolve(root, cliOptions.config)
+        ? localConfig(root, cliOptions.config)
         : files.map((file) => resolve(root, file)).find(existsSync);
 }
 

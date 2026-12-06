@@ -1820,7 +1820,8 @@ function runVitest(cwd, files, directory, script, budget) {
       "Vitest returned incomplete file or focus evidence",
       "Vitest focus collection was incomplete",
       "Vitest did not identify the focused task",
-      "Vitest caches could not be isolated"
+      "Vitest caches could not be isolated",
+      "Vitest package config specifiers are not supported"
     ]);
     return unverified(
       message.success && (known.has(message.data.error) || message.data.error.startsWith("Vitest project ")) ? message.data.error : "Vitest returned incomplete census evidence"

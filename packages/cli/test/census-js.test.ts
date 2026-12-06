@@ -273,6 +273,31 @@ describe("Vitest runtime census", () => {
     expect(existsSync(marker)).toBe(false);
   }, 60_000);
 
+  it("refuses a Vitest config given as an installed package specifier", () => {
+    const p = project("vitest");
+    p.write(
+      "node_modules/shared-vitest-config/package.json",
+      JSON.stringify({
+        name: "shared-vitest-config",
+        type: "module",
+        exports: { "./config": "./vitest.config.mjs" },
+      }),
+    );
+    p.write("node_modules/shared-vitest-config/vitest.config.mjs", "export default {};");
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --config shared-vitest-config/config" },
+      }),
+    );
+    expect(p.census("local.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest package config specifiers are not supported",
+    });
+  }, 30_000);
+
   it("validates the settled configuration before Vite initializes its caches", () => {
     const p = project("vitest");
     const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
