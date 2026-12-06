@@ -806,6 +806,24 @@ def test_feature():
       expect(census(failedLaunch)).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
     });
 
+    it.each([
+      ["succeeds", 'subprocess.run([sys.executable, "-c", "pass"], check=True)'],
+      [
+        "fails before it runs",
+        'try:\n                subprocess.run(["sniff-absent-program"])\n            except FileNotFoundError:\n                pass',
+      ],
+    ])("settles each launch when a nested launch on the same thread %s", (_, inner) => {
+      expect(
+        census(
+          `    original = subprocess.Popen._close_pipe_fds\n    nested = []\n\n    def launch(self, *args):\n        original(self, *args)\n        if not nested:\n            nested.append(True)\n            ${inner}\n\n    subprocess.Popen._close_pipe_fds = launch\n    try:\n        subprocess.run([sys.executable, "-c", "pass"], check=True)\n    finally:\n        subprocess.Popen._close_pipe_fds = original\n    assert nested\n`,
+        ),
+      ).toMatchObject({
+        state: "ok",
+        reason: expect.not.stringMatching(/other than|launch raised|could not account/),
+        tests: [{ status: "passed" }],
+      });
+    });
+
     it("keeps a run verified when an absent program cannot be found", () => {
       expect(
         census(

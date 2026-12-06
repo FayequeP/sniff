@@ -12,6 +12,7 @@ REASONS = {
     "program": "a subprocess started a program other than the census Python while the Python path points into the original checkout",
     "process": "a process was started outside subprocess while the Python path points into the original checkout",
     "raised": "a subprocess launch raised, so the census cannot prove whether a program ran",
+    "ledger": "the census could not account for a subprocess launch",
 }
 
 
@@ -89,16 +90,24 @@ class Watch:
         launch = subprocess.Popen._execute_child
 
         def _execute_child(popen, *args, **kwargs):
-            thread = _thread.get_ident()
-            attempt = self.attempts[thread] = {}
+            attempts = self.attempts.setdefault(_thread.get_ident(), [])
+            attempt = {}
+            attempts.append(attempt)
             try:
                 return launch(popen, *args, **kwargs)
             except BaseException as error:
                 attempt["error"] = error
                 raise
             finally:
-                del self.attempts[thread]
-                self.settle(popen, attempt, subprocess.SubprocessError)
+                try:
+                    if attempts.pop() is not attempt:
+                        raise RuntimeError("unbalanced subprocess launches")
+                    self.settle(popen, attempt, subprocess.SubprocessError)
+                except Exception:
+                    try:
+                        self.report("ledger")
+                    except Exception:
+                        pass
 
         subprocess.Popen._execute_child = _execute_child
 
@@ -121,7 +130,8 @@ class Watch:
     def process(self, event, args):
         if event == "subprocess.Popen":
             program = not self.runs_census_python(args[0], args[2], args[3])
-            attempt = self.attempts.get(_thread.get_ident())
+            attempts = self.attempts.get(_thread.get_ident())
+            attempt = attempts[-1] if attempts else None
             if attempt is None:
                 if program:
                     self.report("program")
