@@ -214,6 +214,13 @@ function select() {
     writeFileSync(input.output, JSON.stringify({ reason }));
   };
   const args = loadOptions(input.args);
+  let config = [];
+  if (input.witness && args.require?.length) {
+    const own = loadOptions([...input.args, "--list-reporters"]);
+    if (own["list-reporters"] !== true)
+      return refuse("passes `--require` with arguments Sniff cannot separate from configuration");
+    config = args.require.filter((module) => !(own.require ?? []).includes(module));
+  }
   const values = new Map();
   for (const [key, value] of Object.entries(args)) {
     if (key === "_") continue;
@@ -227,7 +234,8 @@ function select() {
   for (const [name, value] of values) {
     const set = Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false;
     if (name in REFUSED) {
-      if (set) return refuse(REFUSED[name]);
+      if (set && !(name === "require" && input.witness && !config.length))
+        return refuse(REFUSED[name]);
     } else if (name === "jobs") {
       if (values.get("parallel")) return refuse(REFUSED.parallel);
     } else if (!SELECTION.has(name) && !RUN.has(name) && !OUTPUT.has(name)) {
