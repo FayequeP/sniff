@@ -47,6 +47,21 @@ try {
         `${JSON.stringify({ event: "start", pid: process.pid, runner, version, report: flags ? report : null })}\n`,
       );
       if (flags) process.argv.push(...flags);
+      if (flags && runner === "mocha") {
+        try {
+          const Mocha = require(path.join(path.dirname(entry), "..", "lib", "mocha.js"));
+          const load = Mocha.prototype.loadFilesAsync;
+          Mocha.prototype.loadFilesAsync = async function (...args) {
+            const result = await load.apply(this, args);
+            const files = this.files.map((file) => path.resolve(file));
+            fs.appendFileSync(
+              log,
+              `${JSON.stringify({ event: "files", pid: process.pid, files })}\n`,
+            );
+            return result;
+          };
+        } catch {}
+      }
       process.on("exit", (code) => {
         try {
           fs.appendFileSync(log, `${JSON.stringify({ event: "exit", pid: process.pid, code })}\n`);
