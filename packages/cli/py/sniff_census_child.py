@@ -1,4 +1,5 @@
 import _thread
+import atexit
 import os
 import sys
 from collections import Counter
@@ -13,6 +14,7 @@ REASONS = {
     "process": "a process was started outside subprocess while the Python path points into the original checkout",
     "raised": "a subprocess launch raised, so the census cannot prove whether a program ran",
     "evidence": "the census could not record evidence",
+    "unfinished": "a subprocess did not confirm that the census recorded its evidence until exit",
 }
 
 
@@ -56,6 +58,7 @@ class Watch:
         self.reported = set()
         self.spawns = 0
         self.attempts = {}
+        self.checked_in = None
 
     def write(self, line):
         append(self.log, line)
@@ -69,6 +72,13 @@ class Watch:
         self.reported.add("evidence")
         try:
             self.write("evidence")
+        except Exception:
+            pass
+
+    def finish(self):
+        try:
+            if self.checked_in is not None and "evidence" not in self.reported:
+                self.write(f"done {os.getpid()} {self.checked_in}")
         except Exception:
             pass
 
@@ -180,6 +190,7 @@ class Watch:
     def tally(self):
         reasons = {REASONS[kind] for kind in self.reported}
         started = Counter()
+        done = Counter()
         spawned = Counter()
         try:
             lines = Path(self.log).read_text(encoding="utf-8").splitlines()
@@ -189,6 +200,8 @@ class Watch:
             kind, *values = line.split(" ")
             if kind == "started" and len(values) == 2:
                 started[values[1]] += 1
+            elif kind == "done" and len(values) == 2:
+                done[values[1]] += 1
             elif kind == "spawn" and len(values) == 1:
                 spawned[values[0]] += 1
             elif kind == "failed" and len(values) == 1:
@@ -200,16 +213,14 @@ class Watch:
         spawned[str(os.getpid())] = self.spawns
         if +started != +spawned:
             reasons.add(REASONS["bootstrap"])
+        if done != started:
+            reasons.add(REASONS["unfinished"])
         return reasons
 
 
 def bootstrap():
-    try:
-        directory = os.path.dirname(os.path.abspath(__file__))
-        sys.path[:] = [entry for entry in sys.path if not entry or os.path.abspath(entry) != directory]
-    except Exception:
-        record_fault()
-        return
+    directory = os.path.normcase(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:] = [entry for entry in sys.path if not is_bootstrap(entry, directory)]
     try:
         root = Path(os.environ["SNIFF_CENSUS_ROOT"])
         origin = Path(os.environ["SNIFF_CENSUS_ORIGIN"])
@@ -220,9 +231,13 @@ def bootstrap():
         watch.follow_launches()
         for module in list(sys.modules.values()):
             watch.check(getattr(module, "__file__", None))
-        watch.write(f"started {os.getpid()} {os.getppid()}")
+        atexit.register(watch.finish)
+        parent = os.getppid()
+        watch.write(f"started {os.getpid()} {parent}")
+        watch.checked_in = parent
     except Exception:
         record_fault()
+    # The project's own sitecustomize runs exactly as it would without the census, so its exceptions propagate unchanged.
     module = sys.modules.pop(__name__)
     try:
         import sitecustomize  # noqa: F401
@@ -230,6 +245,13 @@ def bootstrap():
         if error.name != "sitecustomize":
             raise
         sys.modules[__name__] = module
+
+
+def is_bootstrap(entry, directory):
+    try:
+        return bool(entry) and os.path.normcase(os.path.abspath(entry)) == directory
+    except Exception:
+        return False
 
 
 def record_fault():

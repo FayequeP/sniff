@@ -470,6 +470,12 @@ class Census:
             return None
 
     def profile(self, frame, event, arg):
+        try:
+            self.observe(frame, event, arg)
+        except Exception:
+            self.issues.add(child.REASONS["evidence"])
+
+    def observe(self, frame, event, arg):
         if self.probing:
             return
         self.watch_workers(frame, event, arg)
