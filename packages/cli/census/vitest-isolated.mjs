@@ -19,15 +19,23 @@ function localConfig(root, config) {
   const file = resolve(root, config);
   const specifier = posix.normalize(config.replaceAll("\\", "/"));
   if (isAbsolute(config) || specifier === ".." || specifier.startsWith("../")) return file;
-  const name = specifier
-    .split("/")
-    .slice(0, specifier.startsWith("@") ? 2 : 1)
-    .join("/");
+  if (specifier.startsWith("#"))
+    throw new Error("Vitest config package import aliases are not supported");
+  const names = new Set(
+    [specifier, `${specifier}/index`]
+      .flatMap((id) => [id, ...[".mjs", ".cjs", ".js", ".json"].map((ext) => id + ext)])
+      .map((id) =>
+        id
+          .split("/")
+          .slice(0, id.startsWith("@") ? 2 : 1)
+          .join("/"),
+      ),
+  );
   for (let directory = root; ; directory = dirname(directory)) {
     const manifest = join(directory, "package.json");
     if (
-      existsSync(join(directory, "node_modules", name)) ||
-      (existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).name === name)
+      [...names].some((name) => existsSync(join(directory, "node_modules", name))) ||
+      (existsSync(manifest) && names.has(JSON.parse(readFileSync(manifest, "utf8")).name))
     )
       throw new Error(
         statSync(file, { throwIfNoEntry: false })?.isFile()
