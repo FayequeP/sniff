@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runPytestCensus } from "../src/census/pytest.js";
@@ -1085,6 +1086,30 @@ def install():
       appendFileSync(process.env.SNIFF_EDITABLE_MARKER, `ran on Python ${version}\n`);
     }
   }, 120_000);
+});
+
+describe.skipIf(process.platform === "win32")("pytest census child fault handling", () => {
+  it("keeps the caller's result and marks the run unverified when census code fails at each entry point", () => {
+    const result = spawnSync(
+      "python3",
+      [
+        fileURLToPath(new URL("./fixtures/census-child-faults.py", import.meta.url)),
+        fileURLToPath(new URL("../py/sniff_census_child.py", import.meta.url)),
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "audit hook: unchanged and unverified",
+      "record write: unchanged and unverified",
+      "launch wrapper (failed): unchanged and unverified",
+      "launch wrapper (program): unchanged and unverified",
+      "launch wrapper (prologue): unchanged and unverified",
+      "bootstrap: unchanged and unverified",
+      "finalize: unchanged and unverified",
+    ]);
+  });
 });
 
 describe("pytest census input and environment validation", () => {
