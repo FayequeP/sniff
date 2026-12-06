@@ -84,6 +84,22 @@ assert (faulty.returncode, faulty.stdout, faulty.stderr) == (plain.returncode, p
 assert log.read_text().splitlines() == ["evidence"]
 print("bootstrap: unchanged and unverified")
 
+custom = work / "custom"
+custom.mkdir()
+environment["PYTHONUSERBASE"] = str(work / "user")
+user_site = Path(subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"], capture_output=True, text=True, env=environment, check=True).stdout.strip())
+user_site.mkdir(parents=True)
+(user_site / "unreadable-entry.pth").write_text("import sys; sys.path.append(type('Entry', (), {'__fspath__': lambda self: 1 / 0})())\n")
+for source in ("print('project')\n", "raise RuntimeError('project failure')\n"):
+    (custom / "sitecustomize.py").write_text(source)
+    log.unlink()
+    plain = subprocess.run(command, capture_output=True, text=True, env=dict(environment, PYTHONPATH=str(custom)))
+    faulty = subprocess.run(command, capture_output=True, text=True, env=dict(environment, PYTHONPATH=os.pathsep.join((str(boot), str(custom))), SNIFF_CENSUS_LOG=str(log)))
+    assert (faulty.returncode, faulty.stdout, faulty.stderr) == (plain.returncode, plain.stdout, plain.stderr), (faulty, plain)
+    assert "project" in plain.stdout + plain.stderr
+    assert log.read_text().splitlines() == ["evidence"]
+print("project sitecustomize: unchanged and unverified")
+
 observed = watch("finalize")
 observed.log = str(work)
 unverified(observed, "finalize")

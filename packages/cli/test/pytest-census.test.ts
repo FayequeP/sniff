@@ -529,6 +529,17 @@ def test_rewritten():
     expect(run()).toMatchObject({ state: "unverified", reason: expect.stringMatching(/thread/) });
   });
 
+  it("keeps the test result and marks the run unverified when the census profiler fails", () => {
+    setup(
+      'import sys\n\ndef helper():\n    return 5\n\ndef test_profiled():\n    census = sys.getprofile().__self__\n\n    def broken(filename):\n        raise OSError("injected census path failure")\n\n    census.category = broken\n    assert helper() == 5\n',
+    );
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/the census could not record evidence/),
+      tests: [{ name: "test_profiled", status: "passed" }],
+    });
+  });
+
   it("keeps the run verified but drops assertion counts for a test that starts a subprocess", () => {
     setup(
       "import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, '-c', 'assert True'], check=True)\n    assert True\n\ndef test_plain():\n    assert True\n",
@@ -873,6 +884,18 @@ def test_feature():
         /did not run the census bootstrap/,
       ],
       [
+        "exits through os._exit",
+        child("import os; os._exit(0)"),
+        /did not confirm that the census recorded its evidence until exit/,
+      ],
+      [
+        "loses an origin record after its check-in",
+        child(
+          'import subprocess\nwatch = next(cell.cell_contents for cell in subprocess.Popen._execute_child.__closure__ if type(cell.cell_contents).__name__ == "Watch")\ndef broken(line):\n    raise OSError("injected census write failure")\nwatch.write = broken\nimport dirty_only',
+        ),
+        /did not confirm that the census recorded its evidence until exit/,
+      ],
+      [
         "starts an isolated grandchild",
         child(
           'import subprocess, sys; subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)',
@@ -1107,6 +1130,7 @@ describe.skipIf(process.platform === "win32")("pytest census child fault handlin
       "launch wrapper (program): unchanged and unverified",
       "launch wrapper (prologue): unchanged and unverified",
       "bootstrap: unchanged and unverified",
+      "project sitecustomize: unchanged and unverified",
       "finalize: unchanged and unverified",
     ]);
   });
