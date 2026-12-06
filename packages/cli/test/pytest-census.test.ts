@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { compareCensus } from "../src/census/compare.js";
 import { runPytestCensus } from "../src/census/pytest.js";
@@ -527,6 +529,17 @@ def test_rewritten():
     expect(run()).toMatchObject({ state: "unverified", reason: expect.stringMatching(/thread/) });
   });
 
+  it("keeps the test result and marks the run unverified when the census profiler fails", () => {
+    setup(
+      'import sys\n\ndef helper():\n    return 5\n\ndef test_profiled():\n    census = sys.getprofile().__self__\n\n    def broken(filename):\n        raise OSError("injected census path failure")\n\n    census.category = broken\n    assert helper() == 5\n',
+    );
+    expect(run()).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/the census could not record evidence/),
+      tests: [{ name: "test_profiled", status: "passed" }],
+    });
+  });
+
   it("keeps the run verified but drops assertion counts for a test that starts a subprocess", () => {
     setup(
       "import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, '-c', 'assert True'], check=True)\n    assert True\n\ndef test_plain():\n    assert True\n",
@@ -691,7 +704,7 @@ def test_plain():
     }
   });
 
-  it("fails the run when a test's subprocess can import from the original checkout", () => {
+  it("gives a subprocess the parent's import order when the Python path points into the original checkout", () => {
     root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
     for (const side of ["original", "snapshot"]) {
       projectFile(`${side}/src/app_settings.py`, "MODE = 'standard'\n");
@@ -732,10 +745,266 @@ def test_feature():
       tests: [{ name: "test_feature", status: "skipped" }],
     });
     expect(census("original/src")).toMatchObject({
-      state: "unverified",
-      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+      state: "ok",
+      tests: [{ name: "test_feature", status: "skipped" }],
     });
   });
+
+  describe("subprocesses while the Python path points into the original checkout", () => {
+    function census(test: string, extraPath: string[] = []) {
+      root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+      for (const side of ["original", "snapshot"]) {
+        projectFile(`${side}/src/app_settings.py`, `SIDE = "${side}"\n`);
+      }
+      projectFile("original/extra/dirty_only.py", "VALUE = 1\n");
+      projectFile("custom/sitecustomize.py", 'MARK = "project"\n');
+      projectFile("snapshot/pytest.ini", "[pytest]\n");
+      projectFile(
+        "snapshot/test_child.py",
+        `import os, subprocess, sys\n\n\ndef test_child():\n${test}`,
+      );
+      const previous = process.env.PYTHONPATH;
+      process.env.PYTHONPATH = [...extraPath, "original/src", "original/extra"]
+        .map((path) => join(root, path))
+        .join(delimiter);
+      try {
+        return runPytestCensus({
+          root: join(root, "snapshot"),
+          cwd: join(root, "snapshot"),
+          originRoot: join(root, "original"),
+          files: ["test_child.py"],
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PYTHONPATH;
+        else process.env.PYTHONPATH = previous;
+      }
+    }
+    const child = (code: string, options = "") =>
+      `    out = subprocess.run([sys.executable, "-c", ${JSON.stringify(code)}], check=True, capture_output=True, text=True${options})\n`;
+
+    it("verifies a child that imports only snapshot code", () => {
+      expect(
+        census(
+          `${child("import app_settings; print(app_settings.SIDE)")}    assert out.stdout.strip() == "snapshot"\n`,
+        ),
+      ).toMatchObject({
+        state: "ok",
+        reason: expect.stringMatching(/assertions in subprocesses cannot be instrumented/),
+        tests: [{ name: "test_child", status: "passed", assertions: null }],
+      });
+    });
+
+    it("keeps the project's own sitecustomize in the child", () => {
+      expect(
+        census(
+          `${child("import sitecustomize; print(sitecustomize.MARK)")}    assert out.stdout.strip() == "project" and out.stderr == ""\n`,
+          ["custom"],
+        ),
+      ).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
+    });
+
+    const failedLaunch =
+      '    try:\n        subprocess.run([sys.executable, "-c", "pass"], cwd=os.path.join(os.getcwd(), "missing"))\n    except OSError:\n        pass\n    else:\n        raise AssertionError("the launch should fail")\n';
+
+    it("resolves a bare interpreter name from a relative PATH entry in the child's working directory", () => {
+      expect(
+        census(
+          '    import tempfile\n    work = tempfile.mkdtemp()\n    os.mkdir(os.path.join(work, "bin"))\n    os.symlink(sys.executable, os.path.join(work, "bin", "census-python"))\n    subprocess.run(["census-python", "-c", "pass"], cwd=work, env=dict(os.environ, PATH="bin"), check=True)\n',
+        ),
+      ).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
+    });
+
+    it("keeps a run verified when a launch fails before any child exists", () => {
+      expect(census(failedLaunch)).toMatchObject({ state: "ok", tests: [{ status: "passed" }] });
+    });
+
+    it.each([
+      ["succeeds", 'subprocess.run([sys.executable, "-c", "pass"], check=True)'],
+      [
+        "fails before it runs",
+        'try:\n                subprocess.run(["sniff-absent-program"])\n            except FileNotFoundError:\n                pass',
+      ],
+    ])("settles each launch when a nested launch on the same thread %s", (_, inner) => {
+      expect(
+        census(
+          `    original = subprocess.Popen._close_pipe_fds\n    nested = []\n\n    def launch(self, *args):\n        original(self, *args)\n        if not nested:\n            nested.append(True)\n            ${inner}\n\n    subprocess.Popen._close_pipe_fds = launch\n    try:\n        subprocess.run([sys.executable, "-c", "pass"], check=True)\n    finally:\n        subprocess.Popen._close_pipe_fds = original\n    assert nested\n`,
+        ),
+      ).toMatchObject({
+        state: "ok",
+        reason: expect.not.stringMatching(/other than|launch raised|could not account/),
+        tests: [{ status: "passed" }],
+      });
+    });
+
+    it("keeps a run verified when an absent program cannot be found", () => {
+      expect(
+        census(
+          '    try:\n        subprocess.run(["sniff-absent-program"])\n    except FileNotFoundError:\n        pass\n    else:\n        raise AssertionError("the program should be absent")\n',
+        ),
+      ).toMatchObject({
+        state: "ok",
+        reason: expect.not.stringMatching(/another program|other than/),
+      });
+    });
+
+    it.each([
+      [
+        "follows a failed launch and skips the bootstrap",
+        `${failedLaunch}    subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)\n`,
+        /did not run the census bootstrap/,
+      ],
+      [
+        "raises after its launch created a child",
+        '    original = subprocess.Popen._close_pipe_fds\n\n    def fail(self, *args):\n        original(self, *args)\n        raise RuntimeError("after the child exists")\n\n    subprocess.Popen._close_pipe_fds = fail\n    try:\n        subprocess.Popen([sys.executable, "-I", "-c", "pass"])\n    except RuntimeError:\n        pass\n    finally:\n        subprocess.Popen._close_pipe_fds = original\n',
+        /a subprocess launch raised, so the census cannot prove whether a program ran/,
+      ],
+      [
+        "imports a module only the original checkout has",
+        child("import dirty_only"),
+        /a subprocess imported code from the original checkout/,
+      ],
+      [
+        "exits with os._exit right after importing original checkout code",
+        child("import dirty_only, os; os._exit(0)"),
+        /a subprocess imported code from the original checkout/,
+      ],
+      [
+        "runs isolated with -I",
+        '    subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)\n',
+        /did not run the census bootstrap/,
+      ],
+      [
+        "runs without site with -S",
+        '    subprocess.run([sys.executable, "-S", "-c", "pass"], check=True)\n',
+        /did not run the census bootstrap/,
+      ],
+      [
+        "replaces the environment",
+        '    subprocess.run([sys.executable, "-c", "pass"], check=True, env={"PATH": os.environ["PATH"]})\n',
+        /did not run the census bootstrap/,
+      ],
+      [
+        "exits through os._exit",
+        child("import os; os._exit(0)"),
+        /did not reach the census exit callback without a recorded census fault/,
+      ],
+      [
+        "loses an origin record after its check-in",
+        child(
+          'import subprocess\nwatch = next(cell.cell_contents for cell in subprocess.Popen._execute_child.__closure__ if type(cell.cell_contents).__name__ == "Watch")\ndef broken(line):\n    raise OSError("injected census write failure")\nwatch.write = broken\nimport dirty_only',
+        ),
+        /did not reach the census exit callback without a recorded census fault/,
+      ],
+      [
+        "starts an isolated grandchild",
+        child(
+          'import subprocess, sys; subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)',
+        ),
+        /did not run the census bootstrap/,
+      ],
+      [
+        "starts a shell",
+        '    subprocess.run("true", shell=True, check=True)\n',
+        /a program other than the census Python/,
+      ],
+      [
+        "calls os.system",
+        '    assert os.system("true") == 0\n',
+        /a process was started outside subprocess/,
+      ],
+      [
+        "forks",
+        "    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n    os.waitpid(pid, 0)\n",
+        /a process was started outside subprocess/,
+      ],
+    ])("refuses a child that %s", (_, test, reason) => {
+      expect(census(test)).toMatchObject({
+        state: "unverified",
+        reason: expect.stringMatching(reason),
+      });
+    });
+  });
+
+  function pytestVenv(directory: string, options: string[] = []) {
+    const created = spawnSync(
+      "python3",
+      ["-m", "venv", "--system-site-packages", ...options, directory],
+      {
+        encoding: "utf8",
+      },
+    );
+    expect(created.status, created.stderr).toBe(0);
+    const python = join(directory, "bin/python");
+    const probe = "import pathlib, pytest; print(pathlib.Path(pytest.__file__).parent.parent)";
+    const sourceSite = spawnSync("python3", ["-c", probe], { encoding: "utf8" });
+    const targetSite = spawnSync(python, ["-c", "import site; print(site.getsitepackages()[0])"], {
+      encoding: "utf8",
+    });
+    expect(sourceSite.status, sourceSite.stderr).toBe(0);
+    expect(targetSite.status, targetSite.stderr).toBe(0);
+    const site = targetSite.stdout.trim();
+    for (const entry of readdirSync(sourceSite.stdout.trim())) {
+      if (
+        /^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments|attr|attrs|tomli|exceptiongroup)(?:$|-)|^py\.py$/.test(
+          entry,
+        )
+      ) {
+        cpSync(join(sourceSite.stdout.trim(), entry), join(site, entry), { recursive: true });
+      }
+    }
+    return { python, site };
+  }
+
+  it("watches subprocesses when a flat-layout editable finder maps into the original checkout", () => {
+    root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
+    const originalProject = join(root, "original/project");
+    projectFile("original/project/census_flat/__init__.py", 'VALUE = "dirty"\n');
+    projectFile("snapshot/project/census_flat/__init__.py", 'VALUE = "snapshot"\n');
+    projectFile(
+      "snapshot/project/tests/child.py",
+      "import census_flat\nprint(census_flat.VALUE)\n",
+    );
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'import pathlib, subprocess, sys\n\ndef test_child():\n    out = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("child.py"))], check=True, capture_output=True, text=True)\n    assert out.stdout.strip() in ("dirty", "snapshot")\n',
+    );
+    const { site } = pytestVenv(join(root, "original/.venv"), ["--without-pip"]);
+    writeFileSync(
+      join(site, "__editable___census_flat_finder.py"),
+      `import importlib.util, sys
+MAPPING = {"census_flat": ${JSON.stringify(join(originalProject, "census_flat"))}}
+NAMESPACES = {}
+
+
+class _EditableFinder:
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if fullname in MAPPING:
+            return importlib.util.spec_from_file_location(fullname, MAPPING[fullname] + "/__init__.py")
+        return None
+
+
+def install():
+    if _EditableFinder not in sys.meta_path:
+        sys.meta_path.append(_EditableFinder)
+`,
+    );
+    writeFileSync(
+      join(site, "__editable__.census_flat-0.0.1.pth"),
+      "import __editable___census_flat_finder; __editable___census_flat_finder.install()\n",
+    );
+    expect(
+      runPytestCensus({
+        root: join(root, "snapshot"),
+        cwd: join(root, "snapshot/project"),
+        originRoot: join(root, "original"),
+        files: ["project/tests/test_example.py"],
+      }),
+    ).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/a subprocess imported code from the original checkout/),
+    });
+  }, 60_000);
 
   it("imports an editable install from the snapshot and rejects code only the dirty checkout has", (context) => {
     root = mkdtempSync(join(tmpdir(), "sniff-census-pytest-test-"));
@@ -754,34 +1023,25 @@ def test_feature():
       "def test_environment():\n    assert True\n",
     );
 
-    const created = spawnSync(
-      "python3",
-      ["-m", "venv", "--system-site-packages", join(origin, ".venv")],
+    const { python } = pytestVenv(join(origin, ".venv"));
+    const backend = spawnSync(
+      python,
+      [
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "setuptools==84.2.1",
+        "wheel==0.48.0",
+      ],
       { encoding: "utf8" },
     );
-    expect(created.status, created.stderr).toBe(0);
-    const python = join(origin, ".venv/bin/python");
-    const backend = spawnSync(python, ["-c", "import pip, setuptools, wheel"], {
-      encoding: "utf8",
-    });
-    if (backend.status !== 0) context.skip();
-    const probe = "import pathlib, pytest; print(pathlib.Path(pytest.__file__).parent.parent)";
-    const sourceSite = spawnSync("python3", ["-c", probe], { encoding: "utf8" });
-    const targetSite = spawnSync(python, ["-c", "import site; print(site.getsitepackages()[0])"], {
-      encoding: "utf8",
-    });
-    expect(sourceSite.status, sourceSite.stderr).toBe(0);
-    expect(targetSite.status, targetSite.stderr).toBe(0);
-    for (const entry of readdirSync(sourceSite.stdout.trim())) {
-      if (
-        /^(?:_pytest|pytest|pluggy|iniconfig|packaging|pygments|attr|attrs|tomli|exceptiongroup)(?:$|-)|^py\.py$/.test(
-          entry,
-        )
-      ) {
-        cpSync(join(sourceSite.stdout.trim(), entry), join(targetSite.stdout.trim(), entry), {
-          recursive: true,
-        });
-      }
+    if (backend.status !== 0) {
+      expect(
+        process.env.CI || process.env.SNIFF_EDITABLE_MARKER,
+        `CI must run the editable-install test: ${backend.stderr}`,
+      ).toBeFalsy();
+      context.skip();
     }
     const installed = spawnSync(
       python,
@@ -811,8 +1071,8 @@ def test_feature():
       'import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, "-c", "import census_editable; assert census_editable.VALUE == \'snapshot\'"], check=True)\n',
     );
     expect(runPytestCensus(request)).toMatchObject({
-      state: "unverified",
-      reason: expect.stringMatching(/subprocess can import code from the original checkout/),
+      state: "ok",
+      tests: [{ name: "test_child", status: "passed" }],
     });
 
     projectFile(
@@ -820,6 +1080,18 @@ def test_feature():
       'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
     );
     rmSync(join(snapshotProject, "src"), { recursive: true, force: true });
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'import subprocess, sys\n\ndef test_child():\n    subprocess.run([sys.executable, "-c", "import census_editable"], check=True)\n',
+    );
+    expect(runPytestCensus(request)).toMatchObject({
+      state: "unverified",
+      reason: expect.stringMatching(/a subprocess imported code from the original checkout/),
+    });
+    projectFile(
+      "snapshot/project/tests/test_example.py",
+      'from census_editable import VALUE\n\ndef test_snapshot():\n    assert VALUE == "snapshot"\n',
+    );
     expect(runPytestCensus(request)).toMatchObject({
       state: "unverified",
       reason: expect.stringMatching(/original checkout/),
@@ -830,7 +1102,38 @@ def test_feature():
       state: "unverified",
       reason: expect.stringMatching(/Python environment/),
     });
-  }, 60_000);
+    const version = spawnSync(python, ["-c", "import platform; print(platform.python_version())"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    if (process.env.SNIFF_EDITABLE_MARKER) {
+      appendFileSync(process.env.SNIFF_EDITABLE_MARKER, `ran on Python ${version}\n`);
+    }
+  }, 120_000);
+});
+
+describe.skipIf(process.platform === "win32")("pytest census child fault handling", () => {
+  it("keeps the caller's result and marks the run unverified when census code fails at each entry point", () => {
+    const result = spawnSync(
+      "python3",
+      [
+        fileURLToPath(new URL("./fixtures/census-child-faults.py", import.meta.url)),
+        fileURLToPath(new URL("../py/sniff_census_child.py", import.meta.url)),
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "audit hook: unchanged and unverified",
+      "record write: unchanged and unverified",
+      "launch wrapper (failed): unchanged and unverified",
+      "launch wrapper (program): unchanged and unverified",
+      "launch wrapper (prologue): unchanged and unverified",
+      "bootstrap: unchanged and unverified",
+      "project sitecustomize: unchanged and unverified",
+      "finalize: unchanged and unverified",
+    ]);
+  });
 });
 
 describe("pytest census input and environment validation", () => {
