@@ -1703,13 +1703,14 @@ function expandStep(scripts, step, stack) {
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
-  if (args.includes("--") && name !== "npm") refuse(`forwards arguments through \`${name}\``);
   if (name in COVERAGE) {
     const child = coverageCommand(name, args);
     return child ? expandStep(scripts, child, stack) : [{ tool: tokens.join(" ") }];
   }
+  if (args.includes("--") && name !== "npm") refuse(`forwards arguments through \`${name}\``);
   const runner = name === "vitest" || name === "jest" || name === "mocha";
-  if (!runner && args.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0])))
+  const owned = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+  if (!runner && owned.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0])))
     refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
   const named = (rest) => {
     const names = rest.filter((arg) => !SCRIPT_FLAGS.has(arg));
@@ -1757,6 +1758,7 @@ function coverageCommand(name, args) {
   const { booleans, commands } = COVERAGE[name];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
+    if (arg === "--") refuse(`forwards arguments through \`${name}\``);
     if (!arg.startsWith("-")) {
       if (commands.has(arg)) return void 0;
       if (args.indexOf(arg) !== index)

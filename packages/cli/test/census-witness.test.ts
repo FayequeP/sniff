@@ -743,6 +743,8 @@ describe("witnessed test scripts", () => {
     [{ test: "nyc npm run unit", unit: "jest" }],
     [{ test: "vitest run && c8 report" }],
     [{ test: "mocha --require ./setup.cjs" }],
+    [{ test: "c8 npm exec -- mocha" }],
+    [{ test: "nyc npm exec -- mocha" }],
   ])("witnesses %j", (scripts) => {
     expect(resolve(scripts, "off")).toHaveProperty("reason");
     expect(resolve(scripts, "auto")).toMatchObject({ witness: true });
@@ -763,6 +765,13 @@ describe("witnessed test scripts", () => {
       requires: ["ts-node/register", "./setup.cjs"],
       witness: true,
     });
+    for (const test of ["npm exec -- mocha -r ./setup.cjs", "c8 npm exec -- mocha -r ./setup.cjs"])
+      expect(resolve({ test }, "auto")).toEqual({
+        runner: "mocha",
+        projects: [],
+        requires: ["./setup.cjs"],
+        witness: true,
+      });
     expect(resolve({ test: "mocha -r ./setup.cjs" }, "off")).toEqual({
       reason: "The test script passes `-r` to mocha, which Sniff cannot preserve.",
     });
@@ -816,6 +825,11 @@ describe("witnessed test scripts", () => {
     [{ test: "c8 report" }, "runs no Vitest, Jest or Mocha command that Sniff can identify"],
     [{ test: "c8 -- mocha" }, "forwards arguments through `c8`"],
     [{ test: "c8 pnpm -r test" }, "runs `pnpm -r test` in another package or directory"],
+    [{ test: "npm exec -- pnpm -r test" }, "runs `pnpm -r test` in another package or directory"],
+    [
+      { test: "npm exec -w a -- mocha -r ./setup.cjs" },
+      "runs `npm exec -w a -- mocha -r ./setup.cjs` in another package or directory",
+    ],
     [
       { test: "jest && yarn jest --config b.js", pretest: "yarn build", build: "tsup" },
       "runs the test runner more than once",
