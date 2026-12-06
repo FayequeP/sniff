@@ -140,6 +140,23 @@ describe("test script classifier", () => {
       "NODE_ENV=test mocha test/*.js",
     ])
       expect(reasonOf(resolveTestScript({ test: "npm run unit", unit }, "auto"))).toContain(glob);
+    for (const unit of [
+      "LABEL=report* mocha 'test/*.js'",
+      "FOO='a*' mocha 'test/*.js'",
+      "cross-env LABEL=x* mocha 'test/*.js'",
+      "LABEL=x* npx mocha 'test/*.js'",
+    ])
+      expect(resolveTestScript({ test: "npm run unit", unit }, "auto")).toEqual({
+        runner: "mocha",
+        projects: [],
+        args: ["test/*.js"],
+        witness: true,
+      });
+    expect(
+      reasonOf(
+        resolveTestScript({ test: "npm run unit", unit: "LABEL=x* mocha test/*.js" }, "auto"),
+      ),
+    ).toContain(glob);
   });
 
   it("tracks quote state per command, not per text", () => {

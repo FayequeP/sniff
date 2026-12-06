@@ -293,23 +293,13 @@ describe.each(VERSIONS)(
       );
     });
 
-    it("records the files the witnessed Mocha loads, including a test-free --file", () => {
-      const dir = project("mocha --file support/setup.js", {
-        "support/setup.js": "before(function () {});\n",
-        "test/a.js": suite("witnessed"),
-      });
+    function witnessed(dir: string, args: string[]) {
       const witness = mkdtempSync(join(tmpdir(), "sniff-mocha-witness-"));
       made.push(witness);
       const preload = fileURLToPath(new URL("../census/witness-preload.cjs", import.meta.url));
       const result = spawnSync(
         process.execPath,
-        [
-          "--require",
-          preload,
-          join(dir, "node_modules/mocha/bin/mocha.js"),
-          "--file",
-          "support/setup.js",
-        ],
+        ["--require", preload, join(dir, "node_modules/mocha/bin/mocha.js"), ...args],
         {
           cwd: dir,
           encoding: "utf8",
@@ -321,15 +311,57 @@ describe.each(VERSIONS)(
           },
         },
       );
-      expect(result.status, result.stderr).toBe(0);
       const events = readFileSync(join(witness, "witness.log"), "utf8")
         .split("\n")
         .filter(Boolean)
-        .map((line) => JSON.parse(line));
+        .map((line) => JSON.parse(line) as { event: string; files?: string[] });
+      return { result, events };
+    }
+
+    it("records the files the witnessed Mocha loads, including a test-free --file", () => {
+      const dir = project("mocha --file support/setup.js", {
+        "support/setup.js": "before(function () {});\n",
+        "test/a.js": suite("witnessed"),
+      });
+      const { result, events } = witnessed(dir, ["--file", "support/setup.js"]);
+      expect(result.status, result.stderr).toBe(0);
       const loaded = events.find((event) => event.event === "files");
-      expect(loaded?.files.map((file: string) => realpathSync(file))).toEqual(
+      expect(loaded?.files?.map((file) => realpathSync(file))).toEqual(
         [join(dir, "support/setup.js"), join(dir, "test/a.js")].map((file) => realpathSync(file)),
       );
+    });
+
+    it("counts a selected file served from the module cache as loaded once", () => {
+      const dir = project("mocha", {
+        "test/a.js": `${ADD}require("./b.js");\nit("sees b once", function () { assert.equal(globalThis.bodies, 1); });\n`,
+        "test/b.js": "globalThis.bodies = (globalThis.bodies || 0) + 1;\n",
+      });
+      const { result, events } = witnessed(dir, []);
+      expect(result.status, result.stderr).toBe(0);
+      expect(events.filter((event) => event.event === "files")).toHaveLength(1);
+      const loaded = events.find((event) => event.event === "files");
+      expect(loaded?.files?.map((file) => realpathSync(file))).toEqual(
+        [join(dir, "test/a.js"), join(dir, "test/b.js")].map((file) => realpathSync(file)),
+      );
+      expect(runMochaCensus({ root: dir, cwd: dir, files: ["test/a.js"] })).toMatchObject({
+        state: "ok",
+        tests: [{ file: "test/a.js", status: "passed" }],
+      });
+    });
+
+    it("records a rejected load batch and leaves the census unverified", () => {
+      const dir = project("mocha", {
+        "test/a.js": suite("loads"),
+        "test/b.js": 'throw new Error("cannot load");\n',
+      });
+      const { result, events } = witnessed(dir, []);
+      expect(result.status).not.toBe(0);
+      expect(events.map((event) => event.event)).toContain("load-error");
+      expect(events.some((event) => event.event === "files")).toBe(false);
+      expect(runMochaCensus({ root: dir, cwd: dir, files: ["test/a.js"] })).toMatchObject({
+        state: "unverified",
+        reason: "Mocha could not load the selected files",
+      });
     });
 
     it("ignores a shadowed config above the original checkout once Mocha's config is known", () => {

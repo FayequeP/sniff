@@ -47,6 +47,11 @@ const fs = require("node:fs");
 const flag = "--reporter-option=output=";
 const out = process.argv.find((arg) => arg.startsWith(flag));
 if (out) fs.writeFileSync(out.slice(flag.length), process.env.FAKE_MOCHA || "{}");
+if (process.env.FAKE_LOG)
+  fs.appendFileSync(
+    require("node:path").join(process.env.SNIFF_WITNESS_DIR, "witness.log"),
+    process.env.FAKE_LOG.replace("PID", process.pid) + "\\n",
+  );
 process.stdout.write(JSON.stringify(process.argv.slice(2)));
 process.exit(Number(process.env.FAKE_EXIT || 0));
 `;
@@ -425,6 +430,23 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
         reason: `Sniff does not run ${declared.split("@")[0]} test scripts natively`,
       });
     }
+  }, 60_000);
+
+  it("refuses a Mocha run whose load batch was rejected", () => {
+    const root = mochaProject();
+    const empty = { tests: [], passes: [], pending: [], failures: [] };
+    expect(
+      withEnv(
+        {
+          FAKE_MOCHA: JSON.stringify(empty),
+          FAKE_EXIT: "1",
+          FAKE_LOG: JSON.stringify({ event: "load-error", pid: "PID" }).replace('"PID"', "PID"),
+        },
+        () => runNativeTests({ root, cwd: root, runner: "mocha" }),
+      ),
+    ).toEqual({
+      reason: "a mocha run started by the project's test command could not load its test files",
+    });
   }, 60_000);
 
   it("reads Mocha's JSON report and treats hook failures as file errors", () => {

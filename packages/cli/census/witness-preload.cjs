@@ -51,8 +51,22 @@ try {
         try {
           const Mocha = require(path.join(path.dirname(entry), "..", "lib", "mocha.js"));
           const load = Mocha.prototype.loadFilesAsync;
+          // Records that each path was in the file list of a load batch that settled successfully.
+          // A path already in Node's module cache resolves from the cache, so the record does not
+          // show that its body or hooks ran again; a rejected batch records a load error instead.
           Mocha.prototype.loadFilesAsync = async function (...args) {
-            const result = await load.apply(this, args);
+            let result;
+            try {
+              result = await load.apply(this, args);
+            } catch (error) {
+              try {
+                fs.appendFileSync(
+                  log,
+                  `${JSON.stringify({ event: "load-error", pid: process.pid })}\n`,
+                );
+              } catch {}
+              throw error;
+            }
             const files = this.files.map((file) => path.resolve(file));
             fs.appendFileSync(
               log,

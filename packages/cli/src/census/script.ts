@@ -154,7 +154,21 @@ const refuse = (message: string): never => {
 };
 
 const globTokens = new WeakMap<string[], Set<number>>();
-const globSteps = new WeakSet<string[]>();
+
+function slice(tokens: string[], start: number, end?: number): string[] {
+  const items = tokens.slice(start, end);
+  const globs = globTokens.get(tokens);
+  if (globs)
+    globTokens.set(
+      items,
+      new Set(
+        [...globs]
+          .filter((index) => index >= start && (end === undefined || index < end))
+          .map((index) => index - start),
+      ),
+    );
+  return items;
+}
 
 export function tokenizeScript(script: string): string[] {
   const tokens: string[] = [];
@@ -201,17 +215,14 @@ export function tokenizeScript(script: string): string[] {
 }
 
 function steps(tokens: string[]): string[][] {
-  const globs = globTokens.get(tokens);
-  const result: string[][] = [[]];
-  for (const [index, token] of tokens.entries()) {
-    if (token === "&&") result.push([]);
-    else {
-      const step = result.at(-1) as string[];
-      step.push(token);
-      if (globs?.has(index)) globSteps.add(step);
-    }
+  const result: string[][] = [];
+  let start = 0;
+  for (const [index, token] of [...tokens, "&&"].entries()) {
+    if (token !== "&&") continue;
+    if (index === start) refuse("has an empty command");
+    result.push(slice(tokens, start, index));
+    start = index + 1;
   }
-  if (result.some((step) => step.length === 0)) refuse("has an empty command");
   return result;
 }
 
@@ -237,7 +248,12 @@ function classify(step: string[]): Leaf {
   const known = runner || TOOLS.has(name) || name === "vite";
   if (known && command.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(command))
     refuse(`runs \`${command}\` by path, which Sniff cannot verify is the installed ${name}`);
-  if (runner) return { runner: name, args, glob: globSteps.has(step) };
+  if (runner)
+    return {
+      runner: name,
+      args,
+      glob: [...(globTokens.get(step) ?? [])].some((index) => index > 0),
+    };
   if (TOOLS.has(name) || (name === "vite" && args[0] === "build")) return { tool: step.join(" ") };
   return refuse(
     `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`,
@@ -381,12 +397,8 @@ function expandScript(scripts: Scripts, name: string, stack: string[]): Leaf[] {
 }
 
 function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
-  const part = (items: string[]) => {
-    if (globSteps.has(step)) globSteps.add(items);
-    return items;
-  };
-  const tokens = part([...step]);
-  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
+  let tokens = step;
+  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens = slice(tokens, 1);
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
@@ -401,7 +413,7 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
       expandScript(scripts, script, stack),
     );
   };
-  const bin = (rest: string[]) => {
+  const bin = (rest: string[], offset: number) => {
     const index = rest.findIndex((arg) => !arg.startsWith("-"));
     if (
       index < 0 ||
@@ -410,10 +422,10 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
         .some((arg) => !["--no-install", "--yes", "-y", "--no", "--"].includes(arg))
     )
       refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
-    return expandStep(scripts, part(rest.slice(index)), stack);
+    return expandStep(scripts, slice(tokens, offset + index), stack);
   };
-  if (name === "cross-env") return expandStep(scripts, part(args), stack);
-  if (["npx", "pnpx", "bunx"].includes(name)) return bin(args);
+  if (name === "cross-env") return expandStep(scripts, slice(tokens, 1), stack);
+  if (["npx", "pnpx", "bunx"].includes(name)) return bin(args, 1);
   if (name === "nr") return named(args);
   if (["run-s", "run-p", "npm-run-all", "npm-run-all2"].includes(name)) {
     const names = args.filter((arg) => !RUN_ALL_FLAGS.has(arg));
@@ -428,10 +440,10 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
     if (["test", "t", "tst"].includes(sub) && rest.every((arg) => SCRIPT_FLAGS.has(arg)))
       return expandScript(scripts, "test", stack);
     if (["run", "run-script", "rum", "urn"].includes(sub)) return named(rest);
-    if (sub === "exec" || (name === "npm" && sub === "x")) return bin(rest);
+    if (sub === "exec" || (name === "npm" && sub === "x")) return bin(rest, 2);
     if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
       if (typeof scripts[sub] === "string") return named([sub, ...rest]);
-      return expandStep(scripts, part([sub, ...rest]), stack);
+      return expandStep(scripts, slice(tokens, 1), stack);
     }
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
