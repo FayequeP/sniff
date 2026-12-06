@@ -149,23 +149,30 @@ const COVERAGE: Record<string, { booleans: Set<string>; commands: Set<string> }>
   },
 };
 
-const EXEC_FLAGS = new Set(["--no-install", "--yes", "-y", "--no"]);
+const NPM_FLAGS = new Set(["--yes", "-y", "--no"]);
+const BUNX_FLAGS = new Set(["--no-install", "--no", "--no-yes", "-n", "--silent", "--verbose"]);
 const NO_FLAGS = new Set<string>();
 const EXEC: Record<
   string,
-  { options: Set<string>; separator?: true; ownsAll?: true; downloads?: true }
+  {
+    options: Set<string>;
+    separator?: "optional" | "required";
+    strict?: true;
+    downloads?: true;
+    shorthand?: true;
+  }
 > = {
-  npx: { options: EXEC_FLAGS, separator: true },
-  "npm exec": { options: EXEC_FLAGS, separator: true, ownsAll: true },
-  "npm x": { options: EXEC_FLAGS, separator: true, ownsAll: true },
-  bunx: { options: EXEC_FLAGS },
+  npx: { options: NPM_FLAGS, separator: "optional", strict: true },
+  "npm exec": { options: NPM_FLAGS, separator: "required", strict: true },
+  "npm x": { options: NPM_FLAGS, separator: "required", strict: true },
+  bunx: { options: BUNX_FLAGS, separator: "optional", strict: true },
   "pnpm exec": { options: NO_FLAGS },
   "yarn exec": { options: NO_FLAGS },
   "yarnpkg exec": { options: NO_FLAGS },
-  "pnpm <bin>": { options: NO_FLAGS },
-  "yarn <bin>": { options: NO_FLAGS },
-  "yarnpkg <bin>": { options: NO_FLAGS },
   "cross-env": { options: NO_FLAGS },
+  "pnpm <bin>": { options: NO_FLAGS, shorthand: true },
+  "yarn <bin>": { options: NO_FLAGS, shorthand: true },
+  "yarnpkg <bin>": { options: NO_FLAGS, shorthand: true },
   pnpx: { options: NO_FLAGS, downloads: true },
   "pnpm dlx": { options: NO_FLAGS, downloads: true },
   "yarn dlx": { options: NO_FLAGS, downloads: true },
@@ -469,23 +476,33 @@ function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
   const launcher = execLauncher(scripts, name, args);
   if (launcher) {
     const entry = EXEC[launcher] as (typeof EXEC)[string];
-    const rest = launcher.includes(" ") && !launcher.endsWith("<bin>") ? args.slice(1) : args;
-    let index = rest.findIndex((arg) => !arg.startsWith("-") || (entry.separator && arg === "--"));
+    if (entry.shorthand)
+      refuse(
+        `runs \`${tokens.join(" ")}\`, which ${name} can resolve to a built-in command or a workspace script before a binary; use \`${name} exec ${args[0]}\``,
+      );
+    const rest = launcher.includes(" ") ? args.slice(1) : args;
+    let index =
+      entry.separator === "required"
+        ? rest.indexOf("--")
+        : rest.findIndex((arg) => !arg.startsWith("-") || (entry.separator && arg === "--"));
     if (index < 0) index = rest.length;
     const prefix = rest.slice(0, index);
-    const child = rest[index] === "--" ? rest.slice(index + 1) : rest.slice(index);
-    scoped(
-      entry.ownsAll && rest.includes("--")
-        ? rest.slice(0, rest.indexOf("--"))
-        : entry.ownsAll
-          ? rest
-          : prefix,
-    );
+    const separated = rest[index] === "--";
+    const child = separated ? rest.slice(index + 1) : rest.slice(index);
+    scoped(prefix);
     if (entry.downloads)
       refuse(
         `runs \`${tokens.join(" ")}\`, which downloads a package instead of running the installed one`,
       );
-    if (!child.length || prefix.some((arg) => !entry.options.has(arg)))
+    const unparsed =
+      prefix.some((arg) => !entry.options.has(arg)) ||
+      (entry.separator === "required" && !separated) ||
+      (!separated && prefix.length > 0 && ["true", "false", "null"].includes(child[0] ?? ""));
+    if (entry.strict && unparsed)
+      refuse(
+        `runs \`${tokens.join(" ")}\` with ${launcher} arguments Sniff can't parse unambiguously`,
+      );
+    if (!child.length || unparsed)
       refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
     return expandStep(scripts, child, stack);
   }
