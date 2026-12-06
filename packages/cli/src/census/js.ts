@@ -345,6 +345,7 @@ function runVitest(
       "Vitest did not identify the focused task",
       "Vitest caches could not be isolated",
       "Vitest package config specifiers are not supported",
+      "Vitest config specifier is ambiguous between a package and a local file",
     ]);
     return unverified(
       message.success &&
