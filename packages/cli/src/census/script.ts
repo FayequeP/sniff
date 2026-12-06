@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
@@ -557,23 +557,16 @@ function classify(step: string[]): Leaf {
   );
 }
 
-function mochaRequires(args: string[]): { kept: string[]; requires: string[] } {
-  const kept: string[] = [];
+function mochaRequires(args: string[]): string[] {
   const requires: string[] = [];
-  for (let index = 0; index < args.length; index++) {
+  for (let index = 0; index < args.length && args[index] !== "--"; index++) {
     const arg = args[index] as string;
     const next = args[index + 1];
-    if (arg === "--") {
-      kept.push(...args.slice(index));
-      break;
-    }
     if (arg.startsWith("--require=")) requires.push(arg.slice("--require=".length));
-    else if ((arg === "-r" || arg === "--require") && next !== undefined && !next.startsWith("-")) {
+    else if ((arg === "-r" || arg === "--require") && next !== undefined && !next.startsWith("-"))
       requires.push(next);
-      index++;
-    } else kept.push(arg);
   }
-  return { kept, requires };
+  return requires;
 }
 
 function options(
@@ -587,11 +580,10 @@ function options(
       refuse(
         "passes an unquoted glob to mocha, which shells expand differently; quote it so Mocha expands it",
       );
-    if (!witnessed) return { runner, projects: [], args };
-    const { kept, requires } = mochaRequires(args);
+    const requires = witnessed ? mochaRequires(args) : [];
     return requires.length
-      ? { runner, projects: [], args: kept, requires }
-      : { runner, projects: [], args: kept };
+      ? { runner, projects: [], args, requires }
+      : { runner, projects: [], args };
   }
   const table = FLAGS[runner];
   const script: TestScript = { runner, projects: [] };
@@ -647,7 +639,7 @@ export function resolveTestScript(
   if (equivalence === "off" || modeled === undefined) return modeled;
   if (
     !("reason" in modeled) &&
-    !(modeled.runner === "mocha" && mochaRequires(modeled.args ?? []).requires.length)
+    !(modeled.runner === "mocha" && mochaRequires(modeled.args ?? []).length)
   )
     return equivalence === "native" ? { ...modeled, witness: true } : modeled;
   return resolveWitnessedScript(scripts as Scripts, cwd);
@@ -744,10 +736,9 @@ function expandStep(scripts: Scripts, step: string[], stack: string[], cwd?: str
   const launcher = execLauncher(scripts, name, args);
   if (launcher) {
     const entry = EXEC[launcher] as (typeof EXEC)[string];
-    if (entry.shorthand && !shorthandBinary(name, args[0] as string, cwd))
-      refuse(
-        `runs \`${tokens.join(" ")}\`, which ${name} can resolve to a built-in command or a workspace script before a binary; use \`${name} exec ${args[0]}\``,
-      );
+    const shorthand = entry.shorthand && shorthandRefusal(name, args[0] as string, cwd);
+    if (shorthand)
+      refuse(`runs \`${tokens.join(" ")}\`, ${shorthand}; use \`${name} exec ${args[0]}\``);
     const offset = launcher.includes(" ") && !entry.shorthand ? 2 : 1;
     const rest = tokens.slice(offset);
     let index =
@@ -800,8 +791,13 @@ function expandStep(scripts: Scripts, step: string[], stack: string[], cwd?: str
     if (["test", "t", "tst"].includes(sub) && rest.every((arg) => SCRIPT_FLAGS.has(arg)))
       return expandScript(scripts, "test", stack, cwd);
     if (["run", "run-script", "rum", "urn"].includes(sub)) return named(rest);
-    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun")
+    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
+      if (sub !== "start" && (name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(sub))
+        refuse(
+          `runs \`${tokens.join(" ")}\`, which ${name} dispatches to its built-in \`${sub}\` command rather than a script`,
+        );
       return named([sub, ...rest]);
+    }
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
@@ -821,53 +817,41 @@ function execLauncher(scripts: Scripts, name: string, args: string[]): string | 
   return `${name} <bin>`;
 }
 
-function shorthandBinary(name: string, word: string, cwd: string | undefined): boolean {
-  if (!cwd || !/^[a-z0-9][a-z0-9._-]*$/i.test(word)) return false;
-  if ((name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(word)) return false;
-  if (name !== "pnpm" && yarnMayRedirect(cwd, word)) return false;
+function shorthandRefusal(name: string, word: string, cwd: string | undefined) {
+  const builtin = `which ${name} can resolve to a built-in command or a workspace script before a binary`;
+  if (!cwd || !/^[a-z0-9][a-z0-9._-]*$/i.test(word)) return builtin;
+  if ((name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(word)) return builtin;
+  if (name !== "pnpm" && !pinnedYarnOne(cwd))
+    return `which Yarn 2 and later resolve from their install state rather than node_modules/.bin, and the project isn't pinned to Yarn 1`;
   const bin = join(cwd, "node_modules", ".bin", word);
-  return existsSync(bin) || existsSync(`${bin}.cmd`);
+  return existsSync(bin) || existsSync(`${bin}.cmd`) ? undefined : builtin;
 }
 
-function yarnMayRedirect(cwd: string, word: string): boolean {
-  const hasScript = (dir: string) => {
-    const manifest: unknown = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    const scripts = (manifest as { scripts?: Record<string, unknown> } | null)?.scripts;
-    return typeof scripts === "object" && scripts !== null && Object.hasOwn(scripts, word);
-  };
+function pinnedYarnOne(cwd: string): boolean {
+  let one = false;
   try {
     for (let dir = cwd; ; dir = dirname(dir)) {
-      const rc = join(dir, ".yarnrc.yml");
-      if (existsSync(rc) && /^plugins\s*:/m.test(readFileSync(rc, "utf8"))) return true;
+      if (existsSync(join(dir, ".yarnrc.yml"))) return false;
+      const lock = join(dir, "yarn.lock");
+      if (existsSync(lock)) {
+        const text = readFileSync(lock, "utf8");
+        if (/^__metadata:/m.test(text)) return false;
+        if (/^# yarn lockfile v1$/m.test(text)) one = true;
+      }
       const manifest = join(dir, "package.json");
-      const declared = existsSync(manifest)
-        ? (JSON.parse(readFileSync(manifest, "utf8")) as { workspaces?: unknown } | null)
-            ?.workspaces
-        : undefined;
-      if (declared !== undefined) {
-        const patterns = Array.isArray(declared)
-          ? declared
-          : (declared as { packages?: unknown } | null)?.packages;
-        if (!Array.isArray(patterns) || hasScript(dir)) return true;
-        for (const pattern of patterns) {
-          if (typeof pattern !== "string" || !/^[\w.@-]+(?:\/[\w.@-]+)*(?:\/\*)?$/.test(pattern))
-            return true;
-          const base = join(dir, pattern.replace(/\/\*$/, ""));
-          const members = pattern.endsWith("/*")
-            ? existsSync(base)
-              ? readdirSync(base, { withFileTypes: true })
-                  .filter((entry) => entry.isDirectory())
-                  .map((entry) => join(base, entry.name))
-              : []
-            : [base];
-          for (const member of members)
-            if (existsSync(join(member, "package.json")) && hasScript(member)) return true;
+      if (existsSync(manifest)) {
+        const pinned = (
+          JSON.parse(readFileSync(manifest, "utf8")) as { packageManager?: unknown } | null
+        )?.packageManager;
+        if (pinned !== undefined) {
+          if (typeof pinned !== "string" || !/^yarn@1\./.test(pinned)) return false;
+          one = true;
         }
       }
-      if (dirname(dir) === dir) return false;
+      if (dirname(dir) === dir) return one;
     }
   } catch {
-    return true;
+    return false;
   }
 }
 

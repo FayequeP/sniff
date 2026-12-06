@@ -293,6 +293,22 @@ describe.each(VERSIONS)(
       );
     });
 
+    it("keeps Mocha's argument roles when the witness allows a command-line --require", () => {
+      const dir = project("mocha --sort -r ./init.cjs false", {
+        "false.js": suite("positional false"),
+        "test/a.js": suite("not selected"),
+        "init.cjs": "globalThis.ready = true;\n",
+      });
+      expect(listMochaFiles({ root: dir, cwd: dir, files: [], equivalence: "auto" })).toEqual([
+        "false.js",
+      ]);
+      expect(() => listMochaFiles({ root: dir, cwd: dir, files: [] })).toThrow(/--require/);
+      write(dir, { ".mocharc.yml": "require: ./other.cjs\n", "other.cjs": "" });
+      expect(() => listMochaFiles({ root: dir, cwd: dir, files: [], equivalence: "auto" })).toThrow(
+        /--require/,
+      );
+    });
+
     function witnessed(dir: string, args: string[]) {
       const witness = mkdtempSync(join(tmpdir(), "sniff-mocha-witness-"));
       made.push(witness);

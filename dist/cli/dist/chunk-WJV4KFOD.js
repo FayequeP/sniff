@@ -299,7 +299,7 @@ import {
   existsSync as existsSync8,
   mkdirSync as mkdirSync3,
   mkdtempSync as mkdtempSync7,
-  readdirSync as readdirSync7,
+  readdirSync as readdirSync6,
   readFileSync as readFileSync9,
   realpathSync as realpathSync7,
   rmSync as rmSync7,
@@ -1327,7 +1327,7 @@ function safeJestTransform({
 }
 
 // ../cli/src/census/script.ts
-import { existsSync as existsSync3, readdirSync as readdirSync3, readFileSync as readFileSync4 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
 import { dirname as dirname3, join as join3 } from "node:path";
 var LAUNCHERS = /* @__PURE__ */ new Set([
   "npm",
@@ -1827,22 +1827,15 @@ function classify(step) {
   );
 }
 function mochaRequires(args) {
-  const kept = [];
   const requires = [];
-  for (let index = 0; index < args.length; index++) {
+  for (let index = 0; index < args.length && args[index] !== "--"; index++) {
     const arg = args[index];
     const next = args[index + 1];
-    if (arg === "--") {
-      kept.push(...args.slice(index));
-      break;
-    }
     if (arg.startsWith("--require=")) requires.push(arg.slice("--require=".length));
-    else if ((arg === "-r" || arg === "--require") && next !== void 0 && !next.startsWith("-")) {
+    else if ((arg === "-r" || arg === "--require") && next !== void 0 && !next.startsWith("-"))
       requires.push(next);
-      index++;
-    } else kept.push(arg);
   }
-  return { kept, requires };
+  return requires;
 }
 function options(runner, args, glob = false, witnessed = false) {
   if (runner === "mocha") {
@@ -1850,9 +1843,8 @@ function options(runner, args, glob = false, witnessed = false) {
       refuse(
         "passes an unquoted glob to mocha, which shells expand differently; quote it so Mocha expands it"
       );
-    if (!witnessed) return { runner, projects: [], args };
-    const { kept, requires } = mochaRequires(args);
-    return requires.length ? { runner, projects: [], args: kept, requires } : { runner, projects: [], args: kept };
+    const requires = witnessed ? mochaRequires(args) : [];
+    return requires.length ? { runner, projects: [], args, requires } : { runner, projects: [], args };
   }
   const table = FLAGS[runner];
   const script = { runner, projects: [] };
@@ -1899,7 +1891,7 @@ function options(runner, args, glob = false, witnessed = false) {
 function resolveTestScript(scripts, equivalence = "off", cwd) {
   const modeled = resolveModeledScript(scripts);
   if (equivalence === "off" || modeled === void 0) return modeled;
-  if (!("reason" in modeled) && !(modeled.runner === "mocha" && mochaRequires(modeled.args ?? []).requires.length))
+  if (!("reason" in modeled) && !(modeled.runner === "mocha" && mochaRequires(modeled.args ?? []).length))
     return equivalence === "native" ? { ...modeled, witness: true } : modeled;
   return resolveWitnessedScript(scripts, cwd);
 }
@@ -1982,10 +1974,9 @@ function expandStep(scripts, step, stack, cwd) {
   const launcher = execLauncher(scripts, name, args);
   if (launcher) {
     const entry = EXEC[launcher];
-    if (entry.shorthand && !shorthandBinary(name, args[0], cwd))
-      refuse(
-        `runs \`${tokens.join(" ")}\`, which ${name} can resolve to a built-in command or a workspace script before a binary; use \`${name} exec ${args[0]}\``
-      );
+    const shorthand = entry.shorthand && shorthandRefusal(name, args[0], cwd);
+    if (shorthand)
+      refuse(`runs \`${tokens.join(" ")}\`, ${shorthand}; use \`${name} exec ${args[0]}\``);
     const offset = launcher.includes(" ") && !entry.shorthand ? 2 : 1;
     const rest = tokens.slice(offset);
     let index = entry.separator === "required" ? rest.indexOf("--") : rest.findIndex((arg) => !arg.startsWith("-") || entry.separator && arg === "--");
@@ -2032,8 +2023,13 @@ function expandStep(scripts, step, stack, cwd) {
     if (["test", "t", "tst"].includes(sub) && rest.every((arg) => SCRIPT_FLAGS.has(arg)))
       return expandScript(scripts, "test", stack, cwd);
     if (["run", "run-script", "rum", "urn"].includes(sub)) return named(rest);
-    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun")
+    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
+      if (sub !== "start" && (name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(sub))
+        refuse(
+          `runs \`${tokens.join(" ")}\`, which ${name} dispatches to its built-in \`${sub}\` command rather than a script`
+        );
       return named([sub, ...rest]);
+    }
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
@@ -2051,41 +2047,38 @@ function execLauncher(scripts, name, args) {
     return void 0;
   return `${name} <bin>`;
 }
-function shorthandBinary(name, word, cwd) {
-  if (!cwd || !/^[a-z0-9][a-z0-9._-]*$/i.test(word)) return false;
-  if ((name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(word)) return false;
-  if (name !== "pnpm" && yarnMayRedirect(cwd, word)) return false;
+function shorthandRefusal(name, word, cwd) {
+  const builtin = `which ${name} can resolve to a built-in command or a workspace script before a binary`;
+  if (!cwd || !/^[a-z0-9][a-z0-9._-]*$/i.test(word)) return builtin;
+  if ((name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(word)) return builtin;
+  if (name !== "pnpm" && !pinnedYarnOne(cwd))
+    return `which Yarn 2 and later resolve from their install state rather than node_modules/.bin, and the project isn't pinned to Yarn 1`;
   const bin = join3(cwd, "node_modules", ".bin", word);
-  return existsSync3(bin) || existsSync3(`${bin}.cmd`);
+  return existsSync3(bin) || existsSync3(`${bin}.cmd`) ? void 0 : builtin;
 }
-function yarnMayRedirect(cwd, word) {
-  const hasScript = (dir) => {
-    const manifest = JSON.parse(readFileSync4(join3(dir, "package.json"), "utf8"));
-    const scripts = manifest?.scripts;
-    return typeof scripts === "object" && scripts !== null && Object.hasOwn(scripts, word);
-  };
+function pinnedYarnOne(cwd) {
+  let one = false;
   try {
     for (let dir = cwd; ; dir = dirname3(dir)) {
-      const rc = join3(dir, ".yarnrc.yml");
-      if (existsSync3(rc) && /^plugins\s*:/m.test(readFileSync4(rc, "utf8"))) return true;
+      if (existsSync3(join3(dir, ".yarnrc.yml"))) return false;
+      const lock = join3(dir, "yarn.lock");
+      if (existsSync3(lock)) {
+        const text = readFileSync4(lock, "utf8");
+        if (/^__metadata:/m.test(text)) return false;
+        if (/^# yarn lockfile v1$/m.test(text)) one = true;
+      }
       const manifest = join3(dir, "package.json");
-      const declared = existsSync3(manifest) ? JSON.parse(readFileSync4(manifest, "utf8"))?.workspaces : void 0;
-      if (declared !== void 0) {
-        const patterns = Array.isArray(declared) ? declared : declared?.packages;
-        if (!Array.isArray(patterns) || hasScript(dir)) return true;
-        for (const pattern of patterns) {
-          if (typeof pattern !== "string" || !/^[\w.@-]+(?:\/[\w.@-]+)*(?:\/\*)?$/.test(pattern))
-            return true;
-          const base = join3(dir, pattern.replace(/\/\*$/, ""));
-          const members = pattern.endsWith("/*") ? existsSync3(base) ? readdirSync3(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join3(base, entry.name)) : [] : [base];
-          for (const member of members)
-            if (existsSync3(join3(member, "package.json")) && hasScript(member)) return true;
+      if (existsSync3(manifest)) {
+        const pinned = JSON.parse(readFileSync4(manifest, "utf8"))?.packageManager;
+        if (pinned !== void 0) {
+          if (typeof pinned !== "string" || !/^yarn@1\./.test(pinned)) return false;
+          one = true;
         }
       }
-      if (dirname3(dir) === dir) return false;
+      if (dirname3(dir) === dir) return one;
     }
   } catch {
-    return true;
+    return false;
   }
 }
 function coverageCommand(name, args) {
@@ -2766,7 +2759,7 @@ import {
   existsSync as existsSync5,
   lstatSync as lstatSync3,
   mkdtempSync as mkdtempSync4,
-  readdirSync as readdirSync4,
+  readdirSync as readdirSync3,
   readFileSync as readFileSync6,
   realpathSync as realpathSync4,
   rmSync as rmSync4
@@ -2928,6 +2921,7 @@ function selection(request) {
             runner,
             mochaDir: dirname4(metadataPath),
             args,
+            witness: script.witness === true,
             output
           })
         },
@@ -3019,7 +3013,7 @@ function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
   if (!checkNested) return selected;
   const visit = (dir) => {
     request.budget?.check();
-    for (const entry of readdirSync4(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue;
       const file = join4(dir, entry.name);
       if (entry.isSymbolicLink()) {
@@ -3031,7 +3025,7 @@ function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
       }
     }
   };
-  for (const entry of readdirSync4(join4(request.cwd, "test"), { withFileTypes: true })) {
+  for (const entry of readdirSync3(join4(request.cwd, "test"), { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     if (entry.isSymbolicLink()) throw new Error("Stryker test selection contains a symlink");
     if (entry.isDirectory()) visit(join4(request.cwd, "test", entry.name));
@@ -3134,7 +3128,7 @@ import {
   mkdirSync as mkdirSync2,
   mkdtempSync as mkdtempSync5,
   openSync,
-  readdirSync as readdirSync5,
+  readdirSync as readdirSync4,
   readFileSync as readFileSync7,
   readSync,
   realpathSync as realpathSync5,
@@ -3367,7 +3361,7 @@ function collect(request, directory, exit) {
     else exits.set(parsed.data.pid, parsed.data.code);
   }
   const known = new Set([...starts.values()].map((start) => start.report));
-  if (readdirSync5(directory).some(
+  if (readdirSync4(directory).some(
     (name) => name !== "witness.log" && !known.has(path3.join(directory, name))
   ))
     return { reason: "the witness directory holds a report Sniff did not request" };
@@ -3541,7 +3535,7 @@ function keepEvidence(diagnostics, directory, record) {
   const keep = (file, data) => writeFileSync2(file, data, { mode: 384, flag: "wx" });
   try {
     mkdirSync2(path3.join(diagnostics, "witness"), { recursive: true, mode: 448 });
-    for (const name of readdirSync5(directory)) {
+    for (const name of readdirSync4(directory)) {
       if (!/^(?:witness\.log|(?:jest|vitest|mocha)-\d+\.json)$/.test(name)) continue;
       const data = readEvidence(path3.join(directory, name));
       if (data) keep(path3.join(diagnostics, "witness", name), data);
@@ -3700,7 +3694,7 @@ function runPytestCensus(request) {
 
 // ../cli/src/census/snapshot-guard.ts
 import { createHash as createHash2 } from "node:crypto";
-import { lstatSync as lstatSync6, readdirSync as readdirSync6 } from "node:fs";
+import { lstatSync as lstatSync6, readdirSync as readdirSync5 } from "node:fs";
 import { join as join6 } from "node:path";
 var DEPTH = 4;
 var LIMIT = 1e5;
@@ -3713,7 +3707,7 @@ function fingerprintCheckout(root, budget, record) {
   const walk = (dir, depth) => {
     let names;
     try {
-      names = readdirSync6(dir).sort();
+      names = readdirSync5(dir).sort();
     } catch {
       return true;
     }
@@ -4165,7 +4159,7 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
       if (isDefaultJsTest(file)) return true;
       for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
         if (!cache.has(dir)) {
-          const names = workingTree ? existsSync8(join7(root, dir)) ? readdirSync7(join7(root, dir)) : [] : tracked.get(dir) ?? [];
+          const names = workingTree ? existsSync8(join7(root, dir)) ? readdirSync6(join7(root, dir)) : [] : tracked.get(dir) ?? [];
           let uncertain = names.some(
             (name) => isTestRunnerConfig(name) && !/^\.?pytest\.(?:ini|toml)$/.test(name)
           );
