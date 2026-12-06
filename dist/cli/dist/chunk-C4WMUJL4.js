@@ -1451,7 +1451,18 @@ var refuse = (message) => {
   throw new Refusal(message);
 };
 var globTokens = /* @__PURE__ */ new WeakMap();
-var globSteps = /* @__PURE__ */ new WeakSet();
+function slice(tokens, start, end) {
+  const items = tokens.slice(start, end);
+  const globs = globTokens.get(tokens);
+  if (globs)
+    globTokens.set(
+      items,
+      new Set(
+        [...globs].filter((index) => index >= start && (end === void 0 || index < end)).map((index) => index - start)
+      )
+    );
+  return items;
+}
 function tokenizeScript(script) {
   const tokens = [];
   const globs = /* @__PURE__ */ new Set();
@@ -1496,17 +1507,14 @@ function tokenizeScript(script) {
   return tokens;
 }
 function steps(tokens) {
-  const globs = globTokens.get(tokens);
-  const result = [[]];
-  for (const [index, token] of tokens.entries()) {
-    if (token === "&&") result.push([]);
-    else {
-      const step = result.at(-1);
-      step.push(token);
-      if (globs?.has(index)) globSteps.add(step);
-    }
+  const result = [];
+  let start = 0;
+  for (const [index, token] of [...tokens, "&&"].entries()) {
+    if (token !== "&&") continue;
+    if (index === start) refuse("has an empty command");
+    result.push(slice(tokens, start, index));
+    start = index + 1;
   }
-  if (result.some((step) => step.length === 0)) refuse("has an empty command");
   return result;
 }
 function unsupportedRunner(name, args) {
@@ -1528,7 +1536,12 @@ function classify(step) {
   const known = runner || TOOLS.has(name) || name === "vite";
   if (known && command.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(command))
     refuse(`runs \`${command}\` by path, which Sniff cannot verify is the installed ${name}`);
-  if (runner) return { runner: name, args, glob: globSteps.has(step) };
+  if (runner)
+    return {
+      runner: name,
+      args,
+      glob: [...globTokens.get(step) ?? []].some((index) => index > 0)
+    };
   if (TOOLS.has(name) || name === "vite" && args[0] === "build") return { tool: step.join(" ") };
   return refuse(
     `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`
@@ -1654,12 +1667,8 @@ function expandScript(scripts, name, stack) {
   return leaves;
 }
 function expandStep(scripts, step, stack) {
-  const part = (items) => {
-    if (globSteps.has(step)) globSteps.add(items);
-    return items;
-  };
-  const tokens = part([...step]);
-  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
+  let tokens = step;
+  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens = slice(tokens, 1);
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
@@ -1674,14 +1683,14 @@ function expandStep(scripts, step, stack) {
       (script) => expandScript(scripts, script, stack)
     );
   };
-  const bin = (rest) => {
+  const bin = (rest, offset) => {
     const index = rest.findIndex((arg) => !arg.startsWith("-"));
     if (index < 0 || rest.slice(0, index).some((arg) => !["--no-install", "--yes", "-y", "--no", "--"].includes(arg)))
       refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
-    return expandStep(scripts, part(rest.slice(index)), stack);
+    return expandStep(scripts, slice(tokens, offset + index), stack);
   };
-  if (name === "cross-env") return expandStep(scripts, part(args), stack);
-  if (["npx", "pnpx", "bunx"].includes(name)) return bin(args);
+  if (name === "cross-env") return expandStep(scripts, slice(tokens, 1), stack);
+  if (["npx", "pnpx", "bunx"].includes(name)) return bin(args, 1);
   if (name === "nr") return named(args);
   if (["run-s", "run-p", "npm-run-all", "npm-run-all2"].includes(name)) {
     const names = args.filter((arg) => !RUN_ALL_FLAGS.has(arg));
@@ -1696,10 +1705,10 @@ function expandStep(scripts, step, stack) {
     if (["test", "t", "tst"].includes(sub) && rest.every((arg) => SCRIPT_FLAGS.has(arg)))
       return expandScript(scripts, "test", stack);
     if (["run", "run-script", "rum", "urn"].includes(sub)) return named(rest);
-    if (sub === "exec" || name === "npm" && sub === "x") return bin(rest);
+    if (sub === "exec" || name === "npm" && sub === "x") return bin(rest, 2);
     if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
       if (typeof scripts[sub] === "string") return named([sub, ...rest]);
-      return expandStep(scripts, part([sub, ...rest]), stack);
+      return expandStep(scripts, slice(tokens, 1), stack);
     }
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
@@ -2793,7 +2802,8 @@ var logLine = external_exports.union([
     report: external_exports.string().nullable()
   }),
   external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() }),
-  external_exports.object({ event: external_exports.literal("files"), pid: external_exports.number().int(), files: external_exports.array(external_exports.string()) })
+  external_exports.object({ event: external_exports.literal("files"), pid: external_exports.number().int(), files: external_exports.array(external_exports.string()) }),
+  external_exports.object({ event: external_exports.literal("load-error"), pid: external_exports.number().int() })
 ]);
 var Retried = class extends Error {
 };
@@ -2941,12 +2951,14 @@ function collect(request, directory, exit) {
   const starts = /* @__PURE__ */ new Map();
   const exits = /* @__PURE__ */ new Map();
   const loads = /* @__PURE__ */ new Map();
+  const loadErrors = /* @__PURE__ */ new Set();
   for (const line of lines) {
     const parsed = logLine.safeParse(JSON.parse(line));
     if (!parsed.success) return { reason: "the witness log is invalid" };
     if (parsed.data.event === "start") starts.set(parsed.data.pid, parsed.data);
     else if (parsed.data.event === "files")
       loads.set(parsed.data.pid, [...loads.get(parsed.data.pid) ?? [], ...parsed.data.files]);
+    else if (parsed.data.event === "load-error") loadErrors.add(parsed.data.pid);
     else exits.set(parsed.data.pid, parsed.data.code);
   }
   const known = new Set([...starts.values()].map((start) => start.report));
@@ -2969,6 +2981,10 @@ function collect(request, directory, exit) {
   for (const start of starts.values()) {
     if (!start.report)
       return { reason: `${start.runner} ${start.version} is not supported by Sniff's witness` };
+    if (loadErrors.has(start.pid))
+      return {
+        reason: `a ${start.runner} run started by the project's test command could not load its test files`
+      };
     if (!existsSync6(start.report))
       return {
         reason: `a ${start.runner} run started by the project's test command wrote no report`

@@ -86,7 +86,12 @@ async function main() {
   const mocha = new Mocha({ ...input.options, reporter: Reporter });
   mocha.cleanReferencesAfterRun(false);
   for (const file of input.files) mocha.addFile(file);
-  await mocha.loadFilesAsync();
+  try {
+    await mocha.loadFilesAsync();
+  } catch {
+    write("unverified", "Mocha could not load the selected files");
+    return;
+  }
   loaded = [...mocha.files];
   collect(mocha.suite);
   const seen = new Set();
