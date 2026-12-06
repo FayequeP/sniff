@@ -116,4 +116,23 @@ describe("test script classifier", () => {
       args: ["test/**/*.spec.js", "--recursive", "--timeout", "20000"],
     });
   });
+
+  it("refuses an unquoted Mocha glob wherever the runner leaf comes from", () => {
+    const glob = "passes an unquoted glob to mocha";
+    expect(reasonOf(resolve("mocha test/*.js"))).toContain(glob);
+    expect(
+      reasonOf(resolveTestScript({ test: "npm run unit", unit: "mocha test/*.js" }, "auto")),
+    ).toContain(glob);
+    expect(
+      resolveTestScript(
+        { test: "npm run unit", unit: "mocha --file support/setup.js 'test/*.js'" },
+        "auto",
+      ),
+    ).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["--file", "support/setup.js", "test/*.js"],
+      witness: true,
+    });
+  });
 });
