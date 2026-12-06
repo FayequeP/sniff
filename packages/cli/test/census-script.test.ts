@@ -134,5 +134,29 @@ describe("test script classifier", () => {
       args: ["--file", "support/setup.js", "test/*.js"],
       witness: true,
     });
+    for (const unit of [
+      "npx mocha test/*.js",
+      "cross-env CI=1 mocha test/*.js",
+      "NODE_ENV=test mocha test/*.js",
+    ])
+      expect(reasonOf(resolveTestScript({ test: "npm run unit", unit }, "auto"))).toContain(glob);
+  });
+
+  it("tracks quote state per command, not per text", () => {
+    expect(resolve("mocha 'test/*.js' && eslint test/*.js")).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["test/*.js"],
+    });
+    expect(
+      resolveTestScript(
+        {
+          test: "npm run unit && npm run lint",
+          unit: "mocha 'test/*.js'",
+          lint: "eslint test/*.js",
+        },
+        "auto",
+      ),
+    ).toMatchObject({ runner: "mocha", args: ["test/*.js"], witness: true });
   });
 });

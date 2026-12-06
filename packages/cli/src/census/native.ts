@@ -82,6 +82,7 @@ const logLine = z.union([
     report: z.string().nullable(),
   }),
   z.object({ event: z.literal("exit"), pid: z.number().int(), code: z.number().int().nullable() }),
+  z.object({ event: z.literal("files"), pid: z.number().int(), files: z.array(z.string()) }),
 ]);
 
 export interface NativeRequest {
@@ -271,10 +272,13 @@ function collect(request: NativeRequest, directory: string, exit: number | null)
     : [];
   const starts = new Map<number, z.infer<typeof logLine> & { event: "start" }>();
   const exits = new Map<number, number | null>();
+  const loads = new Map<number, string[]>();
   for (const line of lines) {
     const parsed = logLine.safeParse(JSON.parse(line) as unknown);
     if (!parsed.success) return { reason: "the witness log is invalid" };
     if (parsed.data.event === "start") starts.set(parsed.data.pid, parsed.data);
+    else if (parsed.data.event === "files")
+      loads.set(parsed.data.pid, [...(loads.get(parsed.data.pid) ?? []), ...parsed.data.files]);
     else exits.set(parsed.data.pid, parsed.data.code);
   }
   const known = new Set([...starts.values()].map((start) => start.report));
@@ -317,6 +321,13 @@ function collect(request: NativeRequest, directory: string, exit: number | null)
       };
     }
     let runFailed = false;
+    if (start.runner === "mocha" && request.runner === "mocha")
+      for (const file of loads.get(start.pid) ?? []) {
+        const relative = relativeFile(roots, file);
+        if (!relative) continue;
+        observation.loaded ??= new Map();
+        observation.loaded.set(relative, (observation.loaded.get(relative) ?? 0) + 1);
+      }
     for (const file of data) {
       const relative = relativeFile(roots, file.name);
       if (file.loadError) runFailed = true;

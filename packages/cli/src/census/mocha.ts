@@ -30,6 +30,7 @@ const mochaReport = z.object({
   focused: z.array(
     z.object({ file: z.string(), name: z.string(), identity: z.string(), line: z.null() }),
   ),
+  loaded: z.array(z.string()),
   mutationSafe: z.boolean(),
   state: z.enum(["ok", "failed", "unverified"]),
   reason: z.string().nullable(),
@@ -120,7 +121,7 @@ function configFiles(
     }
     if (dir === dirname(dir)) break;
   }
-  if (!originRoot) return found;
+  if (found || !originRoot) return found;
   for (let dir = dirname(realpathSync(originRoot)); ; dir = dirname(dir)) {
     budget?.check();
     if (
@@ -390,8 +391,16 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     ) {
       return unverified("Mocha returned invalid file evidence");
     }
+    const { loaded, ...run } = report.data;
+    if (
+      run.state !== "unverified" &&
+      (loaded.length !== selected.files.length ||
+        selected.files.some((file) => loaded.filter((item) => item === file).length !== 1))
+    ) {
+      return unverified("Mocha did not confirm loading every selected file exactly once");
+    }
     return {
-      ...report.data,
+      ...run,
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) as string })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
