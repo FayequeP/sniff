@@ -231,6 +231,140 @@ describe("Vitest runtime census", () => {
     });
   }, 60_000);
 
+  it("loads the same explicit ./ config as the Vitest CLI when config names repeat", () => {
+    const p = project("vitest");
+    const marker = path.join(p.root, "parent-config-loaded");
+    writeFileSync(
+      path.join(p.root, "packages", "vitest.config.mjs"),
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'yes'); export default { test: { env: { FROM: 'parent' } } };`,
+    );
+    p.write("vitest.config.mjs", `export default { test: { env: { FROM: 'cwd' } } };`);
+    p.write("suite/vitest.config.mjs", `export default { test: { env: { FROM: 'suite' } } };`);
+    p.write(
+      "local.test.js",
+      `import { test, expect } from 'vitest'; test('local', () => expect(process.env.FROM).toBe('cwd'));`,
+    );
+    p.write(
+      "suite/rooted.test.js",
+      `import { test, expect } from 'vitest'; test('rooted', () => expect(process.env.FROM).toBe('suite'));`,
+    );
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --root suite --config ./vitest.config.mjs" },
+      }),
+    );
+    expect(p.census("suite/rooted.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "rooted", status: "passed" }],
+    });
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --config ./vitest.config.mjs" },
+      }),
+    );
+    expect(p.census("local.test.js")).toMatchObject({
+      state: "ok",
+      tests: [{ name: "local", status: "passed" }],
+    });
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
+
+  it("refuses Vitest configs that a package import alias or extension retry could resolve", () => {
+    const p = project("vitest");
+    p.write("local.mjs", "export default {};");
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    p.write(
+      "node_modules/cfg.mjs/package.json",
+      JSON.stringify({ name: "cfg.mjs", type: "module", exports: "./index.js" }),
+    );
+    p.write("node_modules/cfg.mjs/index.js", "export default {};");
+    for (const [config, reason] of [
+      ["'#config'", "Vitest config package import aliases are not supported"],
+      ["cfg", "Vitest package config specifiers are not supported"],
+    ]) {
+      p.write(
+        "package.json",
+        JSON.stringify({
+          type: "module",
+          imports: { "#config": "./local.mjs" },
+          scripts: { test: `vitest run --config ${config}` },
+        }),
+      );
+      expect(p.census("local.test.js"), config).toMatchObject({ state: "unverified", reason });
+    }
+  }, 60_000);
+
+  it("refuses a Vitest config given as an installed package specifier", () => {
+    const p = project("vitest");
+    p.write(
+      "node_modules/shared-vitest-config/package.json",
+      JSON.stringify({
+        name: "shared-vitest-config",
+        type: "module",
+        exports: { "./config": "./vitest.config.mjs" },
+      }),
+    );
+    p.write("node_modules/shared-vitest-config/vitest.config.mjs", "export default {};");
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    p.write(
+      "package.json",
+      JSON.stringify({
+        type: "module",
+        scripts: { test: "vitest run --config shared-vitest-config/config" },
+      }),
+    );
+    expect(p.census("local.test.js")).toMatchObject({
+      state: "unverified",
+      reason: "Vitest package config specifiers are not supported",
+    });
+  }, 30_000);
+
+  it("refuses a Vitest config that names both a package and a local file", () => {
+    const p = project("vitest");
+    const packages = {
+      tool: { ".": "./index.js" },
+      "addons-config": { "./local.mjs": { "node-addons": "./index.js" } },
+      "sync-config": { "./local.mjs": { "module-sync": "./index.js" } },
+      "dir-config": { "./local.mjs": "./dir/" },
+    };
+    for (const [name, exports] of Object.entries(packages)) {
+      p.write(
+        `node_modules/${name}/package.json`,
+        JSON.stringify({ name, type: "module", exports }),
+      );
+      p.write(`node_modules/${name}/index.js`, "export default {};");
+      p.write(`node_modules/${name}/dir/index.js`, "export default {};");
+      p.write(`${name}/local.mjs`, "export default {};");
+    }
+    p.write("app/local.mjs", "export default {};");
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    for (const config of [
+      "tool/local.mjs",
+      "./tool/local.mjs",
+      "addons-config/local.mjs",
+      "sync-config/local.mjs",
+      "dir-config/local.mjs",
+      "app/local.mjs",
+    ]) {
+      p.write(
+        "package.json",
+        JSON.stringify({
+          name: "app",
+          type: "module",
+          scripts: { test: `vitest run --config ${config}` },
+        }),
+      );
+      expect(p.census("local.test.js"), config).toMatchObject({
+        state: "unverified",
+        reason: "Vitest config specifier is ambiguous between a package and a local file",
+      });
+    }
+  }, 60_000);
+
   it("validates the settled configuration before Vite initializes its caches", () => {
     const p = project("vitest");
     const live = mkdtempSync(path.join(tmpdir(), "sniff-live-node-modules-"));
