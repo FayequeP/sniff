@@ -307,7 +307,7 @@ import {
 } from "node:fs";
 import { createRequire as createRequire5 } from "node:module";
 import { tmpdir as tmpdir7 } from "node:os";
-import { basename, dirname as dirname6, isAbsolute as isAbsolute5, join as join7, posix, relative as relative5, resolve as resolve4, sep as sep5 } from "node:path";
+import { basename, dirname as dirname6, isAbsolute as isAbsolute5, join as join7, posix, relative as relative5, resolve as resolve5, sep as sep5 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // ../cli/src/engines/stryker.ts
@@ -940,7 +940,11 @@ function compareGroup(census, native) {
 }
 function compareNative(files, census, native) {
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-  const missing = files.filter((file) => (native.files.get(file) ?? 0) !== 1);
+  const missing = files.filter((file) => {
+    const count = native.files.get(file) ?? 0;
+    if (count === 1) return false;
+    return !(count === 0 && native.loaded?.get(file) === 1 && !census.some((test) => test.file === file));
+  });
   if (missing.length)
     return `the project's test command did not run ${plural(missing.length, "selected test file")} exactly once under Sniff's observation (${missing.join(", ")})`;
   const broken = files.filter((file) => native.fileErrors.has(file));
@@ -1276,22 +1280,22 @@ function safeJestTransform({
     if (!Array.isArray(transform)) return false;
     const jestRequire = createRequire2(jestBinary);
     const projectRequire = createRequire2(path.join(cwd, "package.json"));
-    const resolve5 = (name, project = false) => {
+    const resolve6 = (name, project = false) => {
       try {
         return realpathSync2((project ? projectRequire : jestRequire).resolve(name));
       } catch {
         return void 0;
       }
     };
-    let babelJest = resolve5("babel-jest");
+    let babelJest = resolve6("babel-jest");
     try {
       const cliRequire = createRequire2(jestRequire.resolve("jest-cli"));
       const configRequire = createRequire2(cliRequire.resolve("jest-config"));
       babelJest = realpathSync2(configRequire.resolve("babel-jest"));
     } catch {
     }
-    const tsJest = resolve5("ts-jest", true);
-    const tsJestLegacy = resolve5("ts-jest/legacy", true);
+    const tsJest = resolve6("ts-jest", true);
+    const tsJestLegacy = resolve6("ts-jest/legacy", true);
     const configured = raw.transform === void 0 ? void 0 : Object.entries(raw.transform);
     if (configured && configured.length !== transform.length) return false;
     if (!configured && transform.length > 1) return false;
@@ -1718,12 +1722,6 @@ var FLAGS = {
       "json"
     ]),
     subcommands: /* @__PURE__ */ new Set()
-  },
-  mocha: {
-    pass: {},
-    values: /* @__PURE__ */ new Set(["reporter", "R"]),
-    booleans: /* @__PURE__ */ new Set(["color", "colors", "exit"]),
-    subcommands: /* @__PURE__ */ new Set()
   }
 };
 var Refusal = class extends Error {
@@ -1731,10 +1729,30 @@ var Refusal = class extends Error {
 var refuse = (message) => {
   throw new Refusal(message);
 };
+var globTokens = /* @__PURE__ */ new WeakMap();
+function slice(tokens, start, end) {
+  const items = tokens.slice(start, end);
+  const globs = globTokens.get(tokens);
+  if (globs)
+    globTokens.set(
+      items,
+      new Set(
+        [...globs].filter((index) => index >= start && (end === void 0 || index < end)).map((index) => index - start)
+      )
+    );
+  return items;
+}
 function tokenizeScript(script) {
   const tokens = [];
+  const globs = /* @__PURE__ */ new Set();
   let current = "";
   let started = false;
+  let glob = false;
+  const push = () => {
+    tokens.push(current);
+    if (glob) globs.add(tokens.length - 1);
+    glob = false;
+  };
   for (let index = 0; index < script.length; index++) {
     const char = script[index];
     if (char === "'" || char === '"') {
@@ -1746,11 +1764,11 @@ function tokenizeScript(script) {
       started = true;
       index = end;
     } else if (/\s/.test(char)) {
-      if (started) tokens.push(current);
+      if (started) push();
       current = "";
       started = false;
     } else if (char === "&" && script[index + 1] === "&") {
-      if (started) tokens.push(current);
+      if (started) push();
       tokens.push("&&");
       current = "";
       started = false;
@@ -1758,20 +1776,24 @@ function tokenizeScript(script) {
     } else if (/[|;&<>()$`\\]/.test(char)) {
       refuse(`uses shell syntax \`${char}\` that Sniff cannot classify`);
     } else {
+      if (/[*?[\]{}~]/.test(char)) glob = true;
       current += char;
       started = true;
     }
   }
-  if (started) tokens.push(current);
+  if (started) push();
+  globTokens.set(tokens, globs);
   return tokens;
 }
 function steps(tokens) {
-  const result = [[]];
-  for (const token of tokens) {
-    if (token === "&&") result.push([]);
-    else result.at(-1)?.push(token);
+  const result = [];
+  let start = 0;
+  for (const [index, token] of [...tokens, "&&"].entries()) {
+    if (token !== "&&") continue;
+    if (index === start) refuse("has an empty command");
+    result.push(slice(tokens, start, index));
+    start = index + 1;
   }
-  if (result.some((step) => step.length === 0)) refuse("has an empty command");
   return result;
 }
 function unsupportedRunner(name, args) {
@@ -1793,13 +1815,45 @@ function classify(step) {
   const known = runner || TOOLS.has(name) || name === "vite";
   if (known && command.includes("/") && !/^(?:\.\/)?node_modules\/\.bin\/[^/]+$/.test(command))
     refuse(`runs \`${command}\` by path, which Sniff cannot verify is the installed ${name}`);
-  if (runner) return { runner: name, args };
+  if (runner)
+    return {
+      runner: name,
+      args,
+      glob: [...globTokens.get(step) ?? []].some((index) => index > 0)
+    };
   if (TOOLS.has(name) || name === "vite" && args[0] === "build") return { tool: step.join(" ") };
   return refuse(
     `runs \`${step.join(" ")}\`, which Sniff cannot classify as a test run or a non-test step`
   );
 }
-function options(runner, args, witnessed = false) {
+function mochaRequires(args) {
+  const kept = [];
+  const requires = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    const next = args[index + 1];
+    if (arg === "--") {
+      kept.push(...args.slice(index));
+      break;
+    }
+    if (arg.startsWith("--require=")) requires.push(arg.slice("--require=".length));
+    else if ((arg === "-r" || arg === "--require") && next !== void 0 && !next.startsWith("-")) {
+      requires.push(next);
+      index++;
+    } else kept.push(arg);
+  }
+  return { kept, requires };
+}
+function options(runner, args, glob = false, witnessed = false) {
+  if (runner === "mocha") {
+    if (glob)
+      refuse(
+        "passes an unquoted glob to mocha, which shells expand differently; quote it so Mocha expands it"
+      );
+    if (!witnessed) return { runner, projects: [], args };
+    const { kept, requires } = mochaRequires(args);
+    return requires.length ? { runner, projects: [], args: kept, requires } : { runner, projects: [], args: kept };
+  }
   const table = FLAGS[runner];
   const script = { runner, projects: [] };
   let positional = 0;
@@ -1832,10 +1886,6 @@ function options(runner, args, witnessed = false) {
       value();
       continue;
     }
-    if (witnessed && runner === "mocha" && (raw === "require" || raw === "r")) {
-      script.requires = [...script.requires ?? [], value()];
-      continue;
-    }
     const key = table.pass[raw];
     if (!key) refuse(`passes \`${arg}\` to ${runner}, which Sniff cannot preserve`);
     const selected = value();
@@ -1849,7 +1899,7 @@ function options(runner, args, witnessed = false) {
 function resolveTestScript(scripts, equivalence = "off", cwd) {
   const modeled = resolveModeledScript(scripts);
   if (equivalence === "off" || modeled === void 0) return modeled;
-  if (!("reason" in modeled))
+  if (!("reason" in modeled) && !(modeled.runner === "mocha" && mochaRequires(modeled.args ?? []).requires.length))
     return equivalence === "native" ? { ...modeled, witness: true } : modeled;
   return resolveWitnessedScript(scripts, cwd);
 }
@@ -1916,14 +1966,14 @@ function expandScript(scripts, name, stack, cwd) {
   return leaves;
 }
 function expandStep(scripts, step, stack, cwd) {
-  const tokens = [...step];
-  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
+  let tokens = step;
+  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens = slice(tokens, 1);
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
   if (name in COVERAGE) {
     const child = coverageCommand(name, args);
-    return child ? expandStep(scripts, child, stack, cwd) : [{ tool: tokens.join(" ") }];
+    return child === void 0 ? [{ tool: tokens.join(" ") }] : expandStep(scripts, slice(tokens, 1 + child), stack, cwd);
   }
   const scoped = (owned) => {
     if (owned.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0])))
@@ -1936,12 +1986,13 @@ function expandStep(scripts, step, stack, cwd) {
       refuse(
         `runs \`${tokens.join(" ")}\`, which ${name} can resolve to a built-in command or a workspace script before a binary; use \`${name} exec ${args[0]}\``
       );
-    const rest = launcher.includes(" ") && !entry.shorthand ? args.slice(1) : args;
+    const offset = launcher.includes(" ") && !entry.shorthand ? 2 : 1;
+    const rest = tokens.slice(offset);
     let index = entry.separator === "required" ? rest.indexOf("--") : rest.findIndex((arg) => !arg.startsWith("-") || entry.separator && arg === "--");
     if (index < 0) index = rest.length;
     const prefix = rest.slice(0, index);
     const separated = rest[index] === "--";
-    const child = separated ? rest.slice(index + 1) : rest.slice(index);
+    const child = slice(tokens, offset + index + (separated ? 1 : 0));
     scoped(prefix);
     if (entry.downloads)
       refuse(
@@ -2048,7 +2099,7 @@ function coverageCommand(name, args) {
         refuse(
           `runs \`${name} ${args.join(" ")}\`, whose command Sniff cannot tell from ${name}'s options`
         );
-      return args.slice(index);
+      return index;
     }
     const flag = /^(?:--([^=]+)|-([^-=]))(=.*)?$/.exec(arg);
     if (!flag) refuse(`passes \`${arg}\` to ${name}, which Sniff cannot interpret`);
@@ -2080,7 +2131,7 @@ function resolveWitnessedScript(scripts, cwd) {
     }
     if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves;
-    return { ...options(leaf.runner, leaf.args, true), witness: true };
+    return { ...options(leaf.runner, leaf.args, leaf.glob, true), witness: true };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -2108,14 +2159,14 @@ function resolveModeledScript(scripts) {
     const leaf = leaves[index];
     if (leaves.slice(index + 1).some((step) => "runner" in step))
       refuse("runs the test runner more than once");
-    return options(leaf.runner, leaf.args);
+    return options(leaf.runner, leaf.args, leaf.glob);
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
   }
 }
 function isPlainScript(script) {
-  return script.config === void 0 && script.root === void 0 && script.dir === void 0 && script.projects.length === 0;
+  return script.config === void 0 && script.root === void 0 && script.dir === void 0 && script.projects.length === 0 && !script.args?.length;
 }
 function projectTestScript(cwd, runner, equivalence = "off") {
   const packagePath = join3(cwd, "package.json");
@@ -2722,7 +2773,7 @@ import {
 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { tmpdir as tmpdir4 } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep3 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute3, join as join4, relative as relative3, resolve as resolve3, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var mochaReport = external_exports.object({
   tests: external_exports.array(
@@ -2738,6 +2789,7 @@ var mochaReport = external_exports.object({
   focused: external_exports.array(
     external_exports.object({ file: external_exports.string(), name: external_exports.string(), identity: external_exports.string(), line: external_exports.null() })
   ),
+  loaded: external_exports.array(external_exports.string()),
   mutationSafe: external_exports.boolean(),
   state: external_exports.enum(["ok", "failed", "unverified"]),
   reason: external_exports.string().nullable()
@@ -2758,6 +2810,72 @@ function removeScratch3(directory, expired) {
     throw error;
   }
 }
+var STATIC_CONFIG = /\.(?:jsonc?|ya?ml)$/;
+var CONFIGS = ["cjs", "js", "yaml", "yml", "jsonc", "json"].map((ext) => `.mocharc.${ext}`);
+var selectionReport = external_exports.union([
+  external_exports.object({ reason: external_exports.string() }),
+  external_exports.object({
+    files: external_exports.array(external_exports.string()),
+    options: external_exports.record(external_exports.string(), external_exports.unknown()),
+    exit: external_exports.boolean()
+  })
+]);
+function staticConfig(root, file) {
+  let real;
+  try {
+    real = realpathSync4(file);
+  } catch {
+    throw new Error("The Mocha configuration file could not be resolved");
+  }
+  if (!inside(root, real) || !lstatSync3(real).isFile())
+    throw new Error("Mocha configuration outside the repository cannot be verified");
+}
+function configArgs(root, cwd, args) {
+  let explicit = false;
+  for (let index = 0; index < args.length; index++) {
+    const [flag = "", inline] = args[index].split(/=(.*)/s);
+    if (/^--(?:no-)?package$/.test(flag) || flag === "--no-config") {
+      throw new Error(`The Mocha test script passes \`${flag}\`, which Sniff does not model`);
+    }
+    if (flag !== "--config") continue;
+    const value = inline ?? args[++index];
+    if (!value || !STATIC_CONFIG.test(value)) {
+      throw new Error("Mocha --config must name a JSON or YAML file to be verified");
+    }
+    staticConfig(root, resolve3(cwd, value));
+    explicit = true;
+  }
+  return explicit;
+}
+function configFiles(root, cwd, explicit, budget, originRoot) {
+  let found = explicit;
+  for (let dir = cwd; ; dir = dirname4(dir)) {
+    budget?.check();
+    if (present(join4(dir, "mocha.opts"))) throw new Error("Mocha configuration cannot be verified");
+    if (!found) {
+      if (present(join4(dir, ".mocharc.mjs")))
+        throw new Error("JavaScript Mocha configuration cannot be verified");
+      const name = CONFIGS.find((candidate) => present(join4(dir, candidate)));
+      if (name) {
+        if (!STATIC_CONFIG.test(name))
+          throw new Error("JavaScript Mocha configuration cannot be verified");
+        if (!inside(root, dir))
+          throw new Error("Mocha configuration outside the repository cannot be verified");
+        staticConfig(root, join4(dir, name));
+        found = true;
+      }
+    }
+    if (dir === dirname4(dir)) break;
+  }
+  if (found || !originRoot) return found;
+  for (let dir = dirname4(realpathSync4(originRoot)); ; dir = dirname4(dir)) {
+    budget?.check();
+    if ([...CONFIGS, ".mocharc.mjs"].some((name) => present(join4(dir, name))) || present(join4(dir, "mocha.opts")))
+      throw new Error("Mocha configuration cannot be verified");
+    if (dir === dirname4(dir)) break;
+  }
+  return found;
+}
 function selection(request) {
   const { budget, originRoot } = request;
   budget?.check();
@@ -2771,9 +2889,6 @@ function selection(request) {
     mocha: external_exports.unknown().optional(),
     scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
   }).parse(JSON.parse(readFileSync6(manifestPath, "utf8")));
-  if (manifest.mocha !== void 0) {
-    throw new Error("Mocha configuration in package.json cannot be verified");
-  }
   const script = resolveTestScript(manifest.scripts, request.equivalence, cwd);
   if (!(script && "witness" in script && script.witness) && (manifest.scripts?.pretest !== void 0 || manifest.scripts?.posttest !== void 0)) {
     throw new Error("Mocha pretest or posttest scripts cannot be verified");
@@ -2782,22 +2897,8 @@ function selection(request) {
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== "mocha")
     throw new Error(`The test script runs ${script.runner}, not mocha.`);
-  if (!isPlainScript(script)) {
-    throw new Error(
-      "The Mocha test script selects files or options Sniff's Mocha census does not model"
-    );
-  }
-  for (const start of [cwd, ...originRoot ? [dirname4(realpathSync4(originRoot))] : []]) {
-    for (let dir = start; ; dir = dirname4(dir)) {
-      budget?.check();
-      if (["js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"].some(
-        (extension) => present(join4(dir, `.mocharc.${extension}`))
-      ) || present(join4(dir, "mocha.opts"))) {
-        throw new Error("Mocha configuration cannot be verified");
-      }
-      if (dir === dirname4(dir)) break;
-    }
-  }
+  const args = script.args ?? [];
+  const configured = configFiles(root, cwd, configArgs(root, cwd, args), budget, originRoot);
   let dependencyDir = cwd;
   while (!existsSync5(join4(dependencyDir, "node_modules", "mocha", "package.json"))) {
     if (dependencyDir === root || !inside(root, dependencyDir)) {
@@ -2806,21 +2907,69 @@ function selection(request) {
     dependencyDir = dirname4(dependencyDir);
   }
   const require2 = createRequire4(manifestPath);
-  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(require2.resolve("mocha/package.json"), "utf8")));
-  if (!/^11\./.test(metadata.version))
-    throw new Error("Unsupported Mocha version; Mocha 11 is required");
-  const testDir = join4(cwd, "test");
-  if (!lstatSync3(testDir, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new Error("Mocha default test directory could not be verified");
+  const metadataPath = require2.resolve("mocha/package.json");
+  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(metadataPath, "utf8")));
+  if (!/^1[01]\./.test(metadata.version))
+    throw new Error("Unsupported Mocha version; Mocha 10 or 11 is required");
+  const runner = require2.resolve("mocha");
+  const directory = mkdtempSync4(join4(tmpdir4(), "sniff-mocha-select-"));
+  let expired;
+  try {
+    const output = join4(directory, "selection.json");
+    const result = spawnWithBudget(
+      process.execPath,
+      [driverPath()],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          SNIFF_MOCHA_CENSUS: JSON.stringify({
+            mode: "select",
+            runner,
+            mochaDir: dirname4(metadataPath),
+            args,
+            output
+          })
+        },
+        encoding: "utf8",
+        timeout: 6e4,
+        maxBuffer: 16 * 1024 * 1024,
+        killSignal: "SIGKILL"
+      },
+      budget
+    );
+    if (result.error || result.status !== 0 || !existsSync5(output)) {
+      throw new Error("Mocha could not resolve its test selection");
+    }
+    const report = selectionReport.parse(JSON.parse(readFileSync6(output, "utf8")));
+    if ("reason" in report)
+      throw new Error(`The Mocha configuration ${report.reason}, which Sniff cannot verify`);
+    const files = report.files.map((file) => {
+      if (!isAbsolute3(file) || !inside(root, file) || !lstatSync3(file, { throwIfNoEntry: false })?.isFile() || realpathSync4(file) !== file)
+        throw new Error("Mocha test files must be regular files inside the snapshot");
+      return file;
+    });
+    if (!files.length) throw new Error("Mocha did not discover any test files");
+    if (new Set(files).size !== files.length)
+      throw new Error("Mocha selected a test file more than once");
+    const plain = !args.length && !configured && manifest.mocha === void 0;
+    return {
+      root,
+      files,
+      runner,
+      options: report.options,
+      exit: report.exit,
+      plain
+    };
+  } catch (error) {
+    if (error instanceof BudgetExceeded) expired = error;
+    throw error;
+  } finally {
+    removeScratch3(directory, expired);
   }
-  const files = readdirSync4(testDir, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && /\.(?:js|cjs|mjs)$/.test(entry.name)).map((entry) => {
-    const file = join4(testDir, entry.name);
-    if (!entry.isFile() || realpathSync4(file) !== file)
-      throw new Error("Mocha test files must be regular files inside the snapshot");
-    return file;
-  });
-  if (!files.length) throw new Error("Mocha did not discover any test files");
-  return { root, files, runner: require2.resolve("mocha") };
+}
+function driverPath() {
+  return fileURLToPath2(new URL("../../census/mocha-driver.cjs", import.meta.url));
 }
 function discoverMochaFiles(request) {
   const { root, files } = selection(request);
@@ -2838,7 +2987,10 @@ function listMochaFiles(request) {
   return files.map((file) => relative3(root, file).split(sep3).join("/"));
 }
 function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
-  const { root, files } = selection(request);
+  const { root, files, plain } = selection(request);
+  if (!plain) {
+    throw new Error("Stryker mutation selection is verified only for Mocha's default discovery");
+  }
   const require2 = createRequire4(join4(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
     let metadata;
@@ -2896,8 +3048,14 @@ function runMochaCensus(request) {
   });
   let directory;
   let expired;
+  let selected;
   try {
-    const selected = selection(request);
+    selected = selection(request);
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
+    return unverified3(error.message);
+  }
+  try {
     const wanted = new Map(
       request.files.map((file) => {
         if (!file || file.includes("\\") || isAbsolute3(file) || file.split("/").includes("..")) {
@@ -2911,10 +3069,9 @@ function runMochaCensus(request) {
     }
     directory = mkdtempSync4(join4(tmpdir4(), "sniff-mocha-census-"));
     const output = join4(directory, "census.json");
-    const driver = fileURLToPath2(new URL("../../census/mocha-driver.cjs", import.meta.url));
     const result = spawnWithBudget(
       process.execPath,
-      [driver],
+      [driverPath()],
       {
         cwd: request.cwd,
         env: {
@@ -2922,6 +3079,8 @@ function runMochaCensus(request) {
           SNIFF_MOCHA_CENSUS: JSON.stringify({
             runner: selected.runner,
             files: selected.files,
+            options: selected.options,
+            exit: selected.exit,
             wanted: [...wanted.keys()],
             output
           })
@@ -2942,8 +3101,12 @@ function runMochaCensus(request) {
     if (report.data.tests.some((test) => !wanted.has(test.file)) || report.data.focused.some((focus) => !allFiles.has(focus.file))) {
       return unverified3("Mocha returned invalid file evidence");
     }
+    const { loaded, ...run2 } = report.data;
+    if (run2.state !== "unverified" && (loaded.length !== selected.files.length || selected.files.some((file) => loaded.filter((item) => item === file).length !== 1))) {
+      return unverified3("Mocha did not confirm loading every selected file exactly once");
+    }
     return {
-      ...report.data,
+      ...run2,
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
@@ -3043,7 +3206,9 @@ var logLine = external_exports.union([
     version: external_exports.string(),
     report: external_exports.string().nullable()
   }),
-  external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() })
+  external_exports.object({ event: external_exports.literal("exit"), pid: external_exports.number().int(), code: external_exports.number().int().nullable() }),
+  external_exports.object({ event: external_exports.literal("files"), pid: external_exports.number().int(), files: external_exports.array(external_exports.string()) }),
+  external_exports.object({ event: external_exports.literal("load-error"), pid: external_exports.number().int() })
 ]);
 var Retried = class extends Error {
 };
@@ -3190,10 +3355,15 @@ function collect(request, directory, exit) {
   const lines = existsSync6(logPath) ? readFileSync7(logPath, "utf8").split("\n").filter(Boolean) : [];
   const starts = /* @__PURE__ */ new Map();
   const exits = /* @__PURE__ */ new Map();
+  const loads = /* @__PURE__ */ new Map();
+  const loadErrors = /* @__PURE__ */ new Set();
   for (const line of lines) {
     const parsed = logLine.safeParse(JSON.parse(line));
     if (!parsed.success) return { reason: "the witness log is invalid" };
     if (parsed.data.event === "start") starts.set(parsed.data.pid, parsed.data);
+    else if (parsed.data.event === "files")
+      loads.set(parsed.data.pid, [...loads.get(parsed.data.pid) ?? [], ...parsed.data.files]);
+    else if (parsed.data.event === "load-error") loadErrors.add(parsed.data.pid);
     else exits.set(parsed.data.pid, parsed.data.code);
   }
   const known = new Set([...starts.values()].map((start) => start.report));
@@ -3216,6 +3386,10 @@ function collect(request, directory, exit) {
   for (const start of starts.values()) {
     if (!start.report)
       return { reason: `${start.runner} ${start.version} is not supported by Sniff's witness` };
+    if (loadErrors.has(start.pid))
+      return {
+        reason: `a ${start.runner} run started by the project's test command could not load its test files`
+      };
     if (!existsSync6(start.report))
       return {
         reason: `a ${start.runner} run started by the project's test command wrote no report`
@@ -3234,6 +3408,13 @@ function collect(request, directory, exit) {
       };
     }
     let runFailed = false;
+    if (start.runner === "mocha" && request.runner === "mocha")
+      for (const file of loads.get(start.pid) ?? []) {
+        const relative7 = relativeFile(roots, file);
+        if (!relative7) continue;
+        observation.loaded ??= /* @__PURE__ */ new Map();
+        observation.loaded.set(relative7, (observation.loaded.get(relative7) ?? 0) + 1);
+      }
     for (const file of data) {
       const relative7 = relativeFile(roots, file.name);
       if (file.loadError) runFailed = true;
@@ -3390,7 +3571,7 @@ import {
   statSync as statSync3
 } from "node:fs";
 import { tmpdir as tmpdir6 } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute4, join as join5, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join5, relative as relative4, resolve as resolve4, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var HELPER = fileURLToPath4(new URL("../../py/sniff_census.py", import.meta.url));
 var reportSchema = external_exports.object({
@@ -3452,7 +3633,7 @@ function runPytestCensus(request) {
       if (path4 === "" || path4.includes("\\") || path4.includes("\0") || path4.includes("::") || isAbsolute4(path4) || path4.split("/").some((part) => part === "" || part === "." || part === "..")) {
         throw new Error("invalid selected file");
       }
-      const absolute = resolve3(root, path4);
+      const absolute = resolve4(root, path4);
       const real = realpathSync6(absolute);
       if (!inside2(cwd, real) || !inside2(root, real) || !statSync3(real).isFile() || real !== absolute) {
         throw new Error("unsafe selected file");
@@ -4639,7 +4820,7 @@ function privateDiagnostics(requested, roots, warn) {
   }
 }
 function resolveExisting(path4) {
-  const absolute = resolve4(path4);
+  const absolute = resolve5(path4);
   const missing = [];
   for (let dir = absolute; ; dir = dirname6(dir)) {
     try {

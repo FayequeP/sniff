@@ -69,6 +69,7 @@ jobs:
             package/census/vitest-isolated.mjs \
             package/census/vitest-setup.mjs \
             package/py/sniff_census.py \
+            package/py/sniff_census_child.py \
             package/py/sniff_mutmut.py \
             package/py/sniff_pyscan.py; do
             if ! grep -Fxq "$file" "$RUNNER_TEMP/sniff-packlist.txt"; then
