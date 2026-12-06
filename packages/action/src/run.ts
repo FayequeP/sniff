@@ -207,6 +207,7 @@ export async function run(): Promise<void> {
     const reporting = core.getInput("reporting") || "checks";
     const maxMinutes = core.getInput("max-minutes") || "10";
     const concurrency = core.getInput("concurrency");
+    const equivalence = core.getInput("equivalence") || "off";
     const token = core.getInput("token", { required: reporting === "checks" });
     const directory = core.getInput("working-directory") || ".";
     const deletions = core.getInput("deletions") || "inline";
@@ -218,6 +219,7 @@ export async function run(): Promise<void> {
       !["true", "false"].includes(failOnWeakening) ||
       !["gate", "advisory"].includes(mode) ||
       !["checks", "summary"].includes(reporting) ||
+      !["auto", "native", "off"].includes(equivalence) ||
       !Number.isFinite(Number(maxMinutes)) ||
       Number(maxMinutes) <= 0 ||
       (concurrency !== "" &&
@@ -304,6 +306,8 @@ export async function run(): Promise<void> {
       maxMinutes,
       "--format",
       "json",
+      "--equivalence",
+      equivalence,
       ...(concurrency ? ["--concurrency", concurrency] : []),
     ];
     const child = spawnSync(process.execPath, args, {

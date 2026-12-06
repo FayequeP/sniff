@@ -284,7 +284,7 @@ export function withWorkspace<T>(
   return result;
 }
 
-function liveNodeModules(root: string, budget?: RunBudget): string[] {
+export function liveNodeModules(root: string, budget?: RunBudget): string[] {
   return git(root, ["ls-files", "--others", "--directory", "-z"], budget)
     .split("\0")
     .map((path) => path.replace(/\/$/, ""))
