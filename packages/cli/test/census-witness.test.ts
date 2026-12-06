@@ -518,6 +518,36 @@ writeFileSync(out.slice("--outputFile.json=".length), process.env.FAKE_VITEST);
     });
   }, 60_000);
 
+  it("keeps only expected, regular, size-limited files from the witness directory", () => {
+    const root = project("29.7.0", "node extra.cjs && node node_modules/jest/bin/jest.js");
+    const secret = path.join(temp("sniff-witness-secret-"), "secret.txt");
+    writeFileSync(secret, "secret\n");
+    writeFileSync(
+      path.join(root, "extra.cjs"),
+      [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        "const dir = process.env.SNIFF_WITNESS_DIR;",
+        'fs.writeFileSync(path.join(dir, "notes.txt"), "unexpected");',
+        'fs.writeFileSync(path.join(dir, "jest-1.json"), Buffer.alloc(16 * 1024 * 1024 + 1));',
+        `if (process.platform !== "win32") fs.symlinkSync(${JSON.stringify(secret)}, path.join(dir, "jest-2.json"));`,
+        'fs.mkdirSync(path.join(dir, "jest-3.json"));',
+        "",
+      ].join("\n"),
+    );
+    const diagnostics = path.join(temp("sniff-witness-diagnostics-"), "run");
+    const result = withEnv({ FAKE_TESTS: "[]", FAKE_EXIT: "0" }, () =>
+      runNativeTests({ root, cwd: root, runner: "jest", diagnostics }),
+    );
+    expect(result).toEqual({
+      reason: "the witness directory holds a report Sniff did not request",
+    });
+    expect(readdirSync(path.join(diagnostics, "witness")).sort()).toEqual([
+      expect.stringMatching(/^jest-\d{2,}\.json$/),
+      "witness.log",
+    ]);
+  }, 60_000);
+
   it("runs pnpm without its pre-run dependency install", () => {
     const root = project();
     rmSync(path.join(root, "package-lock.json"));
@@ -680,8 +710,18 @@ describe("native comparison", () => {
 });
 
 describe("witnessed test scripts", () => {
+  const installed = (files: Record<string, string> = {}, bins = ["jest", "vitest", "mocha"]) => {
+    const root = temp("sniff-witness-bins-");
+    mkdirSync(path.join(root, "node_modules", ".bin"), { recursive: true });
+    for (const bin of bins) writeFileSync(path.join(root, "node_modules", ".bin", bin), "");
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+      writeFileSync(path.join(root, name), text);
+    }
+    return root;
+  };
   const resolve = (scripts: Record<string, string>, equivalence: "auto" | "native" | "off") =>
-    resolveTestScript(scripts, equivalence);
+    resolveTestScript(scripts, equivalence, installed());
 
   it("keeps bare scripts modeled unless native equivalence is requested", () => {
     expect(resolve({ test: "vitest run" }, "auto")).toEqual({ runner: "vitest", projects: [] });
@@ -705,10 +745,187 @@ describe("witnessed test scripts", () => {
     [{ test: "npx jest" }],
     [{ test: "npm exec -- jest" }],
     [{ test: "node ./build.cjs && jest" }],
+    [{ test: "c8 mocha" }],
+    [{ test: "c8 --reporter=lcov -r text --all --lines 90 mocha" }],
+    [{ test: "c8 --check-coverage true jest --ci" }],
+    [{ test: "nyc --reporter=html --require @babel/register vitest run" }],
+    [{ test: "nyc -s -a --no-clean mocha" }],
+    [{ test: "nyc npm run unit", unit: "jest" }],
+    [{ test: "vitest run && c8 report" }],
+    [{ test: "mocha --require ./setup.cjs" }],
+    [{ test: "c8 npm exec -- mocha" }],
+    [{ test: "npm exec --yes -- mocha" }],
+    [{ test: "npx -y mocha" }],
+    [{ test: "bunx --no-install mocha" }],
+    [{ test: "nyc npm exec -- mocha" }],
   ])("witnesses %j", (scripts) => {
     expect(resolve(scripts, "off")).toHaveProperty("reason");
     expect(resolve(scripts, "auto")).toMatchObject({ witness: true });
   });
+
+  it("finds the command a coverage wrapper runs and the modules Mocha requires", () => {
+    expect(resolve({ test: "c8 -r lcov jest --ci" }, "auto")).toEqual({
+      runner: "jest",
+      ci: true,
+      projects: [],
+      witness: true,
+    });
+    expect(
+      resolve({ test: "nyc -r text mocha -r ts-node/register --require=./setup.cjs" }, "auto"),
+    ).toEqual({
+      runner: "mocha",
+      projects: [],
+      requires: ["ts-node/register", "./setup.cjs"],
+      witness: true,
+    });
+    for (const test of ["npm exec -- mocha -r ./setup.cjs", "c8 npm exec -- mocha -r ./setup.cjs"])
+      expect(resolve({ test }, "auto")).toEqual({
+        runner: "mocha",
+        projects: [],
+        requires: ["./setup.cjs"],
+        witness: true,
+      });
+    expect(resolve({ test: "mocha -r ./setup.cjs" }, "off")).toEqual({
+      reason: "The test script passes `-r` to mocha, which Sniff cannot preserve.",
+    });
+    expect(resolve({ test: "c8 mocha" }, "off")).toEqual({
+      reason:
+        "The test script runs `c8 mocha`, which Sniff cannot classify as a test run or a non-test step.",
+    });
+  });
+
+  it.each([
+    ["npx", "npx -w a mocha", "npx -w a mocha"],
+    ["npm exec --", "npm exec --workspaces -- mocha", "npm exec --workspaces -- mocha"],
+    ["npm x --", "npm x -w a -- mocha", "npm x -w a -- mocha"],
+    ["bunx", "bunx --filter a mocha", "bunx --filter a mocha"],
+    ["pnpm exec", "pnpm exec -r mocha", "pnpm exec -r mocha"],
+    ["yarn exec", "yarn -w exec mocha", "yarn -w exec mocha"],
+    ["yarnpkg exec", "yarnpkg -w exec mocha", "yarnpkg -w exec mocha"],
+    ["cross-env TZ=UTC", "cross-env TZ=UTC pnpm --filter a mocha", "pnpm --filter a mocha"],
+    ["npx npm exec --", "npx npm exec -w a -- mocha", "npm exec -w a -- mocha"],
+  ])(
+    "passes the child's arguments through `%s` and refuses its own scope flags",
+    (launcher, scope, refused) => {
+      for (const flag of ["-r", "--require"])
+        expect(resolve({ test: `${launcher} mocha ${flag} ./setup.cjs` }, "auto")).toEqual({
+          runner: "mocha",
+          projects: [],
+          requires: ["./setup.cjs"],
+          witness: true,
+        });
+      const refusal = (command: string) => ({
+        reason: `The test script runs \`${command}\` in another package or directory.`,
+      });
+      expect(resolve({ test: scope }, "auto")).toEqual(refusal(refused));
+      expect(resolve({ test: `${launcher} pnpm -r test` }, "auto")).toEqual(
+        refusal("pnpm -r test"),
+      );
+    },
+  );
+
+  it.each([
+    ["npm exec mocha", "npm exec"],
+    ["npm exec --yes false -- mocha", "npm exec"],
+    ["npm exec -y=true -- mocha", "npm exec"],
+    ["npm x --package=mocha -- mocha", "npm x"],
+    ["npx --yes false mocha", "npx"],
+    ["npx --package mocha mocha", "npx"],
+    ["bunx --bun mocha", "bunx"],
+    ["bunx -p mocha mocha", "bunx"],
+  ])("refuses `%s`, whose launcher arguments Sniff can't parse", (test, launcher) => {
+    expect(resolve({ test }, "auto")).toEqual({
+      reason: `The test script runs \`${test}\` with ${launcher} arguments Sniff can't parse unambiguously.`,
+    });
+  });
+
+  describe("pnpm and Yarn binary shorthand", () => {
+    const at = (cwd: string | undefined, scripts: Record<string, string>) =>
+      resolveTestScript(scripts, "auto", cwd);
+    const refused = (test: string, manager: string, word: string) => ({
+      reason: `The test script runs \`${test}\`, which ${manager} can resolve to a built-in command or a workspace script before a binary; use \`${manager} exec ${word}\`.`,
+    });
+
+    it("resolves `yarn jest` and `pnpm vitest` to the installed binary", () => {
+      const root = installed();
+      expect(at(root, { test: "yarn jest --ci" })).toEqual({
+        runner: "jest",
+        ci: true,
+        projects: [],
+        witness: true,
+      });
+      expect(at(root, { test: "pnpm vitest run" })).toEqual({
+        runner: "vitest",
+        projects: [],
+        witness: true,
+      });
+      expect(at(root, { test: "yarnpkg mocha -r ./setup.cjs" })).toEqual({
+        runner: "mocha",
+        projects: [],
+        requires: ["./setup.cjs"],
+        witness: true,
+      });
+    });
+
+    it("refuses built-in commands even when a binary has the same name", () => {
+      const root = installed({}, ["workspaces", "install", "test", "run", "catalog"]);
+      expect(at(root, { test: "yarn workspaces" })).toEqual(
+        refused("yarn workspaces", "yarn", "workspaces"),
+      );
+      expect(at(root, { test: "pnpm install" })).toEqual(
+        refused("pnpm install", "pnpm", "install"),
+      );
+      expect(at(root, { test: "pnpm catalog" })).toEqual(
+        refused("pnpm catalog", "pnpm", "catalog"),
+      );
+      expect(at(root, { test: "yarn run jest" })).toEqual({
+        reason: "The test script runs the script `jest`, which is not defined.",
+      });
+      expect(at(root, { test: "pnpm test" })).toEqual({
+        reason: "The test script runs the script `test` recursively.",
+      });
+    });
+
+    it("runs a package script rather than a binary with the same name", () => {
+      expect(at(installed(), { test: "yarn jest", jest: "vitest run" })).toEqual({
+        runner: "vitest",
+        projects: [],
+        witness: true,
+      });
+    });
+
+    it("refuses Yarn colon names, workspace scripts, plugins and unproven binaries", () => {
+      const yarn = (cwd: string | undefined, word = "jest") =>
+        expect(at(cwd, { test: `yarn ${word}` })).toEqual(refused(`yarn ${word}`, "yarn", word));
+      const workspace = installed({
+        "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+        "packages/a/package.json": JSON.stringify({ scripts: { jest: "jest" } }),
+      });
+      yarn(workspace);
+      expect(at(workspace, { test: "pnpm jest" })).toMatchObject({ runner: "jest", witness: true });
+      const root = installed({
+        "package.json": JSON.stringify({ workspaces: ["packages/*"], scripts: { jest: "jest" } }),
+        "packages/a/package.json": "{}",
+        "packages/a/node_modules/.bin/jest": "",
+      });
+      yarn(path.join(root, "packages", "a"));
+      yarn(installed(), "test:unit");
+      yarn(installed({ ".yarnrc.yml": "plugins:\n  - path: .yarn/plugins/x.cjs\n" }));
+      yarn(installed({ "package.json": JSON.stringify({ workspaces: ["packages/**"] }) }));
+      yarn(installed({}, []));
+      yarn(undefined);
+    });
+  });
+
+  it.each(["pnpx", "pnpm dlx", "yarn dlx", "yarnpkg dlx"])(
+    "refuses `%s`, which downloads the runner",
+    (launcher) => {
+      const test = `${launcher} mocha -r ./setup.cjs`;
+      expect(resolve({ test }, "auto")).toEqual({
+        reason: `The test script runs \`${test}\`, which downloads a package instead of running the installed one.`,
+      });
+    },
+  );
 
   it("returns the census leaf's options", () => {
     expect(
@@ -744,6 +961,21 @@ describe("witnessed test scripts", () => {
       "runs no Vitest, Jest or Mocha command that Sniff can identify",
     ],
     [{ test: "npm run missing" }, "runs the script `missing`, which is not defined"],
+    [
+      { test: "c8 -r mocha mocha" },
+      "runs `c8 -r mocha mocha`, whose command Sniff cannot tell from c8's options",
+    ],
+    [{ test: "nyc -sa mocha" }, "passes `-sa` to nyc, which Sniff cannot interpret"],
+    [{ test: "c8 --reporter" }, "passes `--reporter` to c8 without a value"],
+    [{ test: "nyc --all" }, "runs `nyc` without a command"],
+    [{ test: "c8 report" }, "runs no Vitest, Jest or Mocha command that Sniff can identify"],
+    [{ test: "c8 -- mocha" }, "forwards arguments through `c8`"],
+    [{ test: "c8 pnpm -r test" }, "runs `pnpm -r test` in another package or directory"],
+    [{ test: "npm exec -- pnpm -r test" }, "runs `pnpm -r test` in another package or directory"],
+    [
+      { test: "npm exec -w a -- mocha -r ./setup.cjs" },
+      "runs `npm exec -w a -- mocha -r ./setup.cjs` in another package or directory",
+    ],
     [
       { test: "jest && yarn jest --config b.js", pretest: "yarn build", build: "tsup" },
       "runs the test runner more than once",

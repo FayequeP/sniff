@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 
 export type ScriptRunner = "vitest" | "jest" | "mocha";
@@ -12,6 +12,7 @@ export interface TestScript {
   projects: string[];
   root?: string;
   dir?: string;
+  requires?: string[];
   witness?: true;
 }
 
@@ -85,6 +86,302 @@ const UNSUPPORTED: Record<string, string | null> = {
   cypress: null,
   mochify: null,
 };
+
+const COVERAGE: Record<string, { booleans: Set<string>; commands: Set<string> }> = {
+  c8: {
+    booleans: new Set([
+      "all",
+      "excludeNodeModules",
+      "excludeAfterRemap",
+      "a",
+      "skipFull",
+      "checkCoverage",
+      "perFile",
+      "100",
+      "clean",
+      "omitRelative",
+      "allowExternal",
+      "mergeAsync",
+      "experimentalMonocart",
+      "help",
+      "version",
+    ]),
+    commands: new Set(["report", "check-coverage"]),
+  },
+  nyc: {
+    booleans: new Set([
+      "silent",
+      "s",
+      "all",
+      "a",
+      "cache",
+      "c",
+      "clean",
+      "eager",
+      "babelCache",
+      "useSpawnWrap",
+      "hookRequire",
+      "hookRunInContext",
+      "hookRunInThisContext",
+      "checkCoverage",
+      "perFile",
+      "skipEmpty",
+      "skipFull",
+      "showProcessTree",
+      "excludeNodeModules",
+      "excludeAfterRemap",
+      "autoWrap",
+      "esModules",
+      "compact",
+      "preserveComments",
+      "produceSourceMap",
+      "sourceMap",
+      "instrument",
+      "inPlace",
+      "exitOnError",
+      "delete",
+      "completeCopy",
+      "h",
+      "help",
+      "version",
+    ]),
+    commands: new Set(["report", "check-coverage", "instrument", "merge"]),
+  },
+};
+
+const NPM_FLAGS = new Set(["--yes", "-y", "--no"]);
+const BUNX_FLAGS = new Set(["--no-install", "--no", "--no-yes", "-n", "--silent", "--verbose"]);
+const NO_FLAGS = new Set<string>();
+const EXEC: Record<
+  string,
+  {
+    options: Set<string>;
+    separator?: "optional" | "required";
+    strict?: true;
+    downloads?: true;
+    shorthand?: true;
+  }
+> = {
+  npx: { options: NPM_FLAGS, separator: "optional", strict: true },
+  "npm exec": { options: NPM_FLAGS, separator: "required", strict: true },
+  "npm x": { options: NPM_FLAGS, separator: "required", strict: true },
+  bunx: { options: BUNX_FLAGS, separator: "optional", strict: true },
+  "pnpm exec": { options: NO_FLAGS },
+  "yarn exec": { options: NO_FLAGS },
+  "yarnpkg exec": { options: NO_FLAGS },
+  "cross-env": { options: NO_FLAGS },
+  "pnpm <bin>": { options: NO_FLAGS, shorthand: true },
+  "yarn <bin>": { options: NO_FLAGS, shorthand: true },
+  "yarnpkg <bin>": { options: NO_FLAGS, shorthand: true },
+  pnpx: { options: NO_FLAGS, downloads: true },
+  "pnpm dlx": { options: NO_FLAGS, downloads: true },
+  "yarn dlx": { options: NO_FLAGS, downloads: true },
+  "yarnpkg dlx": { options: NO_FLAGS, downloads: true },
+};
+// Built-in commands and aliases, from source: pnpm 9.15.9, 10.34.9 and 11.29.0 (every
+// `commandNames` list, plus the npm pass-through list in pnpm/src/pnpm.ts before 11), and the
+// 11.29.0 Rust CLI (pnpm/crates/cli/src/cli_args/cli_command/commands.rs: every `CliCommand`
+// subcommand name and alias).
+const PNPM_COMMANDS = new Set([
+  "access",
+  "add",
+  "adduser",
+  "approve",
+  "approve-builds",
+  "audit",
+  "bin",
+  "bugs",
+  "c",
+  "cache",
+  "cat-file",
+  "cat-index",
+  "catalog",
+  "change",
+  "ci",
+  "clean",
+  "clean-install",
+  "completion",
+  "completion-server",
+  "config",
+  "create",
+  "dedupe",
+  "deploy",
+  "deprecate",
+  "dislink",
+  "dist-tag",
+  "dist-tags",
+  "dlx",
+  "docs",
+  "doctor",
+  "edit",
+  "env",
+  "exec",
+  "fetch",
+  "find",
+  "find-hash",
+  "fund",
+  "get",
+  "help",
+  "home",
+  "i",
+  "ic",
+  "ignored-builds",
+  "import",
+  "info",
+  "init",
+  "install",
+  "install-clean",
+  "install-test",
+  "issues",
+  "it",
+  "la",
+  "lane",
+  "licences",
+  "licenses",
+  "link",
+  "list",
+  "ll",
+  "ln",
+  "login",
+  "logout",
+  "ls",
+  "m",
+  "multi",
+  "outdated",
+  "owner",
+  "owners",
+  "pack",
+  "pack-app",
+  "patch",
+  "patch-commit",
+  "patch-remove",
+  "peers",
+  "permissions",
+  "ping",
+  "pipeline",
+  "pkg",
+  "prefix",
+  "profile",
+  "prune",
+  "publish",
+  "purge",
+  "rb",
+  "rebuild",
+  "recursive",
+  "remove",
+  "repo",
+  "restart",
+  "rm",
+  "root",
+  "rt",
+  "run",
+  "run-script",
+  "runtime",
+  "s",
+  "sbom",
+  "se",
+  "search",
+  "self-update",
+  "server",
+  "set",
+  "set-script",
+  "setup",
+  "shim",
+  "show",
+  "ss",
+  "stage",
+  "star",
+  "stars",
+  "start",
+  "stop",
+  "store",
+  "t",
+  "tasks",
+  "team",
+  "test",
+  "token",
+  "tst",
+  "un",
+  "undeprecate",
+  "uni",
+  "uninstall",
+  "unlink",
+  "unpublish",
+  "unstar",
+  "up",
+  "update",
+  "upgrade",
+  "v",
+  "version",
+  "view",
+  "whoami",
+  "why",
+  "with",
+  "xmas",
+]);
+// Yarn 1.22.22 (src/cli/commands/index.js, aliases.js and `set version`) and Yarn 4.19.0
+// (the first word of every command path in the standard plugin bundle).
+const YARN_COMMANDS = new Set([
+  "access",
+  "add",
+  "audit",
+  "autoclean",
+  "bin",
+  "cache",
+  "check",
+  "config",
+  "constraints",
+  "create",
+  "dedupe",
+  "dlx",
+  "exec",
+  "explain",
+  "generate-lock-entry",
+  "generateLockEntry",
+  "global",
+  "help",
+  "import",
+  "info",
+  "init",
+  "install",
+  "licenses",
+  "link",
+  "list",
+  "lockfile",
+  "login",
+  "logout",
+  "node",
+  "npm",
+  "outdated",
+  "owner",
+  "pack",
+  "patch",
+  "patch-commit",
+  "plugin",
+  "policies",
+  "prune",
+  "publish",
+  "rebuild",
+  "remove",
+  "run",
+  "search",
+  "set",
+  "stage",
+  "tag",
+  "team",
+  "unlink",
+  "unplug",
+  "up",
+  "upgrade",
+  "upgrade-interactive",
+  "upgradeInteractive",
+  "version",
+  "versions",
+  "why",
+  "workspace",
+  "workspaces",
+]);
+const SCRIPT_COMMANDS = new Set(["test", "t", "tst", "run", "run-script", "rum", "urn"]);
 
 interface FlagTable {
   pass: Record<string, keyof Omit<TestScript, "runner">>;
@@ -232,7 +529,7 @@ function classify(step: string[]): Leaf {
   );
 }
 
-function options(runner: ScriptRunner, args: string[]): TestScript {
+function options(runner: ScriptRunner, args: string[], witnessed = false): TestScript {
   const table = FLAGS[runner];
   const script: TestScript = { runner, projects: [] };
   let positional = 0;
@@ -255,7 +552,7 @@ function options(runner: ScriptRunner, args: string[]): TestScript {
       continue;
     }
     if (table.booleans.has(name)) continue;
-    const value = () => {
+    const value = (): string => {
       if (inline !== undefined) return inline;
       const next = args[index + 1];
       if (next === undefined || next.startsWith("-"))
@@ -265,6 +562,10 @@ function options(runner: ScriptRunner, args: string[]): TestScript {
     };
     if (table.values.has(name)) {
       value();
+      continue;
+    }
+    if (witnessed && runner === "mocha" && (raw === "require" || raw === "r")) {
+      script.requires = [...(script.requires ?? []), value()];
       continue;
     }
     const key = table.pass[raw];
@@ -281,12 +582,13 @@ function options(runner: ScriptRunner, args: string[]): TestScript {
 export function resolveTestScript(
   scripts: Scripts | undefined,
   equivalence: Equivalence = "off",
+  cwd?: string,
 ): TestScript | { reason: string } | undefined {
   const modeled = resolveModeledScript(scripts);
   if (equivalence === "off" || modeled === undefined) return modeled;
   if (!("reason" in modeled))
     return equivalence === "native" ? { ...modeled, witness: true } : modeled;
-  return resolveWitnessedScript(scripts as Scripts);
+  return resolveWitnessedScript(scripts as Scripts, cwd);
 }
 
 const SCRIPT_FLAGS = new Set(["--silent", "-s", "--if-present", "--quiet", "-q"]);
@@ -346,7 +648,7 @@ function scriptNames(scripts: Scripts, pattern: string): string[] {
   return names;
 }
 
-function expandScript(scripts: Scripts, name: string, stack: string[]): Leaf[] {
+function expandScript(scripts: Scripts, name: string, stack: string[], cwd?: string): Leaf[] {
   if (stack.includes(name) || stack.length > 8) refuse(`runs the script \`${name}\` recursively`);
   const body = scripts[name];
   if (typeof body !== "string") refuse(`runs the script \`${name}\`, which is not defined`);
@@ -356,71 +658,187 @@ function expandScript(scripts: Scripts, name: string, stack: string[]): Leaf[] {
     if (hook !== name && text === undefined) continue;
     if (typeof text !== "string") refuse(`has a \`${hook}\` script that is not a string`);
     for (const step of steps(tokenizeScript(text as string)))
-      leaves.push(...expandStep(scripts, step, [...stack, name]));
+      leaves.push(...expandStep(scripts, step, [...stack, name], cwd));
   }
   return leaves;
 }
 
-function expandStep(scripts: Scripts, step: string[], stack: string[]): Leaf[] {
+function expandStep(scripts: Scripts, step: string[], stack: string[], cwd?: string): Leaf[] {
   const tokens = [...step];
   while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
   const [command = "", ...args] = tokens;
   if (!command) refuse("has an empty command");
   const name = command.split("/").at(-1) ?? command;
+  if (name in COVERAGE) {
+    const child = coverageCommand(name, args);
+    return child ? expandStep(scripts, child, stack, cwd) : [{ tool: tokens.join(" ") }];
+  }
+  const scoped = (owned: string[]) => {
+    if (owned.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0] as string)))
+      refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
+  };
+  const launcher = execLauncher(scripts, name, args);
+  if (launcher) {
+    const entry = EXEC[launcher] as (typeof EXEC)[string];
+    if (entry.shorthand && !shorthandBinary(name, args[0] as string, cwd))
+      refuse(
+        `runs \`${tokens.join(" ")}\`, which ${name} can resolve to a built-in command or a workspace script before a binary; use \`${name} exec ${args[0]}\``,
+      );
+    const rest = launcher.includes(" ") && !entry.shorthand ? args.slice(1) : args;
+    let index =
+      entry.separator === "required"
+        ? rest.indexOf("--")
+        : rest.findIndex((arg) => !arg.startsWith("-") || (entry.separator && arg === "--"));
+    if (index < 0) index = rest.length;
+    const prefix = rest.slice(0, index);
+    const separated = rest[index] === "--";
+    const child = separated ? rest.slice(index + 1) : rest.slice(index);
+    scoped(prefix);
+    if (entry.downloads)
+      refuse(
+        `runs \`${tokens.join(" ")}\`, which downloads a package instead of running the installed one`,
+      );
+    const unparsed =
+      prefix.some((arg) => !entry.options.has(arg)) ||
+      (entry.separator === "required" && !separated) ||
+      (!separated && prefix.length > 0 && ["true", "false", "null"].includes(child[0] ?? ""));
+    if (entry.strict && unparsed)
+      refuse(
+        `runs \`${tokens.join(" ")}\` with ${launcher} arguments Sniff can't parse unambiguously`,
+      );
+    if (!child.length || unparsed)
+      refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
+    return expandStep(scripts, child, stack, cwd);
+  }
   if (args.includes("--") && name !== "npm") refuse(`forwards arguments through \`${name}\``);
-  if (args.some((arg) => SCOPE_FLAGS.has(arg.split("=")[0] as string)))
-    refuse(`runs \`${tokens.join(" ")}\` in another package or directory`);
+  const runner = name === "vitest" || name === "jest" || name === "mocha";
+  if (!runner) scoped(args.includes("--") ? args.slice(0, args.indexOf("--")) : args);
   const named = (rest: string[]) => {
     const names = rest.filter((arg) => !SCRIPT_FLAGS.has(arg));
     if (names.length !== 1 || names[0]?.startsWith("-"))
       refuse(`runs \`${tokens.join(" ")}\`, whose script selection Sniff cannot resolve`);
     return scriptNames(scripts, names[0] as string).flatMap((script) =>
-      expandScript(scripts, script, stack),
+      expandScript(scripts, script, stack, cwd),
     );
   };
-  const bin = (rest: string[]) => {
-    const index = rest.findIndex((arg) => !arg.startsWith("-"));
-    if (
-      index < 0 ||
-      rest
-        .slice(0, index)
-        .some((arg) => !["--no-install", "--yes", "-y", "--no", "--"].includes(arg))
-    )
-      refuse(`runs \`${tokens.join(" ")}\`, whose command Sniff cannot resolve`);
-    return expandStep(scripts, rest.slice(index), stack);
-  };
-  if (name === "cross-env") return expandStep(scripts, args, stack);
-  if (["npx", "pnpx", "bunx"].includes(name)) return bin(args);
   if (name === "nr") return named(args);
   if (["run-s", "run-p", "npm-run-all", "npm-run-all2"].includes(name)) {
     const names = args.filter((arg) => !RUN_ALL_FLAGS.has(arg));
     if (!names.length || names.some((arg) => arg.startsWith("-") || /[{}\s]/.test(arg)))
       refuse(`runs \`${tokens.join(" ")}\`, whose script selection Sniff cannot resolve`);
     return names.flatMap((pattern) =>
-      scriptNames(scripts, pattern).flatMap((script) => expandScript(scripts, script, stack)),
+      scriptNames(scripts, pattern).flatMap((script) => expandScript(scripts, script, stack, cwd)),
     );
   }
   if (["npm", "pnpm", "yarn", "yarnpkg", "bun"].includes(name)) {
     const [sub = "", ...rest] = args;
     if (["test", "t", "tst"].includes(sub) && rest.every((arg) => SCRIPT_FLAGS.has(arg)))
-      return expandScript(scripts, "test", stack);
+      return expandScript(scripts, "test", stack, cwd);
     if (["run", "run-script", "rum", "urn"].includes(sub)) return named(rest);
-    if (sub === "exec" || (name === "npm" && sub === "x")) return bin(rest);
-    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun") {
-      if (typeof scripts[sub] === "string") return named([sub, ...rest]);
-      return expandStep(scripts, [sub, ...rest], stack);
-    }
+    if (name !== "npm" && sub && !sub.startsWith("-") && name !== "bun")
+      return named([sub, ...rest]);
     refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve to a script`);
   }
   if (LAUNCHERS.has(name)) refuse(`runs \`${tokens.join(" ")}\`, which Sniff cannot resolve`);
-  if (name === "vitest" || name === "jest" || name === "mocha") return [classify(tokens)];
+  if (runner) return [classify(tokens)];
   const unsupported = unsupportedRunner(name, args);
   return [unsupported ? { tool: tokens.join(" "), unsupported } : { tool: tokens.join(" ") }];
 }
 
-function resolveWitnessedScript(scripts: Scripts): TestScript | { reason: string } {
+function execLauncher(scripts: Scripts, name: string, args: string[]): string | undefined {
+  const [sub = ""] = args;
+  if (["npx", "bunx", "pnpx", "cross-env"].includes(name)) return name;
+  if (name === "npm" && (sub === "exec" || sub === "x")) return `npm ${sub}`;
+  if (!["pnpm", "yarn", "yarnpkg"].includes(name)) return undefined;
+  if (sub === "exec" || sub === "dlx") return `${name} ${sub}`;
+  if (!sub || sub.startsWith("-") || SCRIPT_COMMANDS.has(sub) || Object.hasOwn(scripts, sub))
+    return undefined;
+  return `${name} <bin>`;
+}
+
+function shorthandBinary(name: string, word: string, cwd: string | undefined): boolean {
+  if (!cwd || !/^[a-z0-9][a-z0-9._-]*$/i.test(word)) return false;
+  if ((name === "pnpm" ? PNPM_COMMANDS : YARN_COMMANDS).has(word)) return false;
+  if (name !== "pnpm" && yarnMayRedirect(cwd, word)) return false;
+  const bin = join(cwd, "node_modules", ".bin", word);
+  return existsSync(bin) || existsSync(`${bin}.cmd`);
+}
+
+function yarnMayRedirect(cwd: string, word: string): boolean {
+  const hasScript = (dir: string) => {
+    const manifest: unknown = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const scripts = (manifest as { scripts?: Record<string, unknown> } | null)?.scripts;
+    return typeof scripts === "object" && scripts !== null && Object.hasOwn(scripts, word);
+  };
   try {
-    const expanded = expandScript(scripts, "test", []);
+    for (let dir = cwd; ; dir = dirname(dir)) {
+      const rc = join(dir, ".yarnrc.yml");
+      if (existsSync(rc) && /^plugins\s*:/m.test(readFileSync(rc, "utf8"))) return true;
+      const manifest = join(dir, "package.json");
+      const declared = existsSync(manifest)
+        ? (JSON.parse(readFileSync(manifest, "utf8")) as { workspaces?: unknown } | null)
+            ?.workspaces
+        : undefined;
+      if (declared !== undefined) {
+        const patterns = Array.isArray(declared)
+          ? declared
+          : (declared as { packages?: unknown } | null)?.packages;
+        if (!Array.isArray(patterns) || hasScript(dir)) return true;
+        for (const pattern of patterns) {
+          if (typeof pattern !== "string" || !/^[\w.@-]+(?:\/[\w.@-]+)*(?:\/\*)?$/.test(pattern))
+            return true;
+          const base = join(dir, pattern.replace(/\/\*$/, ""));
+          const members = pattern.endsWith("/*")
+            ? existsSync(base)
+              ? readdirSync(base, { withFileTypes: true })
+                  .filter((entry) => entry.isDirectory())
+                  .map((entry) => join(base, entry.name))
+              : []
+            : [base];
+          for (const member of members)
+            if (existsSync(join(member, "package.json")) && hasScript(member)) return true;
+        }
+      }
+      if (dirname(dir) === dir) return false;
+    }
+  } catch {
+    return true;
+  }
+}
+
+function coverageCommand(name: string, args: string[]): string[] | undefined {
+  const { booleans, commands } = COVERAGE[name] as (typeof COVERAGE)[string];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] as string;
+    if (arg === "--") refuse(`forwards arguments through \`${name}\``);
+    if (!arg.startsWith("-")) {
+      if (commands.has(arg)) return undefined;
+      if (args.indexOf(arg) !== index)
+        refuse(
+          `runs \`${name} ${args.join(" ")}\`, whose command Sniff cannot tell from ${name}'s options`,
+        );
+      return args.slice(index);
+    }
+    const flag = /^(?:--([^=]+)|-([^-=]))(=.*)?$/.exec(arg);
+    if (!flag) refuse(`passes \`${arg}\` to ${name}, which Sniff cannot interpret`);
+    const [, long, short, inline] = flag as RegExpExecArray;
+    if (inline !== undefined || long?.startsWith("no-")) continue;
+    if (
+      booleans.has((long ?? short ?? "").replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()))
+    ) {
+      if (args[index + 1] === "true" || args[index + 1] === "false") index++;
+      continue;
+    }
+    if (args[index + 1] === undefined || args[index + 1]?.startsWith("-"))
+      refuse(`passes \`${arg}\` to ${name} without a value`);
+    index++;
+  }
+  return refuse(`runs \`${name}\` without a command`);
+}
+
+function resolveWitnessedScript(scripts: Scripts, cwd?: string): TestScript | { reason: string } {
+  try {
+    const expanded = expandScript(scripts, "test", [], cwd);
     const leaves = expanded.filter(
       (leaf): leaf is Extract<Leaf, { runner: ScriptRunner }> => "runner" in leaf,
     );
@@ -436,7 +854,7 @@ function resolveWitnessedScript(scripts: Scripts): TestScript | { reason: string
     }
     if (leaves.length > 1) refuse("runs the test runner more than once");
     const [leaf] = leaves as [Extract<Leaf, { runner: ScriptRunner }>];
-    return { ...options(leaf.runner, leaf.args), witness: true };
+    return { ...options(leaf.runner, leaf.args, true), witness: true };
   } catch (error) {
     if (error instanceof Refusal) return { reason: `The test script ${error.message}.` };
     throw error;
@@ -494,7 +912,7 @@ export function projectTestScript(
     .object({ scripts: z.record(z.string(), z.unknown()).optional() })
     .safeParse(JSON.parse(readFileSync(packagePath, "utf8")));
   if (!parsed.success) throw new Error("Cannot read the runner's package configuration");
-  const script = resolveTestScript(parsed.data.scripts, equivalence);
+  const script = resolveTestScript(parsed.data.scripts, equivalence, cwd);
   if (!script) return { runner, projects: [] };
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== runner)

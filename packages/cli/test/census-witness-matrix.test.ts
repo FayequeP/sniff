@@ -19,6 +19,7 @@ const installs = [
   "mocha-11.7",
   "yarn-1",
   "yarn-4",
+  "coverage",
 ];
 const modules = (install: string) => path.join(matrix as string, install, "node_modules");
 
@@ -346,4 +347,60 @@ describe.skipIf(!matrix || process.platform === "win32")("witness across runner 
       "the project's test command failed outside the test runs Sniff observed",
     );
   }, 300_000);
+
+  describe("Mocha launched through coverage wrappers and --require", () => {
+    const check = (test: string, setup = "", body = 'it("one", function () {});') => {
+      const repo = createRepo();
+      repos.push(repo);
+      repo.write(".gitignore", "node_modules\n");
+      repo.write(
+        "package.json",
+        JSON.stringify({
+          private: true,
+          scripts: { test },
+          devDependencies: { mocha: "*", c8: "*", nyc: "*" },
+        }),
+      );
+      if (setup) repo.write("setup.cjs", setup);
+      repo.write("test/a.js", `describe("s", function () { ${body} });\n`);
+      const base = repo.commit("base");
+      repo.write("test/a.js", `describe("s", function () { ${body} });\n// head\n`);
+      const head = repo.commit("head");
+      symlinkSync(modules("coverage"), path.join(repo.dir, "node_modules"), "dir");
+      const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false, equivalence: "auto" });
+      return {
+        states: [verdict.census?.base.state, verdict.census?.head.state],
+        reason: verdict.census?.head.reason ?? "",
+        off: runCheck({ cwd: repo.dir, base, head, mutation: false }).census?.head.state,
+      };
+    };
+
+    it.each(["c8 --reporter=text mocha", "nyc --reporter=text mocha"])(
+      "verifies `%s` and keeps refusing it when off",
+      (test) => {
+        const result = check(test);
+        expect(result.states, result.reason).toEqual(["ok", "ok"]);
+        expect(result.off).toBe("unverified");
+      },
+      300_000,
+    );
+
+    it("verifies a --require module when the witness matches the census", () => {
+      const result = check("mocha --require ./setup.cjs", 'process.env.SNIFF_SETUP = "1";\n');
+      expect(result.states, result.reason).toEqual(["ok", "ok"]);
+      expect(result.off).toBe("unverified");
+    }, 300_000);
+
+    it("refuses a --require module that changes the tests and names it", () => {
+      const result = check(
+        "mocha --require ./setup.cjs",
+        "globalThis.ready = true;\n",
+        'it("one", function () { if (!globalThis.ready) throw new Error("not set up"); });',
+      );
+      expect(result.states).toEqual(["unverified", "unverified"]);
+      expect(result.reason).toContain(
+        "the test script loads `./setup.cjs` with Mocha's --require, which Sniff's census does not load",
+      );
+    }, 300_000);
+  });
 });
