@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
+import { BudgetExceeded, spawnWithBudget } from "../budget.js";
 import { isPlainScript, resolveTestScript } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
@@ -54,10 +54,11 @@ function removeScratch(directory: string, expired?: BudgetExceeded): void {
   }
 }
 
-function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: string) {
+function selection(request: CensusRequest) {
+  const { budget, originRoot } = request;
   budget?.check();
-  root = realpathSync(root);
-  cwd = realpathSync(cwd);
+  const root = realpathSync(request.root);
+  const cwd = realpathSync(request.cwd);
   if (!inside(root, cwd)) throw new Error("Mocha project directory is outside the repository");
   if (process.env.MOCHA_OPTIONS?.trim())
     throw new Error("Mocha environment options cannot be verified");
@@ -72,10 +73,13 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
   if (manifest.mocha !== undefined) {
     throw new Error("Mocha configuration in package.json cannot be verified");
   }
-  if (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined) {
+  const script = resolveTestScript(manifest.scripts, request.equivalence);
+  if (
+    !(script && "witness" in script && script.witness) &&
+    (manifest.scripts?.pretest !== undefined || manifest.scripts?.posttest !== undefined)
+  ) {
     throw new Error("Mocha pretest or posttest scripts cannot be verified");
   }
-  const script = resolveTestScript(manifest.scripts);
   if (!script) throw new Error("The project has no Mocha test script");
   if ("reason" in script) throw new Error(script.reason);
   if (script.runner !== "mocha")
@@ -129,7 +133,7 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
 }
 
 export function discoverMochaFiles(request: CensusRequest): string[] {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   const selected = new Set(files);
   return request.files.filter((file) => {
     const absolute = join(root, file);
@@ -141,7 +145,7 @@ export function discoverMochaFiles(request: CensusRequest): string[] {
 }
 
 export function listMochaFiles(request: CensusRequest): string[] {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   return files.map((file) => relative(root, file).split(sep).join("/"));
 }
 
@@ -149,7 +153,7 @@ export function verifyMochaMutationSelection(
   request: CensusRequest,
   { checkNested = true }: { checkNested?: boolean } = {},
 ): string[] {
-  const { root, files } = selection(request.root, request.cwd, request.budget, request.originRoot);
+  const { root, files } = selection(request);
   const require = createRequire(join(request.cwd, "package.json"));
   for (const name of ["@stryker-mutator/core", "@stryker-mutator/mocha-runner"]) {
     let metadata: string;
@@ -214,7 +218,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
   let directory: string | undefined;
   let expired: BudgetExceeded | undefined;
   try {
-    const selected = selection(request.root, request.cwd, request.budget, request.originRoot);
+    const selected = selection(request);
     const wanted = new Map(
       request.files.map((file) => {
         if (!file || file.includes("\\") || isAbsolute(file) || file.split("/").includes("..")) {
