@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { VERSION } from "./version.js";
 
@@ -6,6 +7,7 @@ const USAGE = `Usage:
   sniff check [--base <ref>] [--head <ref>] [--threshold <0-1>] [--max-minutes <minutes>]
               [--format json|text|markdown|prompt] [--no-mutation]
               [--fail-on-weakening <true|false>] [--concurrency <positive integer>]
+              [--equivalence auto|native|off] [--witness-diagnostics <dir>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
   sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
@@ -20,6 +22,12 @@ check   Compare the working tree (or --head) against its merge-base with --base
         (default origin/HEAD). The default output is a sniff.verdict/v1 JSON verdict.
         On POSIX, the run budget defaults to 10 minutes; override it with --max-minutes.
         Weakening fails by default; engine concurrency is unchanged unless specified.
+        --equivalence off (default) trusts only bare runner commands; auto also runs the
+        project's own test script when it is not a bare runner command and verifies the
+        census only if both agree; native does so for every test script.
+        --witness-diagnostics <dir> (or SNIFF_WITNESS_DIAGNOSTICS) keeps each witnessed
+        command's unredacted output, reports and guard changes in an owner-only run
+        directory there; they can contain secrets. A dir inside the checkout is refused.
         Exit code: 0 pass or skipped, 1 fail, 2 error, budget exceeded, or bad usage.
 guard   Statically compare immutable Git snapshots; current findings are advisory only.
         Run trusted Sniff before project installation or execution. Exit 0 on an
@@ -161,6 +169,8 @@ async function check(argv: string[]): Promise<number> {
       "max-minutes": { type: "string" },
       "fail-on-weakening": { type: "string", default: "true" },
       concurrency: { type: "string" },
+      equivalence: { type: "string", default: "off" },
+      "witness-diagnostics": { type: "string" },
       format: { type: "string", default: "json" },
       mutation: { type: "boolean", default: true },
     },
@@ -193,6 +203,10 @@ async function check(argv: string[]): Promise<number> {
   ) {
     throw new UsageError(`--concurrency must be a positive integer, got "${rawConcurrency}"`);
   }
+  const equivalence = values.equivalence;
+  if (equivalence !== "auto" && equivalence !== "native" && equivalence !== "off") {
+    throw new UsageError(`--equivalence must be auto, native, or off, got "${equivalence}"`);
+  }
   if (!["json", "text", "markdown", "prompt"].includes(values.format)) {
     throw new UsageError(
       `--format must be json, text, markdown, or prompt, got "${values.format}"`,
@@ -220,6 +234,11 @@ async function check(argv: string[]): Promise<number> {
     concurrency,
     mutation: values.mutation,
     maxMinutes,
+    equivalence,
+    witnessDiagnostics:
+      values["witness-diagnostics"] === undefined
+        ? undefined
+        : resolve(values["witness-diagnostics"]),
     presentation: values.format !== "json",
     onDiagnostic: (message) => {
       const text = Array.from(redactEnvironment(message));
