@@ -96,12 +96,7 @@ async function main() {
     if (fullTitles.has(fullTitle)) mutationSafe = false;
     fullTitles.add(fullTitle);
   }
-  if (
-    !cases.size ||
-    [...wanted].some((file) => ![...cases.values()].some((test) => test.file === file))
-  ) {
-    incomplete = true;
-  }
+  if (!cases.size) incomplete = true;
   if (focused.some((item) => !files.has(item.file))) incomplete = true;
   if (mocha.suite.hasOnly() || focused.length) {
     write("unverified", "Mocha exclusive tests prevent a complete census");
@@ -255,7 +250,11 @@ function select() {
   }
   writeFileSync(
     input.output,
-    JSON.stringify({ files, options, exit: Boolean(values.get("exit")) }),
+    JSON.stringify({
+      files,
+      options,
+      exit: Boolean(values.get("exit")),
+    }),
   );
 }
 

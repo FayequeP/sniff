@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
@@ -55,9 +55,7 @@ function removeScratch(directory: string, expired?: BudgetExceeded): void {
 }
 
 const STATIC_CONFIG = /\.(?:jsonc?|ya?ml)$/;
-const CONFIGS = ["cjs", "js", "mjs", "yaml", "yml", "jsonc", "json"].map(
-  (ext) => `.mocharc.${ext}`,
-);
+const CONFIGS = ["cjs", "js", "yaml", "yml", "jsonc", "json"].map((ext) => `.mocharc.${ext}`);
 const selectionReport = z.union([
   z.object({ reason: z.string() }),
   z.object({
@@ -78,7 +76,19 @@ function unquotedGlob(script: string): boolean {
   return false;
 }
 
-function configArgs(root: string, cwd: string, args: string[]): void {
+function staticConfig(root: string, file: string): void {
+  let real: string;
+  try {
+    real = realpathSync(file);
+  } catch {
+    throw new Error("The Mocha configuration file could not be resolved");
+  }
+  if (!inside(root, real) || !lstatSync(real).isFile())
+    throw new Error("Mocha configuration outside the repository cannot be verified");
+}
+
+function configArgs(root: string, cwd: string, args: string[]): boolean {
+  let explicit = false;
   for (let index = 0; index < args.length; index++) {
     const [flag = "", inline] = (args[index] as string).split(/=(.*)/s);
     if (/^--(?:no-)?package$/.test(flag) || flag === "--no-config") {
@@ -86,31 +96,48 @@ function configArgs(root: string, cwd: string, args: string[]): void {
     }
     if (flag !== "--config") continue;
     const value = inline ?? args[++index];
-    if (!value || !STATIC_CONFIG.test(value) || !inside(root, join(cwd, value))) {
-      throw new Error(
-        "Mocha --config must name a JSON or YAML file inside the repository to be verified",
-      );
+    if (!value || !STATIC_CONFIG.test(value)) {
+      throw new Error("Mocha --config must name a JSON or YAML file to be verified");
     }
+    staticConfig(root, resolve(cwd, value));
+    explicit = true;
   }
+  return explicit;
 }
 
-function configFiles(root: string, cwd: string, budget?: RunBudget, originRoot?: string) {
-  let found = false;
+function configFiles(
+  root: string,
+  cwd: string,
+  explicit: boolean,
+  budget?: RunBudget,
+  originRoot?: string,
+): boolean {
+  let found = explicit;
   for (let dir = cwd; ; dir = dirname(dir)) {
     budget?.check();
     if (present(join(dir, "mocha.opts"))) throw new Error("Mocha configuration cannot be verified");
-    const names: string[] = found ? [] : CONFIGS.filter((name) => present(join(dir, name)));
-    if (names.some((name) => !STATIC_CONFIG.test(name)))
-      throw new Error("JavaScript Mocha configuration cannot be verified");
-    if (names.length && !inside(root, dir))
-      throw new Error("Mocha configuration outside the repository cannot be verified");
-    found ||= names.length > 0;
+    if (!found) {
+      if (present(join(dir, ".mocharc.mjs")))
+        throw new Error("JavaScript Mocha configuration cannot be verified");
+      const name = CONFIGS.find((candidate) => present(join(dir, candidate)));
+      if (name) {
+        if (!STATIC_CONFIG.test(name))
+          throw new Error("JavaScript Mocha configuration cannot be verified");
+        if (!inside(root, dir))
+          throw new Error("Mocha configuration outside the repository cannot be verified");
+        staticConfig(root, join(dir, name));
+        found = true;
+      }
+    }
     if (dir === dirname(dir)) break;
   }
   if (!originRoot) return found;
   for (let dir = dirname(realpathSync(originRoot)); ; dir = dirname(dir)) {
     budget?.check();
-    if (CONFIGS.some((name) => present(join(dir, name))) || present(join(dir, "mocha.opts")))
+    if (
+      [...CONFIGS, ".mocharc.mjs"].some((name) => present(join(dir, name))) ||
+      present(join(dir, "mocha.opts"))
+    )
       throw new Error("Mocha configuration cannot be verified");
     if (dir === dirname(dir)) break;
   }
@@ -146,8 +173,7 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
     );
   }
   const args = script.args ?? [];
-  configArgs(root, cwd, args);
-  const configured = configFiles(root, cwd, budget, originRoot);
+  const configured = configFiles(root, cwd, configArgs(root, cwd, args), budget, originRoot);
   let dependencyDir = cwd;
   while (!existsSync(join(dependencyDir, "node_modules", "mocha", "package.json"))) {
     if (dependencyDir === root || !inside(root, dependencyDir)) {
@@ -209,7 +235,14 @@ function selection(root: string, cwd: string, budget?: RunBudget, originRoot?: s
     if (new Set(files).size !== files.length)
       throw new Error("Mocha selected a test file more than once");
     const plain = !args.length && !configured && manifest.mocha === undefined;
-    return { root, files, runner, options: report.options, exit: report.exit, plain };
+    return {
+      root,
+      files,
+      runner,
+      options: report.options,
+      exit: report.exit,
+      plain,
+    };
   } catch (error) {
     if (error instanceof BudgetExceeded) expired = error;
     throw error;
