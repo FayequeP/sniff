@@ -298,24 +298,33 @@ describe("Vitest runtime census", () => {
     });
   }, 30_000);
 
-  it("loads a local Vitest config whose path starts with a package name that does not export it", () => {
+  it("refuses a Vitest config that names both a package and a local file", () => {
     const p = project("vitest");
-    p.write(
-      "node_modules/tool/package.json",
-      JSON.stringify({ name: "tool", type: "module", exports: { ".": "./index.js" } }),
-    );
-    p.write("node_modules/tool/index.js", "export default {};");
-    p.write("tool/local.mjs", `export default { test: { env: { FROM: 'tool' } } };`);
-    p.write("app/local.mjs", `export default { test: { env: { FROM: 'app' } } };`);
-    for (const [config, from] of [
-      ["tool/local.mjs", "tool"],
-      ["./tool/local.mjs", "tool"],
-      ["app/local.mjs", "app"],
-    ]) {
+    const packages = {
+      tool: { ".": "./index.js" },
+      "addons-config": { "./local.mjs": { "node-addons": "./index.js" } },
+      "sync-config": { "./local.mjs": { "module-sync": "./index.js" } },
+      "dir-config": { "./local.mjs": "./dir/" },
+    };
+    for (const [name, exports] of Object.entries(packages)) {
       p.write(
-        "local.test.js",
-        `import { test, expect } from 'vitest'; test('local', () => expect(process.env.FROM).toBe('${from}'));`,
+        `node_modules/${name}/package.json`,
+        JSON.stringify({ name, type: "module", exports }),
       );
+      p.write(`node_modules/${name}/index.js`, "export default {};");
+      p.write(`node_modules/${name}/dir/index.js`, "export default {};");
+      p.write(`${name}/local.mjs`, "export default {};");
+    }
+    p.write("app/local.mjs", "export default {};");
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    for (const config of [
+      "tool/local.mjs",
+      "./tool/local.mjs",
+      "addons-config/local.mjs",
+      "sync-config/local.mjs",
+      "dir-config/local.mjs",
+      "app/local.mjs",
+    ]) {
       p.write(
         "package.json",
         JSON.stringify({
@@ -324,9 +333,9 @@ describe("Vitest runtime census", () => {
           scripts: { test: `vitest run --config ${config}` },
         }),
       );
-      expect(p.census("local.test.js")).toMatchObject({
-        state: "ok",
-        tests: [{ name: "local", status: "passed" }],
+      expect(p.census("local.test.js"), config).toMatchObject({
+        state: "unverified",
+        reason: "Vitest config specifier is ambiguous between a package and a local file",
       });
     }
   }, 60_000);
