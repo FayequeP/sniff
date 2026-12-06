@@ -392,6 +392,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
       return unverified("Mocha returned invalid file evidence");
     }
     const { loaded, ...run } = report.data;
+    // `loaded` lists the paths in Mocha's successful load batch; a cached module still counts once.
     if (
       run.state !== "unverified" &&
       (loaded.length !== selected.files.length ||
