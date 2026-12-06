@@ -1200,7 +1200,7 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     });
     expect(check(fixture)).toMatchObject({ status: "error", error: { code: "census_unverified" } });
     const verdict = check(fixture, { equivalence: "auto" });
-    expect(verdict).toMatchObject({
+    expect(verdict, JSON.stringify(verdict.census?.head.unverified)).toMatchObject({
       status: "fail",
       error: null,
       census: { base: { state: "ok" }, head: { state: "ok" } },
@@ -1210,23 +1210,32 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     );
   });
 
-  it("censuses a suite whose spec directory holds a changed module without tests", () => {
-    const fixture = makeRepo({
-      before: (repo) =>
-        repo.write("project/test/fixture.config.js", "module.exports = { answer: 41 };\n"),
-      after: (repo) => {
-        repo.write("project/test/fixture.config.js", "module.exports = { answer: 42 };\n");
-        repo.write(testPath, `${readFileSync(join(repo.dir, testPath), "utf8")}\n`);
-      },
-    });
-    const verdict = check(fixture);
-    expect(verdict).toMatchObject({
-      status: "pass",
-      error: null,
-      census: { base: { state: "ok" }, head: { state: "ok" } },
-    });
-    expect(verdict.census?.head.tests).toHaveLength(3);
-  });
+  it.each(["unchanged", "changed"] as const)(
+    "censuses a suite whose spec directory holds an %s module without tests",
+    (kind) => {
+      const fixture = makeRepo({
+        before: (repo) =>
+          repo.write("project/test/fixture.config.js", "module.exports = { answer: 41 };\n"),
+        after: (repo) => {
+          if (kind === "changed")
+            repo.write("project/test/fixture.config.js", "module.exports = { answer: 42 };\n");
+          repo.write(testPath, `${readFileSync(join(repo.dir, testPath), "utf8")}\n`);
+        },
+      });
+      const verdict = check(fixture);
+      expect(verdict).toMatchObject({ census: { base: { state: "ok" }, head: { state: "ok" } } });
+      expect(verdict.census?.head.tests).toHaveLength(3);
+      if (kind === "unchanged") expect(verdict).toMatchObject({ status: "pass", error: null });
+      else
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "census_unverified",
+            file: "project/test/fixture.config.js",
+            detail: expect.stringContaining("no observed tests on either side"),
+          }),
+        );
+    },
+  );
 
   it("reports a failing head test without treating other tests as deleted", () => {
     const fixture = makeRepo({

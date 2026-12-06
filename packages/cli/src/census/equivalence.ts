@@ -67,7 +67,10 @@ export function compareNative(
   native: NativeObservation,
 ): string | null {
   const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-  const missing = files.filter((file) => (native.files.get(file) ?? 0) !== 1);
+  const missing = files.filter((file) => {
+    const count = native.files.get(file) ?? 0;
+    return count !== 1 && !(count === 0 && !census.some((test) => test.file === file));
+  });
   if (missing.length)
     return `the project's test command did not run ${plural(missing.length, "selected test file")} exactly once under Sniff's observation (${missing.join(", ")})`;
   const broken = files.filter((file) => native.fileErrors.has(file));
