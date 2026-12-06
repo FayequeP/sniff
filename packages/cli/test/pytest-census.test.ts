@@ -886,14 +886,14 @@ def test_feature():
       [
         "exits through os._exit",
         child("import os; os._exit(0)"),
-        /did not confirm that the census recorded its evidence until exit/,
+        /did not reach the census exit callback without a recorded census fault/,
       ],
       [
         "loses an origin record after its check-in",
         child(
           'import subprocess\nwatch = next(cell.cell_contents for cell in subprocess.Popen._execute_child.__closure__ if type(cell.cell_contents).__name__ == "Watch")\ndef broken(line):\n    raise OSError("injected census write failure")\nwatch.write = broken\nimport dirty_only',
         ),
-        /did not confirm that the census recorded its evidence until exit/,
+        /did not reach the census exit callback without a recorded census fault/,
       ],
       [
         "starts an isolated grandchild",
