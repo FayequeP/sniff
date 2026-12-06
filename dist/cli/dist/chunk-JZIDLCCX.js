@@ -1191,22 +1191,22 @@ function safeJestTransform({
     if (!Array.isArray(transform)) return false;
     const jestRequire = createRequire2(jestBinary);
     const projectRequire = createRequire2(path.join(cwd, "package.json"));
-    const resolve4 = (name, project = false) => {
+    const resolve5 = (name, project = false) => {
       try {
         return realpathSync2((project ? projectRequire : jestRequire).resolve(name));
       } catch {
         return void 0;
       }
     };
-    let babelJest = resolve4("babel-jest");
+    let babelJest = resolve5("babel-jest");
     try {
       const cliRequire = createRequire2(jestRequire.resolve("jest-cli"));
       const configRequire = createRequire2(cliRequire.resolve("jest-config"));
       babelJest = realpathSync2(configRequire.resolve("babel-jest"));
     } catch {
     }
-    const tsJest = resolve4("ts-jest", true);
-    const tsJestLegacy = resolve4("ts-jest/legacy", true);
+    const tsJest = resolve5("ts-jest", true);
+    const tsJestLegacy = resolve5("ts-jest/legacy", true);
     const configured = raw.transform === void 0 ? void 0 : Object.entries(raw.transform);
     if (configured && configured.length !== transform.length) return false;
     if (!configured && transform.length > 1) return false;
@@ -2104,7 +2104,7 @@ import {
 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { tmpdir as tmpdir4 } from "node:os";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep3 } from "node:path";
+import { dirname as dirname3, isAbsolute as isAbsolute3, join as join4, relative as relative3, resolve as resolve3, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var mochaReport = external_exports.object({
   tests: external_exports.array(
@@ -2141,9 +2141,7 @@ function removeScratch3(directory, expired) {
   }
 }
 var STATIC_CONFIG = /\.(?:jsonc?|ya?ml)$/;
-var CONFIGS = ["cjs", "js", "mjs", "yaml", "yml", "jsonc", "json"].map(
-  (ext) => `.mocharc.${ext}`
-);
+var CONFIGS = ["cjs", "js", "yaml", "yml", "jsonc", "json"].map((ext) => `.mocharc.${ext}`);
 var selectionReport = external_exports.union([
   external_exports.object({ reason: external_exports.string() }),
   external_exports.object({
@@ -2162,7 +2160,18 @@ function unquotedGlob(script) {
   }
   return false;
 }
+function staticConfig(root, file) {
+  let real;
+  try {
+    real = realpathSync4(file);
+  } catch {
+    throw new Error("The Mocha configuration file could not be resolved");
+  }
+  if (!inside(root, real) || !lstatSync3(real).isFile())
+    throw new Error("Mocha configuration outside the repository cannot be verified");
+}
 function configArgs(root, cwd, args) {
+  let explicit = false;
   for (let index = 0; index < args.length; index++) {
     const [flag = "", inline] = args[index].split(/=(.*)/s);
     if (/^--(?:no-)?package$/.test(flag) || flag === "--no-config") {
@@ -2170,30 +2179,38 @@ function configArgs(root, cwd, args) {
     }
     if (flag !== "--config") continue;
     const value = inline ?? args[++index];
-    if (!value || !STATIC_CONFIG.test(value) || !inside(root, join4(cwd, value))) {
-      throw new Error(
-        "Mocha --config must name a JSON or YAML file inside the repository to be verified"
-      );
+    if (!value || !STATIC_CONFIG.test(value)) {
+      throw new Error("Mocha --config must name a JSON or YAML file to be verified");
     }
+    staticConfig(root, resolve3(cwd, value));
+    explicit = true;
   }
+  return explicit;
 }
-function configFiles(root, cwd, budget, originRoot) {
-  let found = false;
+function configFiles(root, cwd, explicit, budget, originRoot) {
+  let found = explicit;
   for (let dir = cwd; ; dir = dirname3(dir)) {
     budget?.check();
     if (present(join4(dir, "mocha.opts"))) throw new Error("Mocha configuration cannot be verified");
-    const names = found ? [] : CONFIGS.filter((name) => present(join4(dir, name)));
-    if (names.some((name) => !STATIC_CONFIG.test(name)))
-      throw new Error("JavaScript Mocha configuration cannot be verified");
-    if (names.length && !inside(root, dir))
-      throw new Error("Mocha configuration outside the repository cannot be verified");
-    found ||= names.length > 0;
+    if (!found) {
+      if (present(join4(dir, ".mocharc.mjs")))
+        throw new Error("JavaScript Mocha configuration cannot be verified");
+      const name = CONFIGS.find((candidate) => present(join4(dir, candidate)));
+      if (name) {
+        if (!STATIC_CONFIG.test(name))
+          throw new Error("JavaScript Mocha configuration cannot be verified");
+        if (!inside(root, dir))
+          throw new Error("Mocha configuration outside the repository cannot be verified");
+        staticConfig(root, join4(dir, name));
+        found = true;
+      }
+    }
     if (dir === dirname3(dir)) break;
   }
   if (!originRoot) return found;
   for (let dir = dirname3(realpathSync4(originRoot)); ; dir = dirname3(dir)) {
     budget?.check();
-    if (CONFIGS.some((name) => present(join4(dir, name))) || present(join4(dir, "mocha.opts")))
+    if ([...CONFIGS, ".mocharc.mjs"].some((name) => present(join4(dir, name))) || present(join4(dir, "mocha.opts")))
       throw new Error("Mocha configuration cannot be verified");
     if (dir === dirname3(dir)) break;
   }
@@ -2225,8 +2242,7 @@ function selection(root, cwd, budget, originRoot) {
     );
   }
   const args = script.args ?? [];
-  configArgs(root, cwd, args);
-  const configured = configFiles(root, cwd, budget, originRoot);
+  const configured = configFiles(root, cwd, configArgs(root, cwd, args), budget, originRoot);
   let dependencyDir = cwd;
   while (!existsSync5(join4(dependencyDir, "node_modules", "mocha", "package.json"))) {
     if (dependencyDir === root || !inside(root, dependencyDir)) {
@@ -2281,7 +2297,14 @@ function selection(root, cwd, budget, originRoot) {
     if (new Set(files).size !== files.length)
       throw new Error("Mocha selected a test file more than once");
     const plain = !args.length && !configured && manifest.mocha === void 0;
-    return { root, files, runner, options: report.options, exit: report.exit, plain };
+    return {
+      root,
+      files,
+      runner,
+      options: report.options,
+      exit: report.exit,
+      plain
+    };
   } catch (error) {
     if (error instanceof BudgetExceeded) expired = error;
     throw error;
@@ -2457,7 +2480,7 @@ import {
   statSync as statSync3
 } from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join5, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute4, join as join5, relative as relative4, resolve as resolve4, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var HELPER = fileURLToPath3(new URL("../../py/sniff_census.py", import.meta.url));
 var reportSchema = external_exports.object({
@@ -2519,7 +2542,7 @@ function runPytestCensus(request) {
       if (path3 === "" || path3.includes("\\") || path3.includes("\0") || path3.includes("::") || isAbsolute4(path3) || path3.split("/").some((part) => part === "" || part === "." || part === "..")) {
         throw new Error("invalid selected file");
       }
-      const absolute = resolve3(root, path3);
+      const absolute = resolve4(root, path3);
       const real = realpathSync5(absolute);
       if (!inside2(cwd, real) || !inside2(root, real) || !statSync3(real).isFile() || real !== absolute) {
         throw new Error("unsafe selected file");
