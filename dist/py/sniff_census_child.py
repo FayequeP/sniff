@@ -14,7 +14,7 @@ REASONS = {
     "process": "a process was started outside subprocess while the Python path points into the original checkout",
     "raised": "a subprocess launch raised, so the census cannot prove whether a program ran",
     "evidence": "the census could not record evidence",
-    "unfinished": "a subprocess did not confirm that the census recorded its evidence until exit",
+    "unfinished": "a subprocess did not reach the census exit callback without a recorded census fault",
 }
 
 
@@ -76,6 +76,7 @@ class Watch:
             pass
 
     def finish(self):
+        # A done record means this exit callback ran with no recorded census fault, not that the process exited; atexit cleanup registered earlier still runs afterwards.
         try:
             if self.checked_in is not None and "evidence" not in self.reported:
                 self.write(f"done {os.getpid()} {self.checked_in}")
