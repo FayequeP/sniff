@@ -273,6 +273,31 @@ describe("Vitest runtime census", () => {
     expect(existsSync(marker)).toBe(false);
   }, 60_000);
 
+  it("refuses Vitest configs that a package import alias or extension retry could resolve", () => {
+    const p = project("vitest");
+    p.write("local.mjs", "export default {};");
+    p.write("local.test.js", `import { test } from 'vitest'; test('local', () => {});`);
+    p.write(
+      "node_modules/cfg.mjs/package.json",
+      JSON.stringify({ name: "cfg.mjs", type: "module", exports: "./index.js" }),
+    );
+    p.write("node_modules/cfg.mjs/index.js", "export default {};");
+    for (const [config, reason] of [
+      ["'#config'", "Vitest config package import aliases are not supported"],
+      ["cfg", "Vitest package config specifiers are not supported"],
+    ]) {
+      p.write(
+        "package.json",
+        JSON.stringify({
+          type: "module",
+          imports: { "#config": "./local.mjs" },
+          scripts: { test: `vitest run --config ${config}` },
+        }),
+      );
+      expect(p.census("local.test.js"), config).toMatchObject({ state: "unverified", reason });
+    }
+  }, 60_000);
+
   it("refuses a Vitest config given as an installed package specifier", () => {
     const p = project("vitest");
     p.write(
