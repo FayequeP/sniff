@@ -210,6 +210,30 @@ try {
     assert.equal(tests[0].assertions, side === "base" ? 1 : 2);
   }
 
+  const witnessed = await run(
+    process.execPath,
+    [
+      cli,
+      "check",
+      "--base",
+      baseSha,
+      "--no-mutation",
+      "--equivalence",
+      "native",
+      "--max-minutes",
+      "4",
+    ],
+    clone,
+  );
+  const witnessedVerdict = JSON.parse(witnessed.stdout);
+  for (const side of ["base", "head"]) {
+    assert.equal(
+      witnessedVerdict.census[side].state,
+      "ok",
+      `bun run test must witness the ${side} census: ${JSON.stringify(witnessedVerdict.census[side])}`,
+    );
+  }
+
   if (fixture === "vitest") {
     const empty = join(temporary, "empty-project");
     mkdirSync(empty);
