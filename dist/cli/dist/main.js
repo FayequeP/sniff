@@ -136,7 +136,7 @@ async function init(argv) {
     process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
     return 2;
   }
-  const { defaultInitIO, runInit } = await import("./chunk-GJVV7ZQT.js");
+  const { defaultInitIO, runInit } = await import("./chunk-342VQOI2.js");
   return runInit(
     {
       cwd: process.cwd(),

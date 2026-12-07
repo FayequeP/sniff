@@ -583,6 +583,7 @@ describe("sniff init", () => {
       ),
     ).toBe(0);
     expect(run.output()).toContain("Install both rulesets in docs/deletion-override.md");
+    expect(run.output()).toContain("only as advisory incomplete coverage, not as weakening");
     expect(run.output()).toContain("--deletions");
     const text = read(CHECK);
     expect(
@@ -630,7 +631,7 @@ describe("sniff init", () => {
     expect(checkWorkflow(workflow)).not.toContain("deletion");
   });
 
-  it("never lets the tamper guard pass a move from inline to separate deletions", () => {
+  it("reports inline to separate deletions in init workflows as advisory incomplete coverage, not weakening", () => {
     const path = ".github/workflows/sniff.yml";
     const snapshot = (text: string) => ({
       files: new Map([[path, text]]),

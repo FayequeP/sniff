@@ -473,7 +473,7 @@ function planInit(options, io, allowProbe) {
     throw new Stop(`--deletions must be inline or separate, got "${deletions}".`);
   if (deletions === "separate") {
     warnings.push(
-      "With --deletions separate, test deletions block only while Sniff analysis, Sniff deletion evidence and Sniff test deletions are all required checks. Install both rulesets in docs/deletion-override.md before merging the workflow."
+      "With --deletions separate, the blocking result for test deletions moves to the Sniff test deletions job, so deletions block only while Sniff analysis, Sniff deletion evidence and Sniff test deletions are all required checks and .github/workflows changes need a required code-owner review. Install both rulesets in docs/deletion-override.md before merging the workflow. For this generated workflow, Sniff's tamper guard reports a switch from inline to separate only as advisory incomplete coverage, not as weakening."
     );
   }
   const pkg = readJson(join(workspace, "package.json"));
