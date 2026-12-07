@@ -32,7 +32,7 @@ import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-var SNIFF_ACTION_SHA = "a6331f35ba5c09b04d7f05f6770bd2f99d4dfd1e";
+var SNIFF_ACTION_SHA = "3910aacef7d8080333b6697b98883309756d484d";
 var STRYKER_VERSION = "10.1.1";
 var MUTMUT_VERSION = "3.8.1";
 var SNIFF_NODE = "^22.18.0 || >=24.11.0";
