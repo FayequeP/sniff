@@ -17,6 +17,7 @@ concurrency:
 jobs:
   node_22:
     name: Node 22
+    if: &run_full ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: &linux_runner
       - namespace-profile-sniff-linux;job.priority=1
       - nscloud-cache-allow-commit-from-main
@@ -116,6 +117,7 @@ jobs:
 
   mutmut_311:
     name: mutmut on Python 3.11 (ubuntu-latest)
+    if: *run_full
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.11"
@@ -192,7 +194,7 @@ jobs:
 
   mutmut_macos:
     name: mutmut on Python 3.13 (macos-latest)
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: *run_full
     runs-on:
       - namespace-profile-sniff-macos;job.priority=1
       - nscloud-cache-allow-commit-from-main
