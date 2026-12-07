@@ -13,7 +13,7 @@ const USAGE = `Usage:
   sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
              [--package-manager npm|pnpm|yarn|bun]
              [--python <path>] [--python-install <command>] [--base <ref>]
-             [--runs-on <label>] [--check]
+             [--runs-on <label>] [--deletions inline|separate] [--check]
   sniff mcp
   sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
@@ -124,6 +124,7 @@ async function init(argv: string[]): Promise<number> {
       "python-install": { type: "string" },
       base: { type: "string" },
       "runs-on": { type: "string" },
+      deletions: { type: "string" },
     },
     strict: true,
   });
@@ -144,6 +145,7 @@ async function init(argv: string[]): Promise<number> {
       pythonInstall: values["python-install"],
       base: values.base,
       runsOn: values["runs-on"],
+      deletions: values.deletions,
     },
     defaultInitIO(),
   );
