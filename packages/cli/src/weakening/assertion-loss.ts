@@ -7,3 +7,8 @@ export interface AssertionLossProof {
   baseRegistration?: { startLine: number; endLine: number };
   registration?: { startLine: number; endLine: number };
 }
+
+export interface AssertionRemovalProof extends AssertionLossProof {
+  removed: number;
+  runners: ("vitest" | "jest" | "mocha")[];
+}

@@ -1,5 +1,8 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  isTestRunnerConfig
+} from "./chunk-7YUSURJ2.js";
+import {
   parse
 } from "./chunk-L7PAYJ54.js";
 import {
@@ -4192,16 +4195,16 @@ function isMemberExpressionLike(node) {
 function matchesPattern(member, match, allowPartial) {
   if (!isMemberExpressionLike(member)) return false;
   const parts = Array.isArray(match) ? match : match.split(".");
-  const nodes = [];
+  const nodes2 = [];
   let node;
   for (node = member; isMemberExpressionLike(node); node = node.object ?? node.meta) {
-    nodes.push(node.property);
+    nodes2.push(node.property);
   }
-  nodes.push(node);
-  if (nodes.length < parts.length) return false;
-  if (!allowPartial && nodes.length > parts.length) return false;
-  for (let i = 0, j = nodes.length - 1; i < parts.length; i++, j--) {
-    const node2 = nodes[j];
+  nodes2.push(node);
+  if (nodes2.length < parts.length) return false;
+  if (!allowPartial && nodes2.length > parts.length) return false;
+  for (let i = 0, j = nodes2.length - 1; i < parts.length; i++, j--) {
+    const node2 = nodes2[j];
     let value;
     if (isIdentifier(node2)) {
       value = node2.name;
@@ -11850,13 +11853,13 @@ function getQualifiedName$1(node) {
   return isIdentifier(node) ? node.name : `${node.id.name}.${getQualifiedName$1(node.qualification)}`;
 }
 function removeTypeDuplicates$1(nodesIn) {
-  const nodes = Array.from(nodesIn);
+  const nodes2 = Array.from(nodesIn);
   const generics = /* @__PURE__ */ new Map();
   const bases = /* @__PURE__ */ new Map();
   const typeGroups = /* @__PURE__ */ new Set();
   const types = [];
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i];
+  for (let i = 0; i < nodes2.length; i++) {
+    const node = nodes2[i];
     if (!node) continue;
     if (types.includes(node)) {
       continue;
@@ -11870,7 +11873,7 @@ function removeTypeDuplicates$1(nodesIn) {
     }
     if (isUnionTypeAnnotation(node)) {
       if (!typeGroups.has(node.types)) {
-        nodes.push(...node.types);
+        nodes2.push(...node.types);
         typeGroups.add(node.types);
       }
       continue;
@@ -11912,13 +11915,13 @@ function getQualifiedName(node) {
   return isIdentifier(node) ? node.name : isThisExpression(node) ? "this" : `${node.right.name}.${getQualifiedName(node.left)}`;
 }
 function removeTypeDuplicates(nodesIn) {
-  const nodes = Array.from(nodesIn);
+  const nodes2 = Array.from(nodesIn);
   const generics = /* @__PURE__ */ new Map();
   const bases = /* @__PURE__ */ new Map();
   const typeGroups = /* @__PURE__ */ new Set();
   const types = [];
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i];
+  for (let i = 0; i < nodes2.length; i++) {
+    const node = nodes2[i];
     if (!node) continue;
     if (types.includes(node)) {
       continue;
@@ -11932,7 +11935,7 @@ function removeTypeDuplicates(nodesIn) {
     }
     if (isTSUnionType(node)) {
       if (!typeGroups.has(node.types)) {
-        nodes.push(...node.types);
+        nodes2.push(...node.types);
         typeGroups.add(node.types);
       }
       continue;
@@ -12540,12 +12543,12 @@ function getBindingIdentifiers(node, duplicates, outerOnly, newBindingsOnly) {
     if (keys2) {
       for (let i = 0; i < keys2.length; i++) {
         const key = keys2[i];
-        const nodes = id[key];
-        if (nodes) {
-          if (Array.isArray(nodes)) {
-            search.push(...nodes);
+        const nodes2 = id[key];
+        if (nodes2) {
+          if (Array.isArray(nodes2)) {
+            search.push(...nodes2);
           } else {
-            search.push(nodes);
+            search.push(nodes2);
           }
         }
       }
@@ -18444,19 +18447,19 @@ var Printer = class {
       return extra.raw;
     }
   }
-  printJoin(nodes, statement2, indent, separator, printTrailingSeparator, resetTokenContext, trailingCommentsLineOffset) {
-    if (!nodes?.length) return;
+  printJoin(nodes2, statement2, indent, separator, printTrailingSeparator, resetTokenContext, trailingCommentsLineOffset) {
+    if (!nodes2?.length) return;
     const flags = this._flags;
     if (indent == null && flags & 8) {
-      const startLine = nodes[0].loc?.start.line;
+      const startLine = nodes2[0].loc?.start.line;
       if (startLine != null && startLine !== this._buf.getCurrentLine()) {
         indent = true;
       }
     }
     if (indent) this.indent(flags);
-    const len = nodes.length;
+    const len = nodes2.length;
     for (let i = 0; i < len; i++) {
-      const node = nodes[i];
+      const node = nodes2[i];
       if (!node) continue;
       if (statement2 && i === 0 && this._buf.hasContent()) {
         this.newline(1, flags);
@@ -18472,7 +18475,7 @@ var Printer = class {
         } else {
           const lastCommentLine = this._lastCommentLine;
           if (lastCommentLine > 0) {
-            const offset = (nodes[i + 1].loc?.start.line || 0) - lastCommentLine;
+            const offset = (nodes2[i + 1].loc?.start.line || 0) - lastCommentLine;
             if (offset >= 0) {
               this.newline(offset || 1, flags);
               continue;
@@ -18545,8 +18548,8 @@ var Printer = class {
   noIndentInnerCommentsHere() {
     this._innerCommentsState &= -5;
   }
-  printSequence(nodes, indent, resetTokenContext, trailingCommentsLineOffset) {
-    this.printJoin(nodes, true, indent ?? false, void 0, void 0, resetTokenContext, trailingCommentsLineOffset);
+  printSequence(nodes2, indent, resetTokenContext, trailingCommentsLineOffset) {
+    this.printJoin(nodes2, true, indent ?? false, void 0, void 0, resetTokenContext, trailingCommentsLineOffset);
   }
   printList(items, printTrailingSeparator, statement2, indent, separator, resetTokenContext) {
     this.printJoin(items, statement2, indent, separator ?? commaSeparator, printTrailingSeparator, resetTokenContext);
@@ -19420,8 +19423,8 @@ var getTokenType = function(token) {
       return "uncolored";
   }
 };
-function* tokenize(text) {
-  for (const token of js_tokens_default(text, {
+function* tokenize(text2) {
+  for (const token of js_tokens_default(text2, {
     jsx: true
   })) {
     switch (token.type) {
@@ -19467,13 +19470,13 @@ function* tokenize(text) {
     }
   }
 }
-function highlight(text) {
-  if (text === "") return "";
+function highlight(text2) {
+  if (text2 === "") return "";
   let highlighted = "";
   for (const {
     type,
     value
-  } of tokenize(text)) {
+  } of tokenize(text2)) {
     if (type in defs) {
       highlighted += value.split(NEWLINE2).map((str) => defs[type](str)).join("\n");
     } else {
@@ -22486,32 +22489,32 @@ var {
 } = lib_exports;
 function insertBefore(nodes_) {
   _assertUnremoved.call(this);
-  const nodes = _verifyNodeList.call(this, nodes_);
+  const nodes2 = _verifyNodeList.call(this, nodes_);
   const {
     parentPath,
     parent
   } = this;
   if (parentPath.isExpressionStatement() || parentPath.isLabeledStatement() || isExportNamedDeclaration3(parent) || parentPath.isExportDefaultDeclaration() && this.isDeclaration()) {
-    return parentPath.insertBefore(nodes);
+    return parentPath.insertBefore(nodes2);
   } else if (this.isNodeType("Expression") && !this.isJSXElement() || parentPath.isForStatement() && this.key === "init") {
-    if (this.node) nodes.push(this.node);
-    return this.replaceExpressionWithStatements(nodes);
+    if (this.node) nodes2.push(this.node);
+    return this.replaceExpressionWithStatements(nodes2);
   } else if (Array.isArray(this.container)) {
-    return _containerInsertBefore.call(this, nodes);
+    return _containerInsertBefore.call(this, nodes2);
   } else if (this.isStatementOrBlock()) {
     const node = this.node;
     const shouldInsertCurrentNode = node && (!this.isExpressionStatement() || node.expression != null);
     const [blockPath] = this.replaceWith(blockStatement$2(shouldInsertCurrentNode ? [node] : []));
-    return blockPath.unshiftContainer("body", nodes);
+    return blockPath.unshiftContainer("body", nodes2);
   } else {
     throw new Error("We don't know what to do with this node type. We were previously a Statement but we can't fit in here?");
   }
 }
-function _containerInsert(from, nodes) {
-  updateSiblingKeys.call(this, from, nodes.length);
+function _containerInsert(from, nodes2) {
+  updateSiblingKeys.call(this, from, nodes2.length);
   const paths = [];
-  this.container.splice(from, 0, ...nodes);
-  for (let i = 0; i < nodes.length; i++) {
+  this.container.splice(from, 0, ...nodes2);
+  for (let i = 0; i < nodes2.length; i++) {
     const to = from + i;
     const path = this.getSibling(to);
     paths.push(path);
@@ -22529,11 +22532,11 @@ function _containerInsert(from, nodes) {
   }
   return paths;
 }
-function _containerInsertBefore(nodes) {
-  return _containerInsert.call(this, this.key, nodes);
+function _containerInsertBefore(nodes2) {
+  return _containerInsert.call(this, this.key, nodes2);
 }
-function _containerInsertAfter(nodes) {
-  return _containerInsert.call(this, this.key + 1, nodes);
+function _containerInsertAfter(nodes2) {
+  return _containerInsert.call(this, this.key + 1, nodes2);
 }
 var last = (arr) => arr[arr.length - 1];
 function isHiddenInSequenceExpression(path) {
@@ -22551,13 +22554,13 @@ function insertAfter(nodes_) {
   if (this.isSequenceExpression()) {
     return last(this.get("expressions")).insertAfter(nodes_);
   }
-  const nodes = _verifyNodeList.call(this, nodes_);
+  const nodes2 = _verifyNodeList.call(this, nodes_);
   const {
     parentPath,
     parent
   } = this;
   if (parentPath.isExpressionStatement() || parentPath.isLabeledStatement() || isExportNamedDeclaration3(parent) || parentPath.isExportDefaultDeclaration() && this.isDeclaration()) {
-    return parentPath.insertAfter(nodes.map((node) => {
+    return parentPath.insertAfter(nodes2.map((node) => {
       return isExpression$2(node) ? expressionStatement$2(node) : node;
     }));
   } else if (this.isNodeType("Expression") && !this.isJSXElement() && !parentPath.isJSXElement() || parentPath.isForStatement() && this.key === "init") {
@@ -22570,19 +22573,19 @@ function insertAfter(nodes_) {
       if (scope2.path.isPattern()) {
         assertExpression2(node);
         self.replaceWith(callExpression$2(arrowFunctionExpression$2([], node), []));
-        self.get("callee.body").insertAfter(nodes);
+        self.get("callee.body").insertAfter(nodes2);
         return [self];
       }
       if (isHiddenInSequenceExpression(self)) {
-        nodes.unshift(node);
+        nodes2.unshift(node);
       } else if (isCallExpression3(node) && isSuper2(node.callee)) {
-        nodes.unshift(node);
-        nodes.push(thisExpression$1());
+        nodes2.unshift(node);
+        nodes2.push(thisExpression$1());
       } else if (isAlmostConstantAssignment(node, scope2)) {
-        nodes.unshift(node);
-        nodes.push(cloneNode$2(node.left));
+        nodes2.unshift(node);
+        nodes2.push(cloneNode$2(node.left));
       } else if (scope2.isPure(node, true)) {
-        nodes.push(node);
+        nodes2.push(node);
       } else {
         if (parentPath.isMethod({
           computed: true,
@@ -22591,18 +22594,18 @@ function insertAfter(nodes_) {
           scope2 = scope2.parent;
         }
         const temp = scope2.generateDeclaredUidIdentifier();
-        nodes.unshift(expressionStatement$2(assignmentExpression$2("=", cloneNode$2(temp), node)));
-        nodes.push(expressionStatement$2(cloneNode$2(temp)));
+        nodes2.unshift(expressionStatement$2(assignmentExpression$2("=", cloneNode$2(temp), node)));
+        nodes2.push(expressionStatement$2(cloneNode$2(temp)));
       }
     }
-    return this.replaceExpressionWithStatements(nodes);
+    return this.replaceExpressionWithStatements(nodes2);
   } else if (Array.isArray(this.container)) {
-    return _containerInsertAfter.call(this, nodes);
+    return _containerInsertAfter.call(this, nodes2);
   } else if (this.isStatementOrBlock()) {
     const node = this.node;
     const shouldInsertCurrentNode = node && (!this.isExpressionStatement() || node.expression != null);
     const [blockPath] = this.replaceWith(blockStatement$2(shouldInsertCurrentNode ? [node] : []));
-    return blockPath.pushContainer("body", nodes);
+    return blockPath.pushContainer("body", nodes2);
   } else {
     throw new Error("We don't know what to do with this node type. We were previously a Statement but we can't fit in here?");
   }
@@ -22617,15 +22620,15 @@ function updateSiblingKeys(fromIndex, incrementBy) {
     }
   }
 }
-function _verifyNodeList(nodes) {
-  if (!nodes) {
+function _verifyNodeList(nodes2) {
+  if (!nodes2) {
     return [];
   }
-  if (!Array.isArray(nodes)) {
-    nodes = [nodes];
+  if (!Array.isArray(nodes2)) {
+    nodes2 = [nodes2];
   }
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i];
+  for (let i = 0; i < nodes2.length; i++) {
+    const node = nodes2[i];
     let msg;
     if (!node) {
       msg = "has falsy node";
@@ -22641,11 +22644,11 @@ function _verifyNodeList(nodes) {
       throw new Error(`Node list ${msg} with the index of ${i} and type of ${type}`);
     }
   }
-  return nodes;
+  return nodes2;
 }
-function unshiftContainer(listKey, nodes) {
+function unshiftContainer(listKey, nodes2) {
   _assertUnremoved.call(this);
-  const verifiedNodes = _verifyNodeList.call(this, nodes);
+  const verifiedNodes = _verifyNodeList.call(this, nodes2);
   const container = this.node[listKey];
   const path = NodePath_Final.get({
     parentPath: this,
@@ -22656,9 +22659,9 @@ function unshiftContainer(listKey, nodes) {
   }).setContext(this.context);
   return _containerInsertBefore.call(path, verifiedNodes);
 }
-function pushContainer(listKey, nodes) {
+function pushContainer(listKey, nodes2) {
   _assertUnremoved.call(this);
-  const verifiedNodes = _verifyNodeList.call(this, nodes);
+  const verifiedNodes = _verifyNodeList.call(this, nodes2);
   const container = this.node[listKey];
   const path = NodePath_Final.get({
     parentPath: this,
@@ -22699,14 +22702,14 @@ var {
   validate: validate$13,
   yieldExpression: yieldExpression2
 } = lib_exports;
-function replaceWithMultiple(nodes) {
+function replaceWithMultiple(nodes2) {
   resync.call(this);
-  const verifiedNodes = _verifyNodeList.call(this, nodes);
+  const verifiedNodes = _verifyNodeList.call(this, nodes2);
   inheritLeadingComments2(verifiedNodes[0], this.node);
   inheritTrailingComments2(verifiedNodes[verifiedNodes.length - 1], this.node);
   getCachedPaths(this)?.delete(this.node);
   this.node = this.container[this.key] = null;
-  const paths = this.insertAfter(nodes);
+  const paths = this.insertAfter(nodes2);
   if (this.node) {
     this.requeue();
   } else {
@@ -22795,10 +22798,10 @@ function _replaceWith(node) {
   this.node = node;
   this.container[this.key] = node;
 }
-function replaceExpressionWithStatements(nodes) {
+function replaceExpressionWithStatements(nodes2) {
   resync.call(this);
   const declars = [];
-  const nodesAsSingleExpression = gatherSequenceExpressions(nodes, declars);
+  const nodesAsSingleExpression = gatherSequenceExpressions(nodes2, declars);
   if (nodesAsSingleExpression) {
     for (const id of declars) this.scope.push({
       id
@@ -22808,7 +22811,7 @@ function replaceExpressionWithStatements(nodes) {
   const functionParent = this.getFunctionParent();
   const isParentAsync = functionParent?.node.async;
   const isParentGenerator = functionParent?.node.generator;
-  const container = arrowFunctionExpression$1([], blockStatement$1(nodes));
+  const container = arrowFunctionExpression$1([], blockStatement$1(nodes2));
   this.replaceWith(callExpression$1(container, []));
   const callee = this.get("callee");
   callee.get("body").scope.hoistVariables((id) => this.scope.push({
@@ -22848,10 +22851,10 @@ function replaceExpressionWithStatements(nodes) {
   }
   return newCallee.get("body.body");
 }
-function gatherSequenceExpressions(nodes, declars) {
+function gatherSequenceExpressions(nodes2, declars) {
   const exprs = [];
   let ensureLastUndefined = true;
-  for (const node of nodes) {
+  for (const node of nodes2) {
     if (!isEmptyStatement2(node)) {
       ensureLastUndefined = false;
     }
@@ -22881,7 +22884,7 @@ function gatherSequenceExpressions(nodes, declars) {
       if (!body) return;
       exprs.push(body);
     } else if (isEmptyStatement2(node)) {
-      if (nodes.indexOf(node) === 0) {
+      if (nodes2.indexOf(node) === 0) {
         ensureLastUndefined = true;
       }
     } else {
@@ -22895,19 +22898,19 @@ function gatherSequenceExpressions(nodes, declars) {
     return sequenceExpression$1(exprs);
   }
 }
-function replaceInline(nodes) {
+function replaceInline(nodes2) {
   resync.call(this);
-  if (Array.isArray(nodes)) {
+  if (Array.isArray(nodes2)) {
     if (Array.isArray(this.container)) {
-      nodes = _verifyNodeList.call(this, nodes);
-      const paths = _containerInsertAfter.call(this, nodes);
+      nodes2 = _verifyNodeList.call(this, nodes2);
+      const paths = _containerInsertAfter.call(this, nodes2);
       this.remove();
       return paths;
     } else {
-      return this.replaceWithMultiple(nodes);
+      return this.replaceWithMultiple(nodes2);
     }
   } else {
-    return this.replaceWith(nodes);
+    return this.replaceWith(nodes2);
   }
 }
 var VALID_OBJECT_CALLEES = ["Number", "String", "Math"];
@@ -23333,25 +23336,25 @@ function ensureBlock2() {
   if (body.isBlockStatement()) {
     return bodyNode;
   }
-  const statements2 = [];
+  const statements3 = [];
   let stringPath = "body";
   let key;
   let listKey;
   if (body.isStatement()) {
     listKey = "body";
     key = 0;
-    statements2.push(body.node);
+    statements3.push(body.node);
   } else {
     stringPath += ".body.0";
     if (this.isFunction()) {
       key = "argument";
-      statements2.push(returnStatement2(body.node));
+      statements3.push(returnStatement2(body.node));
     } else {
       key = "expression";
-      statements2.push(expressionStatement3(body.node));
+      statements3.push(expressionStatement3(body.node));
     }
   }
-  this.node.body = blockStatement3(statements2);
+  this.node.body = blockStatement3(statements3);
   const parentPath = this.get(stringPath);
   setup.call(body, parentPath, listKey ? parentPath.node[listKey] : parentPath.node, listKey, key);
   return this.node;
@@ -25033,6 +25036,273 @@ traverse3.hasType = function(tree, type, denylistTypes) {
 };
 traverse3.cache = cache;
 
+// ../cli/src/weakening/js-removal.ts
+var SKIPPED = /* @__PURE__ */ new Set([
+  "loc",
+  "start",
+  "end",
+  "extra",
+  "leadingComments",
+  "trailingComments",
+  "innerComments"
+]);
+var MATCHER = /^to[A-Z]\w*$/;
+var EXPECT_CHAIN = /* @__PURE__ */ new Set(["not", "resolves", "rejects"]);
+var NODE_ASSERT = /* @__PURE__ */ new Set(["assert", "node:assert", "assert/strict", "node:assert/strict"]);
+var NOT_ASSERTIONS = /* @__PURE__ */ new Set(["AssertionError", "CallTracker"]);
+var ALL_RUNNERS = ["vitest", "jest", "mocha"];
+function* nodes(node) {
+  yield node;
+  for (const [key, value] of Object.entries(node)) {
+    if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item && typeof item === "object" && typeof item.type === "string")
+        yield* nodes(item);
+    }
+  }
+}
+function tokenText(tokens, start, end) {
+  let low = 0;
+  let high = tokens.length;
+  while (low < high) {
+    const middle = low + high >> 1;
+    if (tokens[middle].start < start) low = middle + 1;
+    else high = middle;
+  }
+  const result = [];
+  for (let index3 = low; index3 < tokens.length; index3++) {
+    const token = tokens[index3];
+    if (token.start >= end) break;
+    if (token.end <= end) result.push(token.text);
+  }
+  return result;
+}
+var text = (side, start, end) => tokenText(side.tokens, start, end);
+var same = (a, b2) => a.length === b2.length && a.every((value, index3) => value === b2[index3]);
+function outside(side) {
+  const bodies = [...side.bodies].sort((a, b2) => (a.start ?? 0) - (b2.start ?? 0));
+  for (const [index3, body] of bodies.entries()) {
+    if (body.start == null || body.end == null) return null;
+    const next = bodies[index3 + 1];
+    if (next && (next.start ?? 0) < body.end) return null;
+  }
+  const tokens = [];
+  let current = 0;
+  for (const token of side.tokens) {
+    while (current < bodies.length && token.start >= (bodies[current].end ?? 0))
+      current++;
+    const body = bodies[current];
+    if (body && token.start >= (body.start ?? 0) && token.end <= (body.end ?? 0)) continue;
+    tokens.push(token.text);
+  }
+  return { tokens, bodies };
+}
+function statements2(side, body) {
+  if (body.type !== "BlockStatement") return null;
+  return body.body.map((node) => ({ node, tokens: text(side, node.start ?? 0, node.end ?? 0) }));
+}
+function assertionCall(statement2) {
+  if (statement2.type !== "ExpressionStatement") return null;
+  const expression2 = statement2.expression.type === "AwaitExpression" ? statement2.expression.argument : statement2.expression;
+  if (expression2.type !== "CallExpression") return null;
+  const { callee } = expression2;
+  if (callee.type === "Identifier") return { root: callee.name, call: expression2, kind: "assert" };
+  if (callee.type !== "MemberExpression" || callee.computed || callee.property.type !== "Identifier")
+    return null;
+  let object = callee.object;
+  if (MATCHER.test(callee.property.name)) {
+    while (object.type === "MemberExpression" && !object.computed && object.property.type === "Identifier" && EXPECT_CHAIN.has(object.property.name))
+      object = object.object;
+    if (object.type === "CallExpression" && object.callee.type === "Identifier" && object.callee.name === "expect")
+      return { root: "expect", call: expression2, kind: "expect" };
+  }
+  if (callee.object.type === "Identifier" && !NOT_ASSERTIONS.has(callee.property.name))
+    return { root: callee.object.name, call: expression2, kind: "assert" };
+  return null;
+}
+function requested(node) {
+  if (node?.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral")
+    return node.arguments[0].value;
+  return null;
+}
+function runnersFor(path, found2, base, head) {
+  const binding = path.scope.getBinding(found2.root);
+  if (!binding) {
+    return found2.kind === "expect" ? ["jest", "vitest"] : null;
+  }
+  if (binding.constantViolations.length > 0 || binding.scope.path.type !== "Program") return null;
+  const declaration = binding.path.node;
+  const parent = binding.path.parent;
+  if (found2.kind === "expect") {
+    if (binding.kind !== "module" || declaration.type !== "ImportSpecifier" || parent?.type !== "ImportDeclaration" || parent.importKind === "type" || declaration.importKind === "type" || (declaration.imported.type === "Identifier" ? declaration.imported.name : declaration.imported.value) !== "expect")
+      return null;
+    if (parent.source.value === "@jest/globals") return ["jest"];
+    if (parent.source.value === "vitest" && base.vitest && head.vitest) return ["vitest"];
+    return null;
+  }
+  const member = found2.call.callee.type === "MemberExpression";
+  if (binding.kind === "module" && parent?.type === "ImportDeclaration" && parent.importKind !== "type") {
+    const source = parent.source.value;
+    if (declaration.type === "ImportSpecifier") {
+      if (declaration.importKind === "type") return null;
+      const imported = declaration.imported.type === "Identifier" ? declaration.imported.name : declaration.imported.value;
+      if (source === "chai") return imported === "assert" ? ALL_RUNNERS : null;
+      if (!NODE_ASSERT.has(source) || NOT_ASSERTIONS.has(imported)) return null;
+      return member && imported !== "strict" ? null : ALL_RUNNERS;
+    }
+    if ((declaration.type === "ImportDefaultSpecifier" || declaration.type === "ImportNamespaceSpecifier") && NODE_ASSERT.has(source))
+      return declaration.type === "ImportNamespaceSpecifier" && !member ? null : ALL_RUNNERS;
+    return null;
+  }
+  if (!["const", "let", "var"].includes(binding.kind) || declaration.type !== "VariableDeclarator" || binding.scope.getBinding("require"))
+    return null;
+  const { id, init } = declaration;
+  if (id.type === "Identifier") {
+    const module2 = requested(init);
+    if (module2 !== null && NODE_ASSERT.has(module2)) return ALL_RUNNERS;
+    if (init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier" && init.property.name === "assert" && requested(init.object) === "chai")
+      return ALL_RUNNERS;
+    return null;
+  }
+  if (id.type !== "ObjectPattern") return null;
+  const module = requested(init);
+  const property = id.properties.find(
+    (item) => item.type === "ObjectProperty" && item.value.type === "Identifier" && item.value.name === found2.root
+  );
+  if (module === null || property?.type !== "ObjectProperty" || property.computed || property.key.type !== "Identifier")
+    return null;
+  const key = property.key.name;
+  if (module === "chai") return key === "assert" ? ALL_RUNNERS : null;
+  if (!NODE_ASSERT.has(module) || NOT_ASSERTIONS.has(key)) return null;
+  return member && key !== "strict" ? null : ALL_RUNNERS;
+}
+function pureRemoval(base, head, baseBody, headBody) {
+  const before = statements2(base, baseBody);
+  const after = statements2(head, headBody);
+  if (!before || !after || before.length <= after.length) return null;
+  if (before.some((statement2) => statement2.node.type === "ReturnStatement")) return null;
+  const removed = [];
+  let index3 = 0;
+  for (const statement2 of before) {
+    const next = after[index3];
+    if (next && same(statement2.tokens, next.tokens)) index3++;
+    else removed.push(statement2);
+  }
+  if (index3 !== after.length || removed.length === 0) return null;
+  if (removed.some((item) => after.some((kept) => same(item.tokens, kept.tokens)))) return null;
+  let calls = 0;
+  for (const item of removed) {
+    const found2 = assertionCall(item.node);
+    if (!found2) return null;
+    const count = [...nodes(item.node)].filter((node) => {
+      if (node.type !== "CallExpression") return false;
+      let callee = node.callee;
+      if (found2.kind === "assert")
+        while (callee.type === "MemberExpression") callee = callee.object;
+      return callee.type === "Identifier" && callee.name === found2.root;
+    }).length;
+    if (count !== 1) return null;
+    calls += count;
+  }
+  return { removed: removed.map((item) => item.node), calls };
+}
+function removedAssertions(base, head) {
+  const before = outside(base);
+  const after = outside(head);
+  if (!before || !after || before.bodies.length !== after.bodies.length || !same(before.tokens, after.tokens))
+    return null;
+  const candidates = [];
+  for (const [index3, baseBody] of before.bodies.entries()) {
+    const headBody = after.bodies[index3];
+    if (same(
+      text(base, baseBody.start ?? 0, baseBody.end ?? 0),
+      text(head, headBody.start ?? 0, headBody.end ?? 0)
+    ))
+      continue;
+    const removal = pureRemoval(base, head, baseBody, headBody);
+    if (!removal) return null;
+    candidates.push({ baseBody, headBody, ...removal });
+  }
+  if (candidates.length === 0) return null;
+  const wanted = new Map(
+    candidates.flatMap((candidate) => candidate.removed.map((node) => [node, candidate]))
+  );
+  const runners = /* @__PURE__ */ new Map();
+  traverse3({ type: "File", program: base.program }, {
+    enter(path) {
+      if (!wanted.has(path.node)) return;
+      const found2 = assertionCall(path.node);
+      runners.set(path.node, found2 ? runnersFor(path, found2, base, head) : null);
+    }
+  });
+  const result = /* @__PURE__ */ new Map();
+  for (const candidate of candidates) {
+    let allowed = ALL_RUNNERS;
+    for (const node of candidate.removed) {
+      const found2 = runners.get(node);
+      if (!found2) return null;
+      allowed = allowed.filter((runner) => found2.includes(runner));
+    }
+    if (allowed.length === 0) return null;
+    result.set(candidate.headBody, {
+      baseBody: candidate.baseBody,
+      removed: candidate.calls,
+      runners: allowed
+    });
+  }
+  return result;
+}
+function importSpecifiers(program3) {
+  const found2 = /* @__PURE__ */ new Set();
+  for (const node of nodes(program3)) {
+    if ((node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source)
+      found2.add(node.source.value);
+    else if (node.type === "ImportExpression" && node.source.type === "StringLiteral")
+      found2.add(node.source.value);
+    else if (node.type === "CallExpression" && node.arguments[0]?.type === "StringLiteral") {
+      const { callee } = node;
+      const name = callee.type === "Identifier" ? callee.name : callee.type === "Import" ? "import" : callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
+      if (name && /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/.test(
+        name
+      ))
+        found2.add(node.arguments[0].value);
+    }
+  }
+  return [...found2];
+}
+var HOOKS = /* @__PURE__ */ new Set([
+  "expect",
+  "assert",
+  "should",
+  "chai",
+  "beforeEach",
+  "afterEach",
+  "beforeAll",
+  "afterAll",
+  "before",
+  "after"
+]);
+function assertionSites(program3, tokens) {
+  const sites = [];
+  for (const node of nodes(program3)) {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
+    let callee = node.callee;
+    let hit = false;
+    for (; ; ) {
+      if ((callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && !callee.computed && callee.property.type === "Identifier" && HOOKS.has(callee.property.name))
+        hit = true;
+      if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")
+        callee = callee.object;
+      else if (callee.type === "CallExpression" || callee.type === "OptionalCallExpression")
+        callee = callee.callee;
+      else break;
+    }
+    if (hit || callee.type === "Identifier" && HOOKS.has(callee.name))
+      sites.push(tokenText(tokens, node.start ?? 0, node.end ?? 0).join(" "));
+  }
+  return sites;
+}
+
 // ../cli/src/weakening/js.ts
 var TEST_FUNCTIONS = /* @__PURE__ */ new Set(["it", "test", "xit", "xtest", "fit"]);
 var SUITE_FUNCTIONS = /* @__PURE__ */ new Set(["describe", "suite", "xdescribe", "fdescribe"]);
@@ -25128,7 +25398,7 @@ var SKIPPED_KEYS = /* @__PURE__ */ new Set([
   "innerComments"
 ]);
 var RUNNERS = /* @__PURE__ */ new Set(["vitest", "@jest/globals", "node:test", "bun:test", "mocha"]);
-var NODE_ASSERT = /* @__PURE__ */ new Set(["assert", "assert/strict", "node:assert", "node:assert/strict"]);
+var NODE_ASSERT2 = /* @__PURE__ */ new Set(["assert", "assert/strict", "node:assert", "node:assert/strict"]);
 var NODE_ASSERT_FUNCTIONS = /* @__PURE__ */ new Set([
   "ok",
   "equal",
@@ -25178,7 +25448,7 @@ var CHAI_TERMINALS = /* @__PURE__ */ new Set([
   "exist",
   "NaN"
 ]);
-function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity) {
+function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals) {
   budget?.check();
   const gitBudget = supervisedGroup ? void 0 : budget;
   const isJsTest = (path) => {
@@ -25684,9 +25954,77 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
     return null;
   };
   const provenLosses = losses ? [] : void 0;
+  const assertionSitesCache = /* @__PURE__ */ new Map();
+  const gainsAssertions = (file2) => {
+    const key = `${file2.oldPath ?? ""}\0${file2.path}`;
+    if (!assertionSitesCache.has(key)) {
+      const sites = (path, side) => {
+        if (path === void 0) return [];
+        const source = readSource(path, side);
+        if (source === null) return null;
+        const parsed = parseProof(source, path);
+        return "error" in parsed ? null : assertionSites(parsed.program, parsed.tokens);
+      };
+      const before = sites(file2.status === "A" ? void 0 : file2.oldPath ?? file2.path, "base");
+      const after = sites(file2.status === "D" ? void 0 : file2.path, "head");
+      let gains = before === null || after === null;
+      if (!gains && before && after) {
+        const remaining = /* @__PURE__ */ new Map();
+        for (const site of before) remaining.set(site, (remaining.get(site) ?? 0) + 1);
+        gains = after.some((site) => {
+          const count = remaining.get(site) ?? 0;
+          remaining.set(site, count - 1);
+          return count <= 0;
+        });
+      }
+      assertionSitesCache.set(key, gains);
+    }
+    return assertionSitesCache.get(key) ?? true;
+  };
+  const withoutExtension = (path) => path.replace(/\.(?:[cm]?[jt]sx?|json)$/, "");
+  const removalScope = (path, basePath, specifiers) => {
+    const targets = specifiers.flatMap((specifier) => {
+      if (specifier.startsWith("node:") || isBuiltin(specifier)) return [];
+      if (specifier.startsWith("."))
+        return [basePath, path].map((from) => ({
+          exact: true,
+          target: withoutExtension(posix.normalize(posix.join(posix.dirname(from), specifier)))
+        }));
+      const rest = specifier.startsWith("@") ? specifier.split("/").slice(1).join("/") : specifier.replace(/^(?:~\/|#\/?)/, "");
+      return rest ? [{ exact: false, target: withoutExtension(rest) }] : [];
+    });
+    const imported = (candidate) => {
+      const stem = withoutExtension(candidate);
+      return targets.some(
+        ({ exact, target }) => exact ? stem === target || stem === `${target}/index` : stem === target || stem.endsWith(`/${target}`) || stem === `${target}/index` || stem.endsWith(`/${target}/index`)
+      );
+    };
+    const testRelated = (candidate) => {
+      const name = posix.basename(candidate);
+      const role = classify(candidate)?.role;
+      return role === "test" || role === "config" || isTestRunnerConfig(candidate) || name === "package.json" || TS_CONFIG.test(name) || LOADER_CONFIG.test(name) || /^(?:\.babelrc(?:\.[cm]?js|\.json)?|babel\.config\.(?:[cm]?[jt]s|json))$/.test(name) || candidate.split("/").includes("__mocks__");
+    };
+    return diff.files.every((file2) => {
+      const paths = [file2.path, ...file2.oldPath ? [file2.oldPath] : []];
+      if (paths.includes(path) || paths.includes(basePath)) return true;
+      if (paths.some((candidate) => testRelated(candidate) || imported(candidate))) return false;
+      return !paths.some((candidate) => MODULE_FILE.test(candidate)) || !gainsAssertions(file2);
+    });
+  };
   const findings = [
     ...unreadable,
-    ...analyzeJsTests(files, readModule, readProofModule, readProofConfig, provenLosses),
+    ...analyzeJsTests(
+      files,
+      readModule,
+      readProofModule,
+      readProofConfig,
+      provenLosses,
+      removals ? {
+        proofs: removals,
+        vitest: (path, side) => runnerIdentity?.[side][path] === true,
+        scope: removalScope
+      } : void 0
+    ),
     ...configFindings(diff.files)
   ].sort(
     (a, b2) => (a.file < b2.file ? -1 : a.file > b2.file ? 1 : 0) || a.line - b2.line || (a.rule < b2.rule ? -1 : a.rule > b2.rule ? 1 : 0)
@@ -25698,7 +26036,7 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
 function isLocalSpecifier(specifier) {
   return specifier.startsWith(".") || specifier.startsWith("#");
 }
-function analyzeJsTests(files, readModule, readProofModule, readProofConfig, losses) {
+function analyzeJsTests(files, readModule, readProofModule, readProofConfig, losses, removal) {
   const findings = [];
   const report = (file2, rule, severity, line, test, detail) => findings.push({
     rule,
@@ -25772,10 +26110,14 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
       base: baseSuite,
       head: headSuite,
       blocks: pairBlocks(baseSuite, headSuite),
-      changed: file2.base !== file2.head
+      changed: file2.base !== file2.head,
+      sides: base !== null && head !== null && "suite" in base && "suite" in head ? {
+        base: { program: base.program, tokens: base.tokens, bodies: base.testBodies },
+        head: { program: head.program, tokens: head.tokens, bodies: head.testBodies }
+      } : null
     });
   }
-  const uncertainTest = (test, suite, knownRowCount = false) => test.conditional === true || test.counts?.indirect === true || test.chain.some(
+  const uncertainTest = (test, suite, knownRowCount = false, pairingOnly = false) => test.conditional === true || !pairingOnly && test.counts?.indirect === true || test.chain.some(
     (block) => block.indirect || block.callbackUnknown || block.pairingUnknown || block.rowIdentityUnknown || block.skipMayRun || block.suite && suite?.blocks.some((other) => other !== block && other.suite && other.id === block.id) || Boolean(
       block.unverified?.some(
         (part) => part !== "parameterized table" || !knownRowCount || !test.parameterized || !block.rowTitleUnknown
@@ -25994,7 +26336,40 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
       uncertainTables.add(test);
     }
   }
-  for (const { path, basePath, base, head, blocks } of pairs) {
+  const removalCache = /* @__PURE__ */ new Map();
+  const removalsIn = (path, basePath, sides) => {
+    if (!removal || !sides) return null;
+    if (!removalCache.has(path)) {
+      const found2 = removedAssertions(
+        { ...sides.base, vitest: removal.vitest(basePath, "base") },
+        { ...sides.head, vitest: removal.vitest(path, "head") }
+      );
+      removalCache.set(
+        path,
+        found2 && removal.scope(path, basePath, importSpecifiers(sides.base.program)) ? found2 : null
+      );
+    }
+    return removalCache.get(path) ?? null;
+  };
+  const lossIdentity = (previous, test, base, head, basePath, path) => {
+    const oldBlock = previous.chain.at(-1);
+    const newBlock = test.chain.at(-1);
+    const parameterized = Boolean(previous.parameterized || test.parameterized) || [...previous.chain, ...test.chain].some((block) => block.each !== null);
+    const oldIdentity = identity(previous);
+    const newIdentity = identity(test);
+    if (!oldBlock?.proofRegistration || oldBlock.proofRegistration !== newBlock?.proofRegistration || previous.virtual && !previous.parameterized || test.virtual && !test.parameterized || !(parameterized ? uniqueRegistration(base, oldBlock) && uniqueRegistration(head, newBlock) : oldIdentity !== null && oldIdentity === newIdentity && base.tests.filter((item) => identity(item) === oldIdentity).length === 1 && head.tests.filter((item) => identity(item) === newIdentity).length === 1))
+      return null;
+    return parameterized ? {
+      baseFile: basePath,
+      file: path,
+      language: "js",
+      identity: "",
+      parameterized: true,
+      baseRegistration: oldBlock.registration,
+      registration: newBlock.registration
+    } : { baseFile: basePath, file: path, language: "js", identity: oldIdentity };
+  };
+  for (const { path, basePath, base, head, blocks, sides } of pairs) {
     const gone = lost.get(path) ?? [];
     const matched = new Set(before.values());
     const guaranteed = head?.unknownRegistrations ? 0 : (base?.conditionalGroups ?? []).reduce(
@@ -26236,22 +26611,21 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
       const now = test.counts;
       const then = previous?.counts;
       if (losses && base && previous && then && base.tests.includes(previous) && !base.unknownRegistrations && !head.unknownRegistrations && !isDefinitelySkipped(previous) && !uncertainTest(previous, base) && !uncertainTest(test, head) && !uncertainBefore.has(test) && previous.chain.length === test.chain.length && test.chain.every((block, index3) => blocks.get(block) === previous.chain[index3]) && hasOwnMatcherLoss(then, now)) {
-        const oldBlock = previous.chain.at(-1);
-        const newBlock = test.chain.at(-1);
-        const parameterized = Boolean(previous.parameterized || test.parameterized) || [...previous.chain, ...test.chain].some((block) => block.each !== null);
-        const oldIdentity = identity(previous);
-        const newIdentity = identity(test);
-        if (oldBlock?.proofRegistration && oldBlock.proofRegistration === newBlock?.proofRegistration && (!previous.virtual || previous.parameterized) && (!test.virtual || test.parameterized) && (parameterized ? uniqueRegistration(base, oldBlock) && uniqueRegistration(head, newBlock) : oldIdentity !== null && oldIdentity === newIdentity && base.tests.filter((item) => identity(item) === oldIdentity).length === 1 && head.tests.filter((item) => identity(item) === newIdentity).length === 1)) {
-          const proof = parameterized ? {
-            baseFile: basePath,
-            file: path,
-            language: "js",
-            identity: "",
-            parameterized: true,
-            baseRegistration: oldBlock.registration,
-            registration: newBlock.registration
-          } : { baseFile: basePath, file: path, language: "js", identity: oldIdentity };
-          provenLosses.set(JSON.stringify(proof), proof);
+        const proof = lossIdentity(previous, test, base, head, basePath, path);
+        if (proof) provenLosses.set(JSON.stringify(proof), proof);
+      }
+      if (removal && base && previous?.callback && test.callback && base.tests.includes(previous) && !base.unknownRegistrations && !head.unknownRegistrations && !isDefinitelySkipped(previous) && !uncertainTest(previous, base, false, true) && !uncertainTest(test, head, false, true) && !uncertainBefore.has(test) && previous.chain.length === test.chain.length && test.chain.every((block, index3) => blocks.get(block) === previous.chain[index3])) {
+        const found2 = removalsIn(path, basePath, sides)?.get(test.callback.body);
+        const proof = found2?.baseBody === previous.callback.body ? lossIdentity(previous, test, base, head, basePath, path) : null;
+        if (found2 && proof) {
+          const entry = {
+            ...proof,
+            removed: found2.removed,
+            runners: found2.runners
+          };
+          const key = JSON.stringify(entry);
+          if (!removal.proofs.some((item) => JSON.stringify(item) === key))
+            removal.proofs.push(entry);
         }
       }
       if (then && now.unverified.size === 0 && now.assertions < then.assertions) {
@@ -26411,14 +26785,14 @@ function sameRowCallback(old, next) {
 function matchRewrites(removed, added) {
   const pairs = [];
   const used = /* @__PURE__ */ new Set();
-  for (const same of [
+  for (const same2 of [
     (old, renamed) => old.body !== null && old.body === renamed.body,
     sameRowCallback,
     (old, renamed) => !old.chain.at(-1)?.rowTitleUnknown && !renamed.chain.at(-1)?.rowTitleUnknown && old.title === renamed.title
   ]) {
     for (const old of removed) {
       const renamed = added.find(
-        (test) => !used.has(test) && !used.has(old) && (isDefinitelySkipped(old) || !isDefinitelySkipped(test)) && same(old, test)
+        (test) => !used.has(test) && !used.has(old) && (isDefinitelySkipped(old) || !isDefinitelySkipped(test)) && same2(old, test)
       );
       if (!renamed) continue;
       used.add(old).add(renamed);
@@ -26669,10 +27043,10 @@ function matcherLoosening(before, after, warnUnmatched) {
   const sameOtherBody = (old, next) => {
     if (before.proofBody === null || after.proofBody === null || old.node.start == null || old.node.end == null || next.node.start == null || next.node.end == null)
       return false;
-    const outside = (tokens, start, end) => JSON.stringify(
+    const outside2 = (tokens, start, end) => JSON.stringify(
       tokens.filter((token) => token.end <= start || token.start >= end).map((token) => token.text)
     );
-    return outside(before.proofTokens, old.node.start, old.node.end) === outside(after.proofTokens, next.node.start, next.node.end) && proofShape(before.proofBody, /* @__PURE__ */ new Set([old.node])) === proofShape(after.proofBody, /* @__PURE__ */ new Set([next.node]));
+    return outside2(before.proofTokens, old.node.start, old.node.end) === outside2(after.proofTokens, next.node.start, next.node.end) && proofShape(before.proofBody, /* @__PURE__ */ new Set([old.node])) === proofShape(after.proofBody, /* @__PURE__ */ new Set([next.node]));
   };
   const removed = before.matchers.flatMap((matcher, position) => {
     const index3 = remaining.findIndex((next) => next.signature === matcher.signature);
@@ -26769,14 +27143,14 @@ function matcherLoosening(before, after, warnUnmatched) {
   );
   const setup2 = (counts) => {
     if (!counts.proofBody) return null;
-    const statements2 = [];
+    const statements3 = [];
     const visit = (node) => {
       if (counts.matchers.some((matcher) => matcher.node === node)) return;
       if (node.type === "VariableDeclaration" || node.type === "AssignmentExpression" || node.type === "UpdateExpression") {
         if (node.start == null || node.end == null) return;
         const start = node.start;
         const end = node.end;
-        statements2.push([
+        statements3.push([
           proofShape(node, /* @__PURE__ */ new Set()),
           counts.proofTokens.filter((token) => token.start >= start && token.end <= end).map((token) => token.text)
         ]);
@@ -26785,7 +27159,7 @@ function matcherLoosening(before, after, warnUnmatched) {
       for (const child of children(node)) visit(child);
     };
     visit(counts.proofBody);
-    return JSON.stringify(statements2);
+    return JSON.stringify(statements3);
   };
   if (warnUnmatched && strict.some((old) => after.matchers.some((next) => next.signature === old.signature)) && setup2(before) !== setup2(after))
     return "changed_setup";
@@ -26959,7 +27333,7 @@ function hasOwnMatcherLoss(before, after) {
   if (!equal(normalize(before.proofBody, oldMatchers), normalize(after.proofBody, newMatchers)))
     return false;
   if (remaining.some((matcher) => matcher.type === "CallExpression")) return true;
-  const outside = (tokens, excluded) => {
+  const outside2 = (tokens, excluded) => {
     const ranges = [...excluded].map((node) => [node.start, node.end]);
     if (ranges.some(([start, end]) => start == null || end == null)) return null;
     return JSON.stringify(
@@ -26970,8 +27344,8 @@ function hasOwnMatcherLoss(before, after) {
       ).map((token) => token.text)
     );
   };
-  const oldTokens = outside(before.proofTokens, oldMatchers);
-  return oldTokens !== null && oldTokens === outside(after.proofTokens, newMatchers);
+  const oldTokens = outside2(before.proofTokens, oldMatchers);
+  return oldTokens !== null && oldTokens === outside2(after.proofTokens, newMatchers);
 }
 function parseProof(source, path) {
   const plugins = /\.[cm]?tsx?$/.test(path) ? ["typescript"] : [];
@@ -27019,7 +27393,7 @@ function hasModuleDependency(node, staticImports = true, external, excluded) {
 function inertAssertionModule(program3) {
   if (program3.type !== "Program") return false;
   const value = (node) => Boolean(
-    node && (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" || staticValue(node) !== null || node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral" && NODE_ASSERT.has(node.arguments[0].value))
+    node && (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" || staticValue(node) !== null || node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral" && NODE_ASSERT2.has(node.arguments[0].value))
   );
   const declaration = (node) => {
     if (node.type === "FunctionDeclaration")
@@ -27031,10 +27405,10 @@ function inertAssertionModule(program3) {
     );
   };
   return program3.body.every((statement2) => {
-    if (statement2.type === "ImportDeclaration") return NODE_ASSERT.has(statement2.source.value);
-    if (statement2.type === "ExportAllDeclaration") return NODE_ASSERT.has(statement2.source.value);
+    if (statement2.type === "ImportDeclaration") return NODE_ASSERT2.has(statement2.source.value);
+    if (statement2.type === "ExportAllDeclaration") return NODE_ASSERT2.has(statement2.source.value);
     if (statement2.type === "ExportNamedDeclaration") {
-      if (statement2.source) return NODE_ASSERT.has(statement2.source.value);
+      if (statement2.source) return NODE_ASSERT2.has(statement2.source.value);
       return statement2.declaration ? declaration(statement2.declaration) : true;
     }
     if (statement2.type === "ExportDefaultDeclaration") {
@@ -27241,7 +27615,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         const imported = specifier.type === "ImportSpecifier" ? specifier.imported : null;
         const name = imported?.type === "Identifier" ? imported.name : imported?.value;
         const exported = specifier.type === "ImportDefaultSpecifier" ? "default" : name;
-        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT.has(node.source.value)) {
+        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT2.has(node.source.value)) {
           importedHelpers.set(
             specifier.local.name,
             JSON.stringify([local?.path ?? node.source.value, exported ?? "*"])
@@ -27474,7 +27848,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         if (name === "expect") bindings.expect.add(specifier.local.name);
         if (name === "assert") bindings.assert.add(specifier.local.name);
       }
-    } else if (node.type === "ImportDeclaration" && NODE_ASSERT.has(node.source.value)) {
+    } else if (node.type === "ImportDeclaration" && NODE_ASSERT2.has(node.source.value)) {
       for (const specifier of node.specifiers) {
         if (specifier.type !== "ImportSpecifier") {
           bindings.assert.add(specifier.local.name);
@@ -27689,7 +28063,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       ({ name, owner }) => runnerUses.has(name) && (owner?.type !== "FunctionDeclaration" || !owner.id || program3.type !== "Program" || !program3.body.includes(owner) || (references.get(owner.id.name) ?? 0) > 1)
     )
   };
-  const text = (node) => source.slice(node.start ?? 0, node.end ?? 0);
+  const text2 = (node) => source.slice(node.start ?? 0, node.end ?? 0);
   const executedSuiteCallbacks = /* @__PURE__ */ new WeakSet();
   const abrupt = (node, insideBreakable = false) => {
     if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod")
@@ -27739,8 +28113,8 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         visit(node.alternate, chain2, generated, true, guarded);
       }
       const direct = (branch) => {
-        const statements2 = branch.type === "BlockStatement" ? branch.body : [branch];
-        return statements2.length > 0 && statements2.every((statement2) => {
+        const statements3 = branch.type === "BlockStatement" ? branch.body : [branch];
+        return statements3.length > 0 && statements3.every((statement2) => {
           if (statement2.type !== "ExpressionStatement" || statement2.expression.type !== "CallExpression")
             return false;
           const api2 = resolveApi(
@@ -27794,7 +28168,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       }
       return;
     }
-    const name = titleText(title, text);
+    const name = titleText(title, text2);
     const id = [...chain2.map((block2) => block2.id), name].join(" \u203A ");
     let directCallee = node.callee;
     let indirectCallee = false;
@@ -27981,7 +28355,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
           title: rowName,
           line: block.line,
           callback: callback ?? null,
-          body: callback && row.value !== null ? JSON.stringify([text(callback.body).replace(/\s+/g, " "), row.value]) : null,
+          body: callback && row.value !== null ? JSON.stringify([text2(callback.body).replace(/\s+/g, " "), row.value]) : null,
           counts,
           chain: [...chain2, rowBlock],
           virtual: true,
@@ -27991,7 +28365,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
             template: id,
             title: name,
             block,
-            body: callback ? text(callback.body).replace(/\s+/g, " ") : null
+            body: callback ? text2(callback.body).replace(/\s+/g, " ") : null
           } : void 0
         });
       }
@@ -28054,7 +28428,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       title: name,
       line: block.line,
       callback: callback ?? null,
-      body: callback ? text(callback.body).replace(/\s+/g, " ") : null,
+      body: callback ? text2(callback.body).replace(/\s+/g, " ") : null,
       counts: testCounts(),
       chain: [...chain2, block],
       conditional
@@ -28184,7 +28558,14 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       test.counts.lossContext = lossContext;
     }
   }
-  return { suite, program: program3, testBodies, suiteCallbacks: executedSuiteCallbacks, functions };
+  return {
+    suite,
+    program: program3,
+    testBodies,
+    suiteCallbacks: executedSuiteCallbacks,
+    functions,
+    tokens
+  };
 }
 function scanCensusFacts(source, file2, cwd, readModule) {
   let scanned;
@@ -29596,12 +29977,12 @@ function literalTruthiness(node) {
   const result = literalValue(node);
   return result ? Boolean(result.value) : null;
 }
-function titleText(node, text) {
+function titleText(node, text2) {
   if (node.type === "StringLiteral") return node.value;
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? text(node);
+    return node.quasis[0]?.value.cooked ?? text2(node);
   }
-  return text(node);
+  return text2(node);
 }
 function measure(body, context, parameters, contextIndex, fileBindings, importedHelpers, localBindings, pureHelpers, functions, constants, mutations, scopes, tokens, virtual = false, customAssertions = false, declarations = /* @__PURE__ */ new Map(), errorClasses = /* @__PURE__ */ new Map(), mutable = /* @__PURE__ */ new Set(), dynamicScope = false, trustedExpect = false, completionBindings = /* @__PURE__ */ new Set(), vitestContext = false) {
   const counts = {

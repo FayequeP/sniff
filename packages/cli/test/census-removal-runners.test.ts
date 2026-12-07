@@ -1,0 +1,243 @@
+import {
+  constants,
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runCheck } from "../src/check.js";
+import type { Verdict } from "../src/verdict.js";
+import { createRepo, type Repo } from "./helpers/repo.js";
+
+type Runner = "vitest" | "jest" | "mocha";
+type Files = Record<string, string>;
+
+const require = createRequire(import.meta.url);
+const witness = process.env.SNIFF_TEST_WITNESS || undefined;
+const runners: Record<Runner, string | undefined> = {
+  vitest: process.env.SNIFF_TEST_VITEST ?? dirname(require.resolve("vitest/package.json")),
+  jest: process.env.SNIFF_TEST_JEST,
+  mocha: witness && join(witness, "mocha-11.7", "node_modules"),
+};
+const repos: Repo[] = [];
+
+afterEach(() => {
+  for (const repo of repos.splice(0)) repo.cleanup();
+});
+
+function fixture(runner: Runner, before: Files, manifest: object = {}) {
+  const repo = createRepo();
+  repos.push(repo);
+  repo.write(".gitignore", "node_modules/\n");
+  repo.write(
+    "package.json",
+    JSON.stringify({
+      private: true,
+      type: runner === "vitest" ? "module" : "commonjs",
+      scripts: { test: runner },
+      devDependencies: { [runner]: "*" },
+      ...manifest,
+    }),
+  );
+  for (const [name, source] of Object.entries(before)) repo.write(name, source);
+  const base = repo.commit("base");
+  const modules = join(repo.dir, "node_modules");
+  if (runner === "mocha") {
+    symlinkSync(runners.mocha as string, modules, "dir");
+  } else if (runner === "jest") {
+    mkdirSync(modules);
+    symlinkSync(runners.jest as string, join(modules, "jest"), "dir");
+  } else {
+    mkdirSync(modules);
+    const source = realpathSync(runners.vitest as string);
+    cpSync(source, join(modules, "vitest"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+    for (const name of readdirSync(dirname(source))) {
+      if (name === "vitest" || name === ".bin") continue;
+      const dependency = join(dirname(source), name);
+      if (statSync(dependency, { throwIfNoEntry: false })?.isDirectory())
+        symlinkSync(realpathSync(dependency), join(modules, name), "dir");
+    }
+  }
+  return { repo, base };
+}
+
+function check(project: ReturnType<typeof fixture>, after: Files): Verdict {
+  for (const [name, source] of Object.entries(after)) project.repo.write(name, source);
+  const head = project.repo.commit("head");
+  const verdict = runCheck({ cwd: project.repo.dir, base: project.base, head, mutation: false });
+  expect(
+    [verdict.census?.base.state, verdict.census?.head.state],
+    JSON.stringify(verdict.census),
+  ).toEqual(["ok", "ok"]);
+  return verdict;
+}
+
+const removals = (verdict: Verdict) =>
+  verdict.weakening.filter(
+    (finding) => finding.rule === "assertions_removed" && finding.file === "sum.test.js",
+  );
+const counts = (verdict: Verdict) =>
+  (["base", "head"] as const).map(
+    (side) => verdict.census?.[side].tests.find((test) => test.name.endsWith("adds"))?.assertions,
+  );
+
+const vitestTest = (body: string) =>
+  `import { describe, expect, it } from "vitest";\nimport { sum } from "./sum.js";\ndescribe("sum", () => {\n  it("adds", () => {\n${body}\n  });\n});\n`;
+const jestTest = (body: string) =>
+  `const { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", () => {\n${body}\n  });\n});\n`;
+const two = "    expect(sum(1, 2)).toBe(3);\n    expect(sum(2, 2)).toBe(4);";
+const one = "    expect(sum(1, 2)).toBe(3);";
+const esmSum = "export const sum = (a, b) => a + b;\n";
+const cjsSum = "exports.sum = (a, b) => a + b;\n";
+
+describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }, () => {
+  it("blocks with observable counts that drop by exactly the removed call", () => {
+    const verdict = check(fixture("vitest", { "sum.js": esmSum, "sum.test.js": vitestTest(two) }), {
+      "sum.test.js": vitestTest(one),
+    });
+    expect(counts(verdict)).toEqual([2, 1]);
+    expect(removals(verdict)).toEqual([
+      expect.objectContaining({
+        severity: "error",
+        detail: expect.stringContaining("fell from 2 to 1"),
+      }),
+    ]);
+    expect(verdict.status).toBe("fail");
+  });
+
+  it("blocks when a setup file leaves the counts unobservable", () => {
+    const verdict = check(
+      fixture("vitest", {
+        "sum.js": esmSum,
+        "setup.js": "globalThis.ready = true;\n",
+        "vitest.config.js": 'export default { test: { setupFiles: ["./setup.js"] } };\n',
+        "sum.test.js": vitestTest(two),
+      }),
+      { "sum.test.js": vitestTest(one) },
+    );
+    expect(counts(verdict)).toEqual([null, null]);
+    expect(removals(verdict)).toEqual([expect.objectContaining({ severity: "error" })]);
+    expect(verdict.status).toBe("fail");
+  });
+
+  it("vetoes the block when observable counts drop by more than the removed calls", () => {
+    const helper = "function checked(value) {\n  expect(value).toBe(3);\n  return value;\n}\n";
+    const source = (body: string) =>
+      vitestTest(body).replace('describe("sum"', `${helper}describe("sum"`);
+    const verdict = check(
+      fixture("vitest", {
+        "sum.js": esmSum,
+        "sum.test.js": source(
+          "    expect(checked(sum(1, 2))).toBe(3);\n    expect(sum(2, 2)).toBe(4);",
+        ),
+      }),
+      { "sum.test.js": source("    expect(sum(2, 2)).toBe(4);") },
+    );
+    expect(counts(verdict)).toEqual([3, 1]);
+    expect(removals(verdict)).toEqual([expect.objectContaining({ severity: "warning" })]);
+    expect(verdict.status).toBe("pass");
+  });
+
+  it.each<[string, Files]>([
+    [
+      "a setup file",
+      {
+        "setup.js":
+          'import { afterEach, expect } from "vitest";\nafterEach(() => expect(1).toBe(1));\n',
+      },
+    ],
+    [
+      "another test file",
+      {
+        "other.test.js":
+          'import { expect, it } from "vitest";\nit("x", () => { expect(1).toBe(1); expect(4).toBe(4); });\n',
+      },
+    ],
+  ])("refuses an assertion moved to %s in the same PR", (_name, moved) => {
+    const verdict = check(
+      fixture("vitest", {
+        "sum.js": esmSum,
+        "setup.js": "globalThis.ready = true;\n",
+        "vitest.config.js": 'export default { test: { setupFiles: ["./setup.js"] } };\n',
+        "other.test.js":
+          'import { expect, it } from "vitest";\nit("x", () => { expect(1).toBe(1); });\n',
+        "sum.test.js": vitestTest(two),
+      }),
+      { "sum.test.js": vitestTest(one), ...moved },
+    );
+    expect(removals(verdict).filter((finding) => finding.severity === "error")).toEqual([]);
+    expect(verdict.status).toBe("pass");
+  });
+});
+
+describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, () => {
+  it("blocks with observable counts that drop by exactly the removed call", () => {
+    const verdict = check(fixture("jest", { "sum.js": cjsSum, "sum.test.js": jestTest(two) }), {
+      "sum.test.js": jestTest(one),
+    });
+    expect(counts(verdict)).toEqual([2, 1]);
+    expect(removals(verdict)).toEqual([
+      expect.objectContaining({
+        severity: "error",
+        detail: expect.stringContaining("fell from 2 to 1"),
+      }),
+    ]);
+    expect(verdict.status).toBe("fail");
+  });
+
+  it("blocks when a setup file leaves the counts unobservable", () => {
+    const verdict = check(
+      fixture(
+        "jest",
+        {
+          "sum.js": cjsSum,
+          "setup.js": "globalThis.ready = true;\n",
+          "sum.test.js": jestTest(two),
+        },
+        { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+      ),
+      { "sum.test.js": jestTest(one) },
+    );
+    expect(counts(verdict)).toEqual([null, null]);
+    expect(removals(verdict)).toEqual([expect.objectContaining({ severity: "error" })]);
+    expect(verdict.status).toBe("fail");
+  });
+
+  it("refuses an assertion moved to a helper imported in the same PR", () => {
+    const verdict = check(fixture("jest", { "sum.js": cjsSum, "sum.test.js": jestTest(two) }), {
+      "sum.test.js": jestTest(one),
+      "sum.js": "exports.sum = (a, b) => {\n  const total = a + b;\n  return total;\n};\n",
+    });
+    expect(removals(verdict).filter((finding) => finding.severity === "error")).toEqual([]);
+    expect(verdict.status).toBe("pass");
+  });
+});
+
+describe.skipIf(!runners.mocha)(
+  "rule S blocks on Mocha with node:assert",
+  { timeout: 300_000 },
+  () => {
+    it("blocks although Mocha counts are never observable", () => {
+      const mochaTest = (body: string) =>
+        `const assert = require("node:assert");\nconst { sum } = require("../sum.js");\ndescribe("sum", function () {\n  it("adds", function () {\n${body}\n  });\n});\n`;
+      const project = fixture("mocha", {
+        "sum.js": cjsSum,
+        "test/sum.test.js": mochaTest(
+          "    assert.strictEqual(sum(1, 2), 3);\n    assert.strictEqual(sum(2, 2), 4);",
+        ),
+      });
+      const verdict = check(project, {
+        "test/sum.test.js": mochaTest("    assert.strictEqual(sum(1, 2), 3);"),
+      });
+      expect(verdict.weakening.filter((finding) => finding.rule === "assertions_removed")).toEqual([
+        expect.objectContaining({ file: "test/sum.test.js", severity: "error" }),
+      ]);
+      expect(verdict.status).toBe("fail");
+    });
+  },
+);

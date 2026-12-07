@@ -3,7 +3,9 @@ import {
   analyzeJsTests,
   jsWeakening,
   scanCensusFacts
-} from "../../cli/dist/chunk-JV2W7AGJ.js";
+} from "../../cli/dist/chunk-3626K5LM.js";
+import "../../cli/dist/chunk-7YUSURJ2.js";
+import "../../cli/dist/chunk-PDPN23NM.js";
 import "../../cli/dist/chunk-L7PAYJ54.js";
 import "../../cli/dist/chunk-WNRHLLVE.js";
 import "../../cli/dist/chunk-EOQEXHLG.js";

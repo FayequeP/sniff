@@ -1,6 +1,6 @@
 import type { ChangedFile } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
-import type { AssertionLossProof } from "../weakening/assertion-loss.js";
+import type { AssertionLossProof, AssertionRemovalProof } from "../weakening/assertion-loss.js";
 import type { AnyCensusCase as CensusCase, AnyCensusRun as CensusRun } from "./types.js";
 
 const identity = (test: { name: string | null; identity?: string }) => test.identity ?? test.name;
@@ -219,6 +219,7 @@ export function compareCensus(
   files: readonly ChangedFile[],
   losses: readonly AssertionLossProof[] = [],
   matches = matchCensus(base, head, files),
+  removals: readonly AssertionRemovalProof[] = [],
 ): WeakeningFinding[] {
   const { old, current, ambiguous, destination } = matches;
   const findings = countWarnings(base, head, matches);
@@ -245,7 +246,7 @@ export function compareCensus(
             sameRunner(candidate, test) &&
             identity(candidate) === identity(test),
         ).length === 1;
-      const proofMatches = losses.filter((proof) => {
+      const matchesProof = (proof: AssertionLossProof) => {
         if (proof.baseFile !== before.file || proof.file !== after.file) return false;
         if (proof.language === "js") {
           if (proof.parameterized) {
@@ -280,9 +281,39 @@ export function compareCensus(
             name.startsWith(`${proof.identity}[`) &&
             name.endsWith("]"));
         return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
-      });
+      };
+      const removal = removals.filter(
+        (proof) =>
+          matchesProof(proof) &&
+          proof.runners.some((runner) => runner === before.runner) &&
+          proof.runners.some((runner) => runner === after.runner),
+      );
+      const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      if (runtimeLoss || staticLoss) {
+      const removed =
+        removal.length === 1 && unique(base, before) && unique(head, after)
+          ? removal[0]
+          : undefined;
+      if (removed) {
+        const counted = before.assertions !== null && after.assertions !== null;
+        const exact =
+          !counted ||
+          (before.assertions as number) - (after.assertions as number) === removed.removed;
+        const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
+        finding(
+          "assertions_removed",
+          after,
+          exact
+            ? `${calls} removed from a test that passed before and after; the rest of the test file is unchanged.${
+                counted
+                  ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
+                  : ""
+              }`
+            : `${calls} removed, but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
+          after.file,
+          exact ? "error" : "warning",
+        );
+      } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss
           ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${
               staticLoss

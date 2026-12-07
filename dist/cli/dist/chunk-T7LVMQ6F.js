@@ -3,13 +3,6 @@ import {
   require_dist
 } from "./chunk-6ZNNHWEN.js";
 import {
-  DEFAULT_TEST_GLOBS,
-  createClassifier
-} from "./chunk-7YUSURJ2.js";
-import {
-  require_picomatch
-} from "./chunk-PDPN23NM.js";
-import {
   DEFAULT_THRESHOLD,
   buildVerdict
 } from "./chunk-SEENHJGH.js";
@@ -19,6 +12,13 @@ import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
 import "./chunk-VWIODUGA.js";
+import {
+  DEFAULT_TEST_GLOBS,
+  createClassifier
+} from "./chunk-7YUSURJ2.js";
+import {
+  require_picomatch
+} from "./chunk-PDPN23NM.js";
 import {
   parse,
   parseExpression
