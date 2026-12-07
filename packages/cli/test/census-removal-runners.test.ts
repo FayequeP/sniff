@@ -33,7 +33,7 @@ afterEach(() => {
 function fixture(runner: Runner, before: Files, manifest: object = {}) {
   const repo = createRepo();
   repos.push(repo);
-  repo.write(".gitignore", "node_modules/\n");
+  repo.write(".gitignore", "node_modules\n");
   repo.write(
     "package.json",
     JSON.stringify({
