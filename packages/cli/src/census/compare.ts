@@ -294,7 +294,7 @@ export function compareCensus(
         removal.length === 1 && unique(base, before) && unique(head, after)
           ? removal[0]
           : undefined;
-      if (removed) {
+      if (removed && !(runtimeLoss && staticLoss)) {
         const counted = before.assertions !== null && after.assertions !== null;
         const exact =
           !counted ||

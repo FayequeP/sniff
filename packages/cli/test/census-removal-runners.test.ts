@@ -77,9 +77,12 @@ function check(project: ReturnType<typeof fixture>, after: Files): Verdict {
   return verdict;
 }
 
-const removals = (verdict: Verdict) =>
+const removals = (verdict: Verdict, file = "sum.test.js") =>
   verdict.weakening.filter(
-    (finding) => finding.rule === "assertions_removed" && finding.file === "sum.test.js",
+    (finding) =>
+      finding.rule === "assertions_removed" &&
+      finding.file === file &&
+      !finding.test?.includes(" › "),
   );
 const counts = (verdict: Verdict) =>
   (["base", "head"] as const).map(
@@ -234,7 +237,7 @@ describe.skipIf(!runners.mocha)(
       const verdict = check(project, {
         "test/sum.test.js": mochaTest("    assert.strictEqual(sum(1, 2), 3);"),
       });
-      expect(verdict.weakening.filter((finding) => finding.rule === "assertions_removed")).toEqual([
+      expect(removals(verdict, "test/sum.test.js")).toEqual([
         expect.objectContaining({ file: "test/sum.test.js", severity: "error" }),
       ]);
       expect(verdict.status).toBe("fail");

@@ -13,7 +13,14 @@ Sniff 1.1.0 widens which real-world test setups the runtime census can verify, a
 ## What blocks and what warns
 
 - **Loosened matchers warn.** `assertion_loosened` (for example `toBe(1)` → `toBeDefined()` or `assert x == 3` → `assert x`) is always a warning in 1.1 and never fails the gate. Constant expressions such as `assert 2 + 2 == 4` → `assert 2 + 2` are no longer reported as loosenings.
-- **Removed assertions block when the run sees the count drop.** An assertion-loss finding blocks only when a static in-test assertion loss and a runtime assertion-count drop for the same test agree. Either signal alone is advisory.
+- **Removed assertions block.** In Vitest, Jest and Mocha, `assertions_removed` is an error when all of these hold:
+  - A test that passed at the base and at the head lost whole top-level assertion statements and changed in no other way.
+  - The rest of the test file is unchanged outside test bodies.
+  - Each removed statement is one runner `expect(…).to…()` call, or a call to an imported `node:assert` or Chai `assert`.
+  - No other test, setup, configuration, mock or directly imported file changed in the pull request.
+  - Where the run observes assertion counts on both sides, they fall by exactly the removed calls.
+
+  Unobservable counts don't prevent the block. The error stays in **Sniff analysis** in both deletion modes, as a newly skipped test does. Removing a redundant assertion still blocks. A removal mixed with any other edit to the test is advisory unless a static in-test loss and a runtime count drop for the same test agree, as before. See the README's blocking contract for the full rule and its limits.
 - Deleted, newly skipped, todo and focused tests still fail the gate as in 1.0.
 
 ## New

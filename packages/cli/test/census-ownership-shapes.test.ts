@@ -144,6 +144,10 @@ function addChaiModules(repo: Repo, runner: Runner) {
   }
 }
 
+const REMOVAL_BLOCK = expect.stringMatching(
+  /^\d+ assertions? removed from a test that passed before and after;/,
+);
+
 function expectUnobservableWarning(verdict: Verdict, name: string, allNull = false) {
   const warning = verdict.weakening.find(
     (finding) => finding.rule === "assertion_count_unverified" && finding.tests?.includes(name),
@@ -211,7 +215,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, shape, mode, ownerFirst, verdict })).toMatchObject(
           {
-            status: "pass",
+            status: "fail",
             error: null,
             census: { base: { state: "ok" }, head: { state: "ok" } },
           },
@@ -227,7 +231,13 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
             assertions: null,
           });
         }
-        expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
+        expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([
+          expect.objectContaining({
+            rule: "assertions_removed",
+            test: "supported",
+            detail: REMOVAL_BLOCK,
+          }),
+        ]);
         const warnings = verdict.weakening.filter(
           (finding) => finding.rule === "assertion_count_unverified",
         );
@@ -264,7 +274,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, mode, verdict })).toMatchObject({
-          status: "pass",
+          status: "fail",
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
@@ -282,10 +292,9 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "warning",
+            severity: "error",
             test: "supported",
-            detail:
-              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+            detail: REMOVAL_BLOCK,
           }),
         );
         expectUnobservableWarning(verdict, "external", true);
@@ -315,25 +324,18 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         const head = mode === "fixed" ? repo.commit("head") : undefined;
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
 
-        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+        expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
         for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "subject")?.assertions).toBeNull();
           expect(tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
         }
         expectUnobservableWarning(verdict, "subject");
-        expect(verdict.weakening).toContainEqual(
-          expect.objectContaining({
-            rule: "assertions_removed",
-            severity: "warning",
-            test: "subject",
-            detail:
-              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
-          }),
-        );
-        expect(verdict.weakening).not.toContainEqual(
-          expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
-        );
+        expect(
+          verdict.weakening.filter(
+            (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
+          ),
+        ).toEqual([expect.objectContaining({ test: "subject", detail: REMOVAL_BLOCK })]);
       },
     );
 
@@ -356,7 +358,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         const head = mode === "fixed" ? repo.commit("head") : undefined;
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
         expect(verdict).toMatchObject({
-          status: "pass",
+          status: "fail",
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
@@ -381,8 +383,9 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "warning",
+            severity: "error",
             test: "supported",
+            detail: REMOVAL_BLOCK,
           }),
         );
         expect(
@@ -458,7 +461,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
       const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
 
       expect(verdict, JSON.stringify({ runner, verdict })).toMatchObject({
-        status: "pass",
+        status: "fail",
         error: null,
         census: { base: { state: "ok" }, head: { state: "ok" } },
       });
@@ -475,9 +478,11 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
           assertions: null,
         });
       }
-      expect(verdict.weakening).not.toContainEqual(
-        expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
-      );
+      expect(
+        verdict.weakening.filter(
+          (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
+        ),
+      ).toEqual([expect.objectContaining({ test: "invokes", detail: REMOVAL_BLOCK })]);
       expectUnobservableWarning(verdict, "captures");
       expectUnobservableWarning(verdict, "invokes");
       expectUnobservableWarning(verdict, "pure", true);

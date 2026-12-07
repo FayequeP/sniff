@@ -229,7 +229,7 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
       const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
       const removed = removal.length === 1 && unique(base, before) && unique(head, after) ? removal[0] : void 0;
-      if (removed) {
+      if (removed && !(runtimeLoss && staticLoss)) {
         const counted = before.assertions !== null && after.assertions !== null;
         const exact = !counted || before.assertions - after.assertions === removed.removed;
         const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;

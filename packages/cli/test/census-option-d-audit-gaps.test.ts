@@ -90,6 +90,23 @@ function countErrors(verdict: Verdict) {
   );
 }
 
+function expectRemovalBlocks(verdict: Verdict, names: string[]) {
+  const errors = countErrors(verdict);
+  expect(errors, JSON.stringify(verdict.weakening)).toHaveLength(names.length);
+  expect(errors).toEqual(
+    expect.arrayContaining(
+      names.map((name) =>
+        expect.objectContaining({
+          test: expect.stringMatching(new RegExp(`(?:^|\\W)${name}$`)),
+          detail: expect.stringMatching(
+            /^\d+ assertions? removed from a test that passed before and after;/,
+          ),
+        }),
+      ),
+    ),
+  );
+}
+
 function warned(verdict: Verdict, name: string) {
   return verdict.weakening.some(
     (finding) =>
@@ -129,8 +146,8 @@ test('independent', () => { ${two} });
       expect(warned(verdict, "native"), JSON.stringify(verdict.weakening)).toBe(true);
       expect(counts(verdict, "independent")).toEqual([null, null]);
       expect(warned(verdict, "independent")).toBe(true);
-      expect(countErrors(verdict)).toEqual([]);
-      expect(verdict.status).toBe("pass");
+      expectRemovalBlocks(verdict, ["independent"]);
+      expect(verdict.status).toBe("fail");
     },
   );
 
@@ -144,15 +161,8 @@ test('independent', () => { ${two} });
       });
       const verdict = check(project, { "sample.test.js": before.replace(two, one) }, mode);
       expect(counts(verdict, "subject")).toEqual([2, 1]);
-      expect(countErrors(verdict)).toEqual([]);
-      expect(verdict.weakening).toContainEqual(
-        expect.objectContaining({
-          rule: "assertions_removed",
-          severity: "warning",
-          test: "subject",
-        }),
-      );
-      expect(verdict.status).toBe("pass");
+      expectRemovalBlocks(verdict, ["subject"]);
+      expect(verdict.status).toBe("fail");
     },
   );
 });
@@ -279,8 +289,8 @@ test('independent', () => { ${two} });
       expect(warned(verdict, "native"), JSON.stringify(verdict.weakening)).toBe(true);
       expect(counts(verdict, "independent")).toEqual([null, null]);
       expect(warned(verdict, "independent")).toBe(true);
-      expect(countErrors(verdict)).toEqual([]);
-      expect(verdict.status).toBe("pass");
+      expectRemovalBlocks(verdict, ["independent"]);
+      expect(verdict.status).toBe("fail");
     });
 
     it("warns for a runtime-only drop from an overwritten imported afterAll hook", () => {
