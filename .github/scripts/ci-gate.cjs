@@ -1,6 +1,7 @@
 "use strict";
 
 const { execFileSync } = require("node:child_process");
+const path = require("node:path");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,7 +37,7 @@ module.exports = async ({ github, context, core }) => {
       return;
     }
   }
-  execFileSync("bash", [".github/scripts/ci-paths.sh"], {
+  execFileSync("bash", [path.join(__dirname, "ci-paths.sh")], {
     stdio: "inherit",
     env: { ...process.env, DIFF_BASE: context.payload.before ?? "" },
   });

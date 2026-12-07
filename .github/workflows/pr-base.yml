@@ -1,0 +1,20 @@
+name: PR base
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions: {}
+
+jobs:
+  base_unchanged:
+    name: Base branch unchanged since CI ran
+    if: ${{ github.event.changes.base != null }}
+    runs-on: namespace-profile-sniff-linux;job.priority=1
+    steps:
+      - env:
+          FROM: ${{ github.event.changes.base.ref.from }}
+          TO: ${{ github.base_ref }}
+        run: |
+          echo "::error::The base branch changed from $FROM to $TO, and CI does not rerun on edits. Push a commit (merge $TO) to rerun CI against the new base."
+          exit 1
