@@ -216,6 +216,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git python3 python3-venv
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test ! -e /bin/ps
           ! command -v ps
           python3 -m venv /opt/sniff-python
