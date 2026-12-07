@@ -42,4 +42,5 @@ export interface CensusRequest {
   originRoot?: string;
   budget?: RunBudget;
   equivalence?: Equivalence;
+  onSetup?: (files: readonly string[]) => void;
 }

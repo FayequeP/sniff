@@ -897,6 +897,7 @@ function runSide(
     let run: CensusRun;
     if (group.runner === "mocha") for (const file of group.files) mochaFiles.add(file);
     try {
+      let configured: readonly string[] | null = null;
       const request = {
         root: at.root,
         cwd: group.cwd,
@@ -904,6 +905,9 @@ function runSide(
         originRoot,
         budget,
         equivalence,
+        onSetup: (files: readonly string[]) => {
+          configured = files;
+        },
       };
       if (group.runner === "mocha") {
         const mocha = runMochaCensus(request);
@@ -918,9 +922,9 @@ function runSide(
       }
       if (group.runner === "mocha" && run.state !== "ok") discoveryUnverified = true;
       if (group.runner !== "pytest") {
-        const configured = (run as CensusRun & { setup?: string[] }).setup;
-        if (!configured) setupFiles = null;
-        for (const file of setupFiles ? (configured ?? []) : []) {
+        const resolved = configured as readonly string[] | null;
+        if (!resolved) setupFiles = null;
+        for (const file of setupFiles ? (resolved ?? []) : []) {
           const within = relative(checkoutRoot, resolve(group.cwd, file));
           if (within && within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within))
             setupFiles?.add(within.split(sep).join("/"));

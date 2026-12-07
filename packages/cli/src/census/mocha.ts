@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { resolveTestScript } from "./script.js";
-import type { CensusRequest, CensusRun, ConfiguredRun } from "./types.js";
+import type { CensusRequest, CensusRun } from "./types.js";
 
 const mochaReport = z.object({
   tests: z.array(
@@ -325,7 +325,7 @@ export function verifyMochaMutationSelection(
   return selected;
 }
 
-export function runMochaCensus(request: CensusRequest): ConfiguredRun & { mutationSafe: boolean } {
+export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSafe: boolean } {
   const unverified = (reason: string): CensusRun & { mutationSafe: boolean } => ({
     tests: [],
     focused: [],
@@ -403,9 +403,9 @@ export function runMochaCensus(request: CensusRequest): ConfiguredRun & { mutati
     ) {
       return unverified("Mocha did not confirm loading every selected file exactly once");
     }
+    if (!selected.requires.length) request.onSetup?.(selected.files);
     return {
       ...run,
-      ...(selected.requires.length ? {} : { setup: selected.files }),
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) as string })),
       focused: report.data.focused.map((focus) => ({
         ...focus,

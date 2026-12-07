@@ -2778,10 +2778,14 @@ function runJsCensus(request) {
       }
       files.set(absolute, file);
     }
-    if (!files.size) return { tests: [], focused: [], state: "ok", reason: null, setup: [] };
+    if (!files.size) {
+      request.onSetup?.([]);
+      return { tests: [], focused: [], state: "ok", reason: null };
+    }
     directory = mkdtempSync3(path2.join(tmpdir3(), "sniff-js-census-"));
-    const result = request.runner === "vitest" ? runVitest(cwd, files, directory, script, request.budget) : runJest(cwd, files, directory, script, request.budget);
+    const { setup, ...result } = request.runner === "vitest" ? runVitest(cwd, files, directory, script, request.budget) : runJest(cwd, files, directory, script, request.budget);
     request.budget?.check();
+    if (setup) request.onSetup?.(setup);
     return result;
   } catch (error) {
     if (error instanceof BudgetExceeded) {
@@ -3141,9 +3145,9 @@ function runMochaCensus(request) {
     if (run2.state !== "unverified" && (loaded.length !== selected.files.length || selected.files.some((file) => loaded.filter((item) => item === file).length !== 1))) {
       return unverified3("Mocha did not confirm loading every selected file exactly once");
     }
+    if (!selected.requires.length) request.onSetup?.(selected.files);
     return {
       ...run2,
-      ...selected.requires.length ? {} : { setup: selected.files },
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
@@ -4434,13 +4438,17 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     let run2;
     if (group.runner === "mocha") for (const file of group.files) mochaFiles.add(file);
     try {
+      let configured = null;
       const request = {
         root: at.root,
         cwd: group.cwd,
         files: group.files,
         originRoot,
         budget,
-        equivalence
+        equivalence,
+        onSetup: (files2) => {
+          configured = files2;
+        }
       };
       if (group.runner === "mocha") {
         const mocha = runMochaCensus(request);
@@ -4452,9 +4460,9 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
       }
       if (group.runner === "mocha" && run2.state !== "ok") discoveryUnverified = true;
       if (group.runner !== "pytest") {
-        const configured = run2.setup;
-        if (!configured) setupFiles = null;
-        for (const file of setupFiles ? configured ?? [] : []) {
+        const resolved = configured;
+        if (!resolved) setupFiles = null;
+        for (const file of setupFiles ? resolved ?? [] : []) {
           const within2 = relative5(checkoutRoot, resolve5(group.cwd, file));
           if (within2 && within2 !== ".." && !within2.startsWith(`..${sep5}`) && !isAbsolute5(within2))
             setupFiles?.add(within2.split(sep5).join("/"));

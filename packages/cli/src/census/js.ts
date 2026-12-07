@@ -706,7 +706,7 @@ function runJest(
   };
 }
 
-export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest" }): ConfiguredRun {
+export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest" }): CensusRun {
   let directory: string | undefined;
   let expired: BudgetExceeded | undefined;
   try {
@@ -744,13 +744,17 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
       }
       files.set(absolute, file);
     }
-    if (!files.size) return { tests: [], focused: [], state: "ok", reason: null, setup: [] };
+    if (!files.size) {
+      request.onSetup?.([]);
+      return { tests: [], focused: [], state: "ok", reason: null };
+    }
     directory = mkdtempSync(path.join(tmpdir(), "sniff-js-census-"));
-    const result =
+    const { setup, ...result } =
       request.runner === "vitest"
         ? runVitest(cwd, files, directory, script, request.budget)
         : runJest(cwd, files, directory, script, request.budget);
     request.budget?.check();
+    if (setup) request.onSetup?.(setup);
     return result;
   } catch (error) {
     if (error instanceof BudgetExceeded) {
