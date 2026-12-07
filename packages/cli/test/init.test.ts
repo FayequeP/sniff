@@ -15,7 +15,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { compareWorkflows } from "../src/gate-workflow.js";
 import {
+  checkWorkflow,
   type ExecResult,
   type InitIO,
   type InitOptions,
@@ -569,6 +571,99 @@ describe("sniff init", () => {
     expect(await init({ yes: true, runsOn: "windows-latest" }, windows.io)).toBe(2);
     expect(windows.output()).toContain("needs a Linux or macOS runner");
     expect(existsSync(join(repo.dir, ".github"))).toBe(false);
+  });
+
+  it("passes --deletions separate through and adds the deletion evidence and test deletions jobs", async () => {
+    const base = vitestProject();
+    const run = fake();
+    expect(
+      await init(
+        { yes: true, base, deletions: "separate", runsOn: "namespace-profile-sniff-linux" },
+        run.io,
+      ),
+    ).toBe(0);
+    expect(run.output()).toContain("Install both rulesets in docs/deletion-override.md");
+    expect(run.output()).toContain("--deletions");
+    const text = read(CHECK);
+    expect(
+      text.match(/FayequeP\/sniff@[0-9a-f]{40}/g)?.every((use) => use.endsWith(SNIFF_ACTION_SHA)),
+    ).toBe(true);
+    const workflow = parse(text);
+    const analysis = workflow.jobs.analysis;
+    expect(analysis.steps.find((s: { id?: string }) => s.id === "sniff").with).toEqual({
+      reporting: "summary",
+      deletions: "separate",
+    });
+    const example = parse(
+      readFileSync(
+        fileURLToPath(
+          new URL("../../../examples/workflows/sniff-analysis-deletions.yml", import.meta.url),
+        ),
+        "utf8",
+      ).replaceAll("<REVIEWED_SNIFF_COMMIT_SHA>", SNIFF_ACTION_SHA),
+    );
+    expect(analysis.outputs).toEqual(example.jobs.analysis.outputs);
+    for (const job of ["deletions", "evidence"]) {
+      expect(workflow.jobs[job]).toEqual({
+        ...example.jobs[job],
+        "runs-on": "namespace-profile-sniff-linux",
+      });
+    }
+    expect(Object.keys(workflow.jobs)).toEqual(["guard", "analysis", "deletions", "evidence"]);
+    expect(read(COMMENT)).not.toContain("deletion");
+
+    const inline = fake();
+    expect(await init({ yes: true, base, deletions: "inline" }, inline.io)).toBe(0);
+    expect(inline.output()).toContain("Keeping .github/workflows/sniff.yml");
+    expect(read(CHECK)).toBe(text);
+  });
+
+  it("keeps the inline workflow by default and rejects an unknown --deletions value", async () => {
+    vitestProject();
+    const bad = fake();
+    expect(await init({ yes: true, deletions: "sometimes" }, bad.io)).toBe(2);
+    expect(bad.output()).toContain('--deletions must be inline or separate, got "sometimes"');
+    expect(existsSync(join(repo.dir, ".github"))).toBe(false);
+
+    const workflow = { runsOn: "ubuntu-latest", workspace: "." };
+    expect(checkWorkflow({ ...workflow, separateDeletions: false })).toBe(checkWorkflow(workflow));
+    expect(checkWorkflow(workflow)).not.toContain("deletion");
+  });
+
+  it("never lets the tamper guard pass a move from inline to separate deletions", () => {
+    const path = ".github/workflows/sniff.yml";
+    const snapshot = (text: string) => ({
+      files: new Map([[path, text]]),
+      paths: new Set([path]),
+      unreadable: new Set<string>(),
+    });
+    const inline = checkWorkflow({ runsOn: "ubuntu-latest", workspace: "." });
+    const separate = checkWorkflow({
+      runsOn: "ubuntu-latest",
+      workspace: ".",
+      separateDeletions: true,
+    });
+    const policy = {
+      version: 1 as const,
+      minimumThreshold: 0.8,
+      failOnWeakening: true,
+      requireMutation: true,
+      mode: "gate" as const,
+      workflows: [{ path, job: "analysis", step: "sniff" }],
+    };
+    const compare = (base: string, candidate: string) =>
+      compareWorkflows(
+        { base: snapshot(base), candidate: snapshot(candidate), changed: new Set([path]) },
+        policy,
+      );
+    expect(compare(inline, separate)).toEqual([
+      {
+        kind: "advisory",
+        surface: "workflow",
+        path,
+        detail: "The selected baseline is not an unambiguous literal Sniff Action step.",
+      },
+    ]);
   });
 
   it("keeps an edited workflow and refuses to write through a symlink", async () => {

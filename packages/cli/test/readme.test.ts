@@ -7,7 +7,7 @@ it("keeps the public and package READMEs aligned with the released artifacts", (
   expect(root).not.toMatch(
     /pre[- ](?:publication|release)|until publication|once .{0,100}(?:published|public)|after .{0,100}(?:published|publication)|proposed immutable|`v1` will/i,
   );
-  expect(root).toContain("@sniffci/cli@1.0.1");
+  expect(root).toContain("@sniffci/cli@1.1.0");
   expect(root).toContain(
     "https://raw.githubusercontent.com/FayequeP/sniff/v1.0.0/schema/verdict.v1.json",
   );

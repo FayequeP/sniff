@@ -1,0 +1,38 @@
+# Sniff 1.1.0
+
+Sniff 1.1.0 widens which real-world test setups the runtime census can verify, adds guided setup, and gives honest test deletions a human approval path. Verdicts stay `sniff.verdict/v1`; the schema only gains the optional `gateTamper` field.
+
+## Coverage
+
+- **Runners.** The runtime census verifies Vitest 4 and 5 (Vitest 4 is new), Jest 29 and 30, Mocha 10 and 11 (new), and pytest 7.2 through 9.x. Other versions and configurations are reported as unverified instead of guessed.
+- **Mocha.** Serial Mocha run by a direct `mocha` test script, with options and test files resolved by the installed Mocha itself, including JSON and YAML `.mocharc` files and the `mocha` property of `package.json`. See [Mocha census and mutation runs](../README.md#mocha-census-and-mutation-runs) for what stays unverified.
+- **Real-world scripts.** A test script that invokes Vitest, Jest or Mocha directly is trusted as a bare runner script; any other wrapped script leaves the census unverified by default. Vitest loads the explicit `--config` file the Vitest CLI loads.
+- **Witnessed compare (opt-in).** `--equivalence auto` (Action input `equivalence: auto`) also runs the project's own test script at base and head and trusts the census only when the selected files, full titles and statuses agree; `native` applies it to bare runner scripts too. The default stays `off`. It covers npm, pnpm, Yarn and Bun script aliases, `npx`/`bunx`/`exec` launches, `cross-env`, `run-s`/`run-p`, the `c8` and `nyc` coverage wrappers and Mocha `--require`. The Yarn 1 check for `yarn <bin>` is a heuristic based on the project's files, not proof of which Yarn ran.
+- **pytest subprocesses.** Subprocesses under editable installs that point into the original checkout no longer make the census unverified when Sniff can prove what each child ran; otherwise they are still refused.
+
+## What blocks and what warns
+
+- **Loosened matchers warn.** `assertion_loosened` (for example `toBe(1)` → `toBeDefined()` or `assert x == 3` → `assert x`) is always a warning in 1.1 and never fails the gate. Constant expressions such as `assert 2 + 2 == 4` → `assert 2 + 2` are no longer reported as loosenings.
+- **Removed assertions block when the run sees the count drop.** An assertion-loss finding blocks only when a static in-test assertion loss and a runtime assertion-count drop for the same test agree. Either signal alone is advisory.
+- Deleted, newly skipped, todo and focused tests still fail the gate as in 1.0.
+
+## New
+
+- **`sniff init`** detects the package, package manager, test runner, Node range and Python environment, installs the pinned mutation engine after consent, and writes `.github/workflows/sniff.yml` and `sniff-comment.yml` pinned to the 1.1.0 Action commit. Workflows run on `ubuntu-latest` unless you pass `--runs-on`. `--deletions separate` generates the deletion jobs below.
+- **Honest test deletions.** With `deletions: separate`, a verdict that fails only because of unambiguous test deletions moves to a **Sniff test deletions** check that named people can bypass under a GitHub ruleset, next to a non-bypassable **Sniff deletion evidence** check. Install both rulesets first; see [Accepting honest test deletions](deletion-override.md).
+- **Sticky PR comment.** An optional trusted `workflow_run` publisher posts one sticky PR comment from the analysis report. Fork PRs stay summary-only. See [PR comments](pr-comments.md).
+- **Gate-tamper guard (advisory).** `sniff guard` and the Action's `gate-guard` statically compare the base, head and merge candidate for edits that weaken the Sniff gate, such as lowering the threshold or moving deletions from `inline` to `separate`. Findings are advisory and only cover literal Sniff steps; see [Gate tamper](gate-tamper.md).
+
+## Fixes
+
+- On Windows, the Python assertion-loss proof works for test files in subdirectories.
+- Process supervision retries a failed `ps` listing before it gives up on budget enforcement.
+
+## Release gate
+
+<!-- Fill in from the FAY-81 gate run on the final release commit. -->
+- Corpus: **[TBD] pairs**, **[TBD] verified**, **[TBD] false blocks** (95% upper bound **[TBD]**).
+- Per runner: Vitest **[TBD]**, Jest **[TBD]**, Mocha **[TBD]**, pytest **[TBD]**.
+- Gate run: **[TBD link]** on commit **[TBD SHA]**.
+
+The [1.0.0 security notes](release-notes-v1.0.0.md#security) also apply to this release. See the [README](../README.md) for setup and limitations.

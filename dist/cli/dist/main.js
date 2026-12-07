@@ -2,7 +2,7 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-PFXH6QJW.js";
+} from "./chunk-VWIODUGA.js";
 import "./chunk-WX5NAWU6.js";
 
 // ../cli/src/main.ts
@@ -18,7 +18,7 @@ var USAGE = `Usage:
   sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
              [--package-manager npm|pnpm|yarn|bun]
              [--python <path>] [--python-install <command>] [--base <ref>]
-             [--runs-on <label>] [--check]
+             [--runs-on <label>] [--deletions inline|separate] [--check]
   sniff mcp
   sniff hook claude|codex [--base <ref>] [--max-minutes <minutes>]
   sniff --version
@@ -49,7 +49,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-WXWRBQGJ.js");
+      const { runHook } = await import("./chunk-4U25VY76.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -62,7 +62,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-OE7FZOQX.js");
+      const { serveMcp } = await import("./chunk-O675O66K.js");
       await serveMcp();
       return 0;
     } catch {
@@ -99,8 +99,8 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-3KH4CRBD.js"),
-    import("./chunk-I22OK76M.js")
+    import("./chunk-QALDWWI3.js"),
+    import("./chunk-A5HOHYLA.js")
   ]);
   const verdict = runGate({
     cwd: process.cwd(),
@@ -127,7 +127,8 @@ async function init(argv) {
       python: { type: "string" },
       "python-install": { type: "string" },
       base: { type: "string" },
-      "runs-on": { type: "string" }
+      "runs-on": { type: "string" },
+      deletions: { type: "string" }
     },
     strict: true
   });
@@ -135,7 +136,7 @@ async function init(argv) {
     process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
     return 2;
   }
-  const { defaultInitIO, runInit } = await import("./chunk-XY3LWBCM.js");
+  const { defaultInitIO, runInit } = await import("./chunk-GJVV7ZQT.js");
   return runInit(
     {
       cwd: process.cwd(),
@@ -147,7 +148,8 @@ async function init(argv) {
       python: values.python,
       pythonInstall: values["python-install"],
       base: values.base,
-      runsOn: values["runs-on"]
+      runsOn: values["runs-on"],
+      deletions: values.deletions
     },
     defaultInitIO()
   );
@@ -215,11 +217,11 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-VHBF3AD2.js"),
+    import("./chunk-LYK6N53Z.js"),
     import("./chunk-SYF3MWOC.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-KA452ONK.js"),
-    import("./chunk-I22OK76M.js")
+    import("./chunk-A5HOHYLA.js")
   ]);
   const verdict = runCheck({
     cwd: process.cwd(),
