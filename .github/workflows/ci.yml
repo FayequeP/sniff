@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
@@ -28,11 +28,37 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: gate
+      # Trust boundary: pull_request runs execute the candidate's own workflow files, so
+      # nothing here stops a PR that rewrites this workflow. This step only pins the PR
+      # gate and the path filter to their base-branch versions, so editing
+      # .github/scripts alone cannot weaken them. While the base branch does not have a
+      # file yet (its first introduction), the PR's copy is used with a warning.
+      - &load_gate
+        name: Load the PR gate from the base branch
+        shell: bash
+        run: |
+          gate="$RUNNER_TEMP/ci-gate"
+          mkdir -p "$gate"
+          for file in ci-gate.cjs ci-paths.sh; do
+            source=".github/scripts/$file"
+            if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              cp "$source" "$gate/$file"
+            elif git cat-file -e "origin/$GITHUB_BASE_REF:$source" 2>/dev/null; then
+              git show "origin/$GITHUB_BASE_REF:$source" > "$gate/$file"
+            elif git rev-parse --verify --quiet "origin/$GITHUB_BASE_REF^{commit}" >/dev/null; then
+              echo "::warning::$source is not on $GITHUB_BASE_REF yet; using the PR's copy."
+              cp "$source" "$gate/$file"
+            else
+              echo "::error::Cannot read the base branch $GITHUB_BASE_REF."
+              exit 1
+            fi
+          done
+      - &gate
+        id: gate
         name: Verify PR snapshot and changed paths
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          script: await require("./.github/scripts/ci-gate.cjs")({ github, context, core })
+          script: await require(`${process.env.RUNNER_TEMP}/ci-gate/ci-gate.cjs`)({ github, context, core })
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -124,11 +150,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: gate
-        name: Verify PR snapshot and changed paths
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: await require("./.github/scripts/ci-gate.cjs")({ github, context, core })
+      - *load_gate
+      - *gate
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: *run_tests
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
