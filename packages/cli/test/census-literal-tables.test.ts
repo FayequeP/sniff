@@ -244,7 +244,7 @@ function check(
     (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
   );
   expect(losses.map(({ test }) => test).sort()).toEqual(
-    (lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
+    (owner || lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
   );
   for (const loss of losses) {
     expect(loss).toMatchObject({
