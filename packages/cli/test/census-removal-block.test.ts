@@ -20,6 +20,7 @@ function removals(
   before: Files,
   after: Files,
   identity?: { base: Record<string, boolean>; head: Record<string, boolean> },
+  setupFiles?: { base: string[] | null; head: string[] | null },
 ) {
   const repo = createRepo();
   try {
@@ -34,7 +35,17 @@ function removals(
     const head = repo.commit("head");
     const diff = computeDiff({ cwd: repo.dir, base, head });
     const proofs: AssertionRemovalProof[] = [];
-    jsWeakening(diff, createClassifier(), false, undefined, undefined, [], identity, proofs);
+    jsWeakening(
+      diff,
+      createClassifier(),
+      false,
+      undefined,
+      undefined,
+      [],
+      identity,
+      proofs,
+      setupFiles,
+    );
     return proofs;
   } finally {
     repo.cleanup();
@@ -237,6 +248,84 @@ describe("PR-scope guard", () => {
       "src/helper.js": 'exports.check = () => { require("node:assert").ok(true); };\n',
     };
     expect(removals(before, { ...head, ...extra })).toEqual([removal()]);
+  });
+});
+
+describe("round-1 false-block regressions", () => {
+  it("refuses a removal after a conditional early exit", () => {
+    const exit = "    const total = sum(1, 2);\n    if (process.env.SKIP) return;";
+    expect(
+      removals(
+        { [spec]: jestFile(`${exit}\n    expect(total).toBe(3);`) },
+        { [spec]: jestFile(exit) },
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses a non-asserting member of a verified assertion function", () => {
+    const check = 'const check = require("node:assert/strict");\n';
+    expect(
+      removals(
+        { [spec]: jestFile(`${one}\n    check.bind(null, false);`, check) },
+        { [spec]: jestFile(one, check) },
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses an added function-body directive", () => {
+    expect(
+      removals({ [spec]: jestFile(two) }, { [spec]: jestFile(`    "use strict";\n${one}`) }),
+    ).toEqual([]);
+  });
+
+  it("refuses an outside edit that changes meaning only through ASI", () => {
+    const helper = (body: string) => `function four() {\n  return${body};\n}\n`;
+    expect(
+      removals({ [spec]: jestFile(two, helper(" 4")) }, { [spec]: jestFile(one, helper("\n  4")) }),
+    ).toEqual([]);
+  });
+
+  it("refuses a change to a workspace package the test imports", () => {
+    const uses = (name: string) => (body: string) =>
+      jestFile(body, `const { check } = require("${name}");\n`);
+    const files = (name: string) =>
+      [
+        {
+          [spec]: uses(name)(two),
+          "packages/assertions/package.json": JSON.stringify({
+            name: "@acme/check",
+            main: "lib/main.js",
+          }),
+          "packages/assertions/lib/main.js": "exports.check = () => {};\n",
+        },
+        {
+          [spec]: uses(name)(one),
+          "packages/assertions/lib/main.js":
+            'exports.check = (value) => require("node:assert").ok(value);\n',
+        },
+      ] as const;
+    expect(removals(...files("@acme/check"))).toEqual([]);
+    expect(removals(...files("@acme/other"))).toEqual([removal()]);
+  });
+
+  it("refuses a computed import beside a changed module", () => {
+    const load = "const load = () => require(process.env.HELPER);\n";
+    const before = { [spec]: jestFile(two, load), "src/helper.js": "exports.check = () => {};\n" };
+    const after = { [spec]: jestFile(one, load) };
+    expect(removals(before, after)).toEqual([removal()]);
+    expect(
+      removals(before, { ...after, "src/helper.js": "exports.check = (value) => value;\n" }),
+    ).toEqual([]);
+  });
+
+  it("refuses a change to a configured setup file and an unresolved setup", () => {
+    const lifecycle = (body: string) => `function auditTotal() {${body}}\nafterEach(auditTotal);\n`;
+    const before = { [spec]: jestFile(two), "support/lifecycle.cjs": lifecycle("") };
+    const after = { [spec]: jestFile(one), "support/lifecycle.cjs": lifecycle(" verify(); ") };
+    const configured = ["support/lifecycle.cjs", "node_modules/jest-environment-node/index.js"];
+    expect(removals(before, after, undefined, { base: configured, head: configured })).toEqual([]);
+    expect(removals(before, after, undefined, { base: [], head: [] })).toEqual([removal()]);
+    expect(removals(before, after, undefined, { base: [], head: null })).toEqual([]);
   });
 });
 

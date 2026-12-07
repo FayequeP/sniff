@@ -25,7 +25,7 @@ import {
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-3626K5LM.js";
+} from "./chunk-4ZEEELF4.js";
 import {
   createClassifier,
   createTestMatcher,
@@ -2257,7 +2257,8 @@ var vitestReport = external_exports.object({
       identity: external_exports.string(),
       line: external_exports.number().int().positive().nullable()
     })
-  )
+  ),
+  setup: external_exports.array(external_exports.string())
 });
 var jestReport = external_exports.object({
   success: external_exports.boolean(),
@@ -2538,7 +2539,8 @@ function runVitest(cwd, files, directory, script, budget) {
     tests,
     focused,
     state: failed ? "failed" : "ok",
-    reason: failed ? "Vitest tests failed" : null
+    reason: failed ? "Vitest tests failed" : null,
+    setup: parsed.data.setup
   };
 }
 function runJest(cwd, files, directory, script, budget) {
@@ -2558,7 +2560,14 @@ function runJest(cwd, files, directory, script, budget) {
   const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd, budget);
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
-  const config = jestConfig.safeParse(JSON.parse(configResult.stdout));
+  const shown = JSON.parse(configResult.stdout);
+  const config = jestConfig.safeParse(shown);
+  const globalHooks = external_exports.object({
+    globalConfig: external_exports.object({
+      globalSetup: external_exports.string().nullish(),
+      globalTeardown: external_exports.string().nullish()
+    })
+  }).safeParse(shown);
   if (config.success && config.data.configs.length > 1)
     return unverified(
       `Jest configuration defines ${config.data.configs.length} projects; the census supports a single Jest project`
@@ -2721,11 +2730,26 @@ function runJest(cwd, files, directory, script, budget) {
     return unverified("Jest did not finish successfully");
   if (result.status === 0 && failed)
     return unverified("Jest returned inconsistent failure evidence");
+  const setupFiles = external_exports.array(external_exports.string()).safeParse(project.setupFiles ?? []);
+  const transformers = external_exports.array(external_exports.tuple([external_exports.string(), external_exports.string()]).rest(external_exports.unknown())).safeParse(project.transform ?? []);
   return {
     tests,
     focused,
     state: failed ? "failed" : "ok",
-    reason: failed ? "Jest tests failed" : null
+    reason: failed ? "Jest tests failed" : null,
+    ...setupFiles.success && globalHooks.success && transformers.success ? {
+      setup: [
+        ...setupFiles.data,
+        ...project.setupFilesAfterEnv,
+        ...transformers.data.map(([, transformer]) => transformer),
+        ...project.resolver ? [project.resolver] : [],
+        project.testEnvironment,
+        ...[
+          globalHooks.data.globalConfig.globalSetup,
+          globalHooks.data.globalConfig.globalTeardown
+        ].filter((file) => typeof file === "string")
+      ]
+    } : {}
   };
 }
 function runJsCensus(request) {
@@ -2754,7 +2778,7 @@ function runJsCensus(request) {
       }
       files.set(absolute, file);
     }
-    if (!files.size) return { tests: [], focused: [], state: "ok", reason: null };
+    if (!files.size) return { tests: [], focused: [], state: "ok", reason: null, setup: [] };
     directory = mkdtempSync3(path2.join(tmpdir3(), "sniff-js-census-"));
     const result = request.runner === "vitest" ? runVitest(cwd, files, directory, script, request.budget) : runJest(cwd, files, directory, script, request.budget);
     request.budget?.check();
@@ -2826,7 +2850,8 @@ var selectionReport = external_exports.union([
   external_exports.object({
     files: external_exports.array(external_exports.string()),
     options: external_exports.record(external_exports.string(), external_exports.unknown()),
-    exit: external_exports.boolean()
+    exit: external_exports.boolean(),
+    requires: external_exports.array(external_exports.string())
   })
 ]);
 function staticConfig(root, file) {
@@ -2969,7 +2994,8 @@ function selection(request) {
       runner,
       options: report.options,
       exit: report.exit,
-      plain
+      plain,
+      requires: report.requires
     };
   } catch (error) {
     if (error instanceof BudgetExceeded) expired = error;
@@ -3117,6 +3143,7 @@ function runMochaCensus(request) {
     }
     return {
       ...run2,
+      ...selected.requires.length ? {} : { setup: selected.files },
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
@@ -4040,6 +4067,7 @@ function runCensus(options2) {
         headTestFiles: headFiles,
         unsafeToMutate: baseUnverified || headUnverified || configs.size > 0 || (baseMochaFiles.size > 0 || headMochaFiles.size > 0) && error?.code === "census_unverified",
         runnerIdentity: { base: baseRunnerIdentity, head: headRunnerIdentity },
+        setupFiles: { base: baseSide.setupFiles, head: headSide.setupFiles },
         runs: { base, head },
         mochaFiles: /* @__PURE__ */ new Set([...baseMochaFiles, ...headMochaFiles]),
         matches
@@ -4212,6 +4240,8 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
   const result = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = /* @__PURE__ */ new Set();
   const runnerIdentity = /* @__PURE__ */ Object.create(null);
+  let setupFiles = /* @__PURE__ */ new Set();
+  const checkoutRoot = realpathSync7(at.root);
   const mochaFiles = /* @__PURE__ */ new Set();
   const witnesses = [];
   const groups = /* @__PURE__ */ new Map();
@@ -4421,6 +4451,15 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
         run2 = group.runner === "pytest" ? runPytestCensus(request) : runJsCensus({ ...request, runner: group.runner });
       }
       if (group.runner === "mocha" && run2.state !== "ok") discoveryUnverified = true;
+      if (group.runner !== "pytest") {
+        const configured = run2.setup;
+        if (!configured) setupFiles = null;
+        for (const file of setupFiles ? configured ?? [] : []) {
+          const within2 = relative5(checkoutRoot, resolve5(group.cwd, file));
+          if (within2 && within2 !== ".." && !within2.startsWith(`..${sep5}`) && !isAbsolute5(within2))
+            setupFiles?.add(within2.split(sep5).join("/"));
+        }
+      }
       const observed = group.runner === "pytest" ? run2.consideredFiles : group.files;
       for (const file of observed ?? []) consideredFiles.add(file);
       const script = equivalence !== "off" && group.runner !== "pytest" && run2.state !== "unverified" ? projectTestScript(group.cwd, group.runner, equivalence) : void 0;
@@ -4452,6 +4491,7 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       if (group.runner === "mocha") discoveryUnverified = true;
+      if (group.runner !== "pytest") setupFiles = null;
       mark("unverified", `${group.runner}: ${error.message}`);
       continue;
     }
@@ -4467,6 +4507,7 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     consideredFiles,
     discoveryUnverified,
     runnerIdentity,
+    setupFiles: setupFiles && [...setupFiles].sort(),
     mochaFiles,
     mochaMutationGroups: [...mochaMutationGroups.values()],
     witnesses
@@ -5139,7 +5180,7 @@ const classifications = new Map(input.classifications);
 try {
   const losses = [];
   const removals = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals, input.setupFiles);
   process.stdout.write(JSON.stringify({ findings, losses, removals }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
@@ -5147,7 +5188,7 @@ try {
   else throw error;
 }
 `;
-function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentity) {
+function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentity, setupFiles) {
   const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
   const git2 = new URL("../dist/diff.js", import.meta.url);
   const losses = [];
@@ -5161,7 +5202,8 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
       void 0,
       losses,
       runnerIdentity,
-      removals
+      removals,
+      setupFiles
     ),
     losses,
     removals
@@ -5199,6 +5241,7 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
         budgetModule: new URL("../dist/budget.js", import.meta.url).href,
         deadline: String(budget.deadline),
         runnerIdentity,
+        setupFiles,
         classifications: paths.map((path4) => [path4, classify2(path4)])
       }),
       maxBuffer: 1 << 28
@@ -5405,7 +5448,8 @@ function runCheck(options2) {
         staticClassify,
         options2.head === void 0,
         budget,
-        census?.runnerIdentity
+        census?.runnerIdentity,
+        census?.setupFiles
       );
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;

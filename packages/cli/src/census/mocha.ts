@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { resolveTestScript } from "./script.js";
-import type { CensusRequest, CensusRun } from "./types.js";
+import type { CensusRequest, CensusRun, ConfiguredRun } from "./types.js";
 
 const mochaReport = z.object({
   tests: z.array(
@@ -63,6 +63,7 @@ const selectionReport = z.union([
     files: z.array(z.string()),
     options: z.record(z.string(), z.unknown()),
     exit: z.boolean(),
+    requires: z.array(z.string()),
   }),
 ]);
 
@@ -232,6 +233,7 @@ function selection(request: CensusRequest) {
       options: report.options,
       exit: report.exit,
       plain,
+      requires: report.requires,
     };
   } catch (error) {
     if (error instanceof BudgetExceeded) expired = error;
@@ -323,7 +325,7 @@ export function verifyMochaMutationSelection(
   return selected;
 }
 
-export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSafe: boolean } {
+export function runMochaCensus(request: CensusRequest): ConfiguredRun & { mutationSafe: boolean } {
   const unverified = (reason: string): CensusRun & { mutationSafe: boolean } => ({
     tests: [],
     focused: [],
@@ -403,6 +405,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     }
     return {
       ...run,
+      ...(selected.requires.length ? {} : { setup: selected.files }),
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) as string })),
       focused: report.data.focused.map((focus) => ({
         ...focus,

@@ -14,10 +14,11 @@ Sniff 1.1.0 widens which real-world test setups the runtime census can verify, a
 
 - **Loosened matchers warn.** `assertion_loosened` (for example `toBe(1)` → `toBeDefined()` or `assert x == 3` → `assert x`) is always a warning in 1.1 and never fails the gate. Constant expressions such as `assert 2 + 2 == 4` → `assert 2 + 2` are no longer reported as loosenings.
 - **Removed assertions block.** In Vitest, Jest and Mocha, `assertions_removed` is an error when all of these hold:
-  - A test that passed at the base and at the head lost whole top-level assertion statements and changed in no other way.
-  - The rest of the test file is unchanged outside test bodies.
-  - Each removed statement is one runner `expect(…).to…()` call, or a call to an imported `node:assert` or Chai `assert`.
-  - No other test, setup, configuration, mock or directly imported file changed in the pull request.
+  - A test that passed at the base and at the head lost whole top-level assertion statements and changed in no other way, and its base body has no `return` or `throw` that could skip them.
+  - The rest of the test file parses to the same syntax tree outside test bodies.
+  - Each removed statement is one runner `expect(…)` call ending in a built-in matcher, or a call to an imported `node:assert` or Chai `assert` function or one of its assertion methods.
+  - Sniff resolved each runner's configured setup files (Jest setup, global, environment, resolver and transform modules; Vitest `setupFiles` and `globalSetup`; every file Mocha loads), and the test file loads modules only through literal specifiers.
+  - No other test file, configured setup file, configuration file, `package.json`, mock, directly imported module or file in a workspace package the test imports by name changed in the pull request, and no other changed module gains an assertion or hook call. Modules reached only through other imports aren't checked.
   - Where the run observes assertion counts on both sides, they fall by exactly the removed calls.
 
   Unobservable counts don't prevent the block. The error stays in **Sniff analysis** in both deletion modes, as a newly skipped test does. Removing a redundant assertion still blocks. A removal mixed with any other edit to the test is advisory unless a static in-test loss and a runtime count drop for the same test agree, as before. See the README's blocking contract for the full rule and its limits.

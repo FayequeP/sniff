@@ -30,6 +30,8 @@ export interface CensusRun<Runner extends CensusRunner = WireRunner> {
   unverified?: string[];
 }
 
+export type ConfiguredRun = CensusRun & { setup?: string[] };
+
 export type AnyCensusCase = CensusCase<CensusRunner>;
 export type AnyCensusRun = CensusRun<CensusRunner>;
 

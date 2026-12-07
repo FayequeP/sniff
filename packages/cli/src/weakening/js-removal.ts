@@ -20,26 +20,154 @@ const SKIPPED = new Set([
   "loc",
   "start",
   "end",
+  "range",
   "extra",
   "leadingComments",
   "trailingComments",
   "innerComments",
+  "comments",
+  "tokens",
 ]);
-const MATCHER = /^to[A-Z]\w*$/;
+const EXPECT_MATCHERS = new Set([
+  "toBe",
+  "toEqual",
+  "toStrictEqual",
+  "toBeTruthy",
+  "toBeFalsy",
+  "toBeNull",
+  "toBeUndefined",
+  "toBeDefined",
+  "toBeNaN",
+  "toBeCloseTo",
+  "toBeGreaterThan",
+  "toBeGreaterThanOrEqual",
+  "toBeLessThan",
+  "toBeLessThanOrEqual",
+  "toBeInstanceOf",
+  "toBeTypeOf",
+  "toBeOneOf",
+  "toContain",
+  "toContainEqual",
+  "toHaveLength",
+  "toHaveProperty",
+  "toMatch",
+  "toMatchObject",
+  "toMatchSnapshot",
+  "toMatchInlineSnapshot",
+  "toMatchFileSnapshot",
+  "toSatisfy",
+  "toThrow",
+  "toThrowError",
+  "toThrowErrorMatchingSnapshot",
+  "toThrowErrorMatchingInlineSnapshot",
+  "toHaveBeenCalled",
+  "toHaveBeenCalledOnce",
+  "toHaveBeenCalledTimes",
+  "toHaveBeenCalledWith",
+  "toHaveBeenCalledExactlyOnceWith",
+  "toHaveBeenLastCalledWith",
+  "toHaveBeenNthCalledWith",
+  "toHaveBeenCalledBefore",
+  "toHaveBeenCalledAfter",
+  "toHaveReturned",
+  "toHaveReturnedTimes",
+  "toHaveReturnedWith",
+  "toHaveLastReturnedWith",
+  "toHaveNthReturnedWith",
+  "toHaveResolved",
+  "toHaveResolvedTimes",
+  "toHaveResolvedWith",
+  "toHaveLastResolvedWith",
+  "toHaveNthResolvedWith",
+  "toBeCalled",
+  "toBeCalledTimes",
+  "toBeCalledWith",
+  "lastCalledWith",
+  "nthCalledWith",
+  "toReturn",
+  "toReturnTimes",
+  "toReturnWith",
+  "lastReturnedWith",
+  "nthReturnedWith",
+]);
+const NODE_ASSERTIONS = new Set([
+  "ok",
+  "equal",
+  "notEqual",
+  "deepEqual",
+  "notDeepEqual",
+  "strictEqual",
+  "notStrictEqual",
+  "deepStrictEqual",
+  "notDeepStrictEqual",
+  "partialDeepStrictEqual",
+  "throws",
+  "doesNotThrow",
+  "rejects",
+  "doesNotReject",
+  "match",
+  "doesNotMatch",
+  "ifError",
+  "fail",
+]);
+const CHAI_ASSERTIONS = new Set(
+  `fail isOk ok isNotOk notOk equal notEqual strictEqual notStrictEqual deepEqual deepStrictEqual
+  notDeepEqual isAbove isAtLeast isBelow isAtMost isTrue isNotTrue isFalse isNotFalse isNull isNotNull
+  isNaN isNotNaN exists notExists isUndefined isDefined isFunction isNotFunction isObject isNotObject
+  isArray isNotArray isString isNotString isNumber isNotNumber isFinite isBoolean isNotBoolean typeOf
+  notTypeOf instanceOf notInstanceOf include notInclude deepInclude notDeepInclude nestedInclude
+  notNestedInclude deepNestedInclude notDeepNestedInclude ownInclude notOwnInclude deepOwnInclude
+  notDeepOwnInclude match notMatch property notProperty propertyVal notPropertyVal deepPropertyVal
+  notDeepPropertyVal nestedProperty notNestedProperty nestedPropertyVal notNestedPropertyVal
+  deepNestedPropertyVal notDeepNestedPropertyVal lengthOf hasAnyKeys hasAllKeys containsAllKeys
+  doesNotHaveAnyKeys doesNotHaveAllKeys hasAnyDeepKeys hasAllDeepKeys containsAllDeepKeys
+  doesNotHaveAnyDeepKeys doesNotHaveAllDeepKeys throws throw Throw doesNotThrow operator closeTo
+  approximately sameMembers notSameMembers sameDeepMembers notSameDeepMembers sameOrderedMembers
+  notSameOrderedMembers sameDeepOrderedMembers notSameDeepOrderedMembers includeMembers
+  notIncludeMembers includeDeepMembers notIncludeDeepMembers includeOrderedMembers
+  notIncludeOrderedMembers includeDeepOrderedMembers notIncludeDeepOrderedMembers oneOf ifError
+  isExtensible isNotExtensible isSealed isNotSealed isFrozen isNotFrozen isEmpty isNotEmpty`.split(
+    /\s+/,
+  ),
+);
+const ASYNC_ASSERTIONS = new Set(["rejects", "doesNotReject"]);
 const EXPECT_CHAIN = new Set(["not", "resolves", "rejects"]);
 const NODE_ASSERT = new Set(["assert", "node:assert", "assert/strict", "node:assert/strict"]);
-const NOT_ASSERTIONS = new Set(["AssertionError", "CallTracker"]);
 const ALL_RUNNERS: RemovalRunner[] = ["vitest", "jest", "mocha"];
+const FUNCTIONS = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+]);
 
-function* nodes(node: Node): Generator<Node> {
+function* nodes(node: Node, skipFunctions = false): Generator<Node> {
   yield node;
   for (const [key, value] of Object.entries(node)) {
     if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
     for (const item of Array.isArray(value) ? value : [value]) {
-      if (item && typeof item === "object" && typeof (item as { type?: unknown }).type === "string")
-        yield* nodes(item as Node);
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { type?: unknown }).type === "string" &&
+        !(skipFunctions && FUNCTIONS.has((item as Node).type))
+      )
+        yield* nodes(item as Node, skipFunctions);
     }
   }
+}
+
+function shape(value: unknown, holes?: ReadonlySet<Node>): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "u";
+  if (holes?.has(value as Node)) return "#";
+  if (Array.isArray(value)) return `[${value.map((item) => shape(item, holes)).join(",")}]`;
+  return `{${Object.keys(value)
+    .filter((key) => !SKIPPED.has(key))
+    .sort()
+    .map((key) => `${key}:${shape((value as Record<string, unknown>)[key], holes)}`)
+    .join(",")}}`;
 }
 
 export function tokenText(tokens: RemovalSide["tokens"], start: number, end: number): string[] {
@@ -59,71 +187,59 @@ export function tokenText(tokens: RemovalSide["tokens"], start: number, end: num
   return result;
 }
 
-const text = (side: RemovalSide, start: number, end: number) => tokenText(side.tokens, start, end);
-
-const same = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((value, index) => value === b[index]);
-
-function outside(side: RemovalSide): { tokens: string[]; bodies: Node[] } | null {
+function outside(side: RemovalSide): { shape: string; bodies: Node[] } | null {
   const bodies = [...side.bodies].sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
   for (const [index, body] of bodies.entries()) {
     if (body.start == null || body.end == null) return null;
     const next = bodies[index + 1];
     if (next && (next.start ?? 0) < body.end) return null;
   }
-  const tokens: string[] = [];
-  let current = 0;
-  for (const token of side.tokens) {
-    while (current < bodies.length && token.start >= ((bodies[current] as Node).end ?? 0))
-      current++;
-    const body = bodies[current];
-    if (body && token.start >= (body.start ?? 0) && token.end <= (body.end ?? 0)) continue;
-    tokens.push(token.text);
-  }
-  return { tokens, bodies };
-}
-
-function statements(side: RemovalSide, body: Node): { node: Node; tokens: string[] }[] | null {
-  if (body.type !== "BlockStatement") return null;
-  return body.body.map((node) => ({ node, tokens: text(side, node.start ?? 0, node.end ?? 0) }));
+  return { shape: shape(side.program, side.bodies), bodies };
 }
 
 function assertionCall(
   statement: Node,
-): { root: string; call: CallExpression; kind: "expect" | "assert" } | null {
+): { root: string; call: CallExpression; kind: "expect" | "assert"; member: string | null } | null {
   if (statement.type !== "ExpressionStatement") return null;
-  const expression =
-    statement.expression.type === "AwaitExpression"
-      ? statement.expression.argument
-      : statement.expression;
+  const awaited = statement.expression.type === "AwaitExpression";
+  const expression = awaited
+    ? (statement.expression as { argument: Node }).argument
+    : statement.expression;
   if (expression.type !== "CallExpression") return null;
   const { callee } = expression;
-  if (callee.type === "Identifier") return { root: callee.name, call: expression, kind: "assert" };
+  if (callee.type === "Identifier")
+    return { root: callee.name, call: expression, kind: "assert", member: null };
   if (
     callee.type !== "MemberExpression" ||
     callee.computed ||
     callee.property.type !== "Identifier"
   )
     return null;
-  let object = callee.object;
-  if (MATCHER.test(callee.property.name)) {
+  const name = callee.property.name;
+  if (EXPECT_MATCHERS.has(name)) {
+    let object = callee.object;
+    let asynchronous = false;
     while (
       object.type === "MemberExpression" &&
       !object.computed &&
       object.property.type === "Identifier" &&
       EXPECT_CHAIN.has(object.property.name)
-    )
+    ) {
+      if (object.property.name !== "not") asynchronous = true;
       object = object.object;
+    }
     if (
       object.type === "CallExpression" &&
       object.callee.type === "Identifier" &&
       object.callee.name === "expect"
     )
-      return { root: "expect", call: expression, kind: "expect" };
+      return asynchronous && !awaited
+        ? null
+        : { root: "expect", call: expression, kind: "expect", member: null };
   }
-  if (callee.object.type === "Identifier" && !NOT_ASSERTIONS.has(callee.property.name))
-    return { root: callee.object.name, call: expression, kind: "assert" };
-  return null;
+  if (callee.object.type !== "Identifier") return null;
+  if (ASYNC_ASSERTIONS.has(name) && !awaited) return null;
+  return { root: callee.object.name, call: expression, kind: "assert", member: name };
 }
 
 function requested(node: Node | null | undefined): string | null {
@@ -138,6 +254,28 @@ function requested(node: Node | null | undefined): string | null {
   return null;
 }
 
+function assertBinding(
+  module: string,
+  imported: string | null,
+  member: string | null,
+  callable: boolean,
+): RemovalRunner[] | null {
+  if (module === "chai") {
+    if (imported !== "assert") return null;
+    return member === null || CHAI_ASSERTIONS.has(member) ? ALL_RUNNERS : null;
+  }
+  if (!NODE_ASSERT.has(module)) return null;
+  if (imported === null || imported === "strict" || imported === "default")
+    return member === null
+      ? callable
+        ? ALL_RUNNERS
+        : null
+      : NODE_ASSERTIONS.has(member)
+        ? ALL_RUNNERS
+        : null;
+  return member === null && NODE_ASSERTIONS.has(imported) ? ALL_RUNNERS : null;
+}
+
 function runnersFor(
   path: NodePath,
   found: NonNullable<ReturnType<typeof assertionCall>>,
@@ -145,9 +283,7 @@ function runnersFor(
   head: RemovalSide,
 ): RemovalRunner[] | null {
   const binding = path.scope.getBinding(found.root);
-  if (!binding) {
-    return found.kind === "expect" ? ["jest", "vitest"] : null;
-  }
+  if (!binding) return found.kind === "expect" ? ["jest", "vitest"] : null;
   if (binding.constantViolations.length > 0 || binding.scope.path.type !== "Program") return null;
   const declaration = binding.path.node;
   const parent = binding.path.parent;
@@ -167,12 +303,8 @@ function runnersFor(
     if (parent.source.value === "vitest" && base.vitest && head.vitest) return ["vitest"];
     return null;
   }
-  const member = found.call.callee.type === "MemberExpression";
-  if (
-    binding.kind === "module" &&
-    parent?.type === "ImportDeclaration" &&
-    parent.importKind !== "type"
-  ) {
+  if (binding.kind === "module") {
+    if (parent?.type !== "ImportDeclaration" || parent.importKind === "type") return null;
     const source = parent.source.value;
     if (declaration.type === "ImportSpecifier") {
       if (declaration.importKind === "type") return null;
@@ -180,16 +312,12 @@ function runnersFor(
         declaration.imported.type === "Identifier"
           ? declaration.imported.name
           : declaration.imported.value;
-      if (source === "chai") return imported === "assert" ? ALL_RUNNERS : null;
-      if (!NODE_ASSERT.has(source) || NOT_ASSERTIONS.has(imported)) return null;
-      return member && imported !== "strict" ? null : ALL_RUNNERS;
+      return assertBinding(source, imported, found.member, true);
     }
-    if (
-      (declaration.type === "ImportDefaultSpecifier" ||
-        declaration.type === "ImportNamespaceSpecifier") &&
-      NODE_ASSERT.has(source)
-    )
-      return declaration.type === "ImportNamespaceSpecifier" && !member ? null : ALL_RUNNERS;
+    if (declaration.type === "ImportDefaultSpecifier")
+      return assertBinding(source, null, found.member, true);
+    if (declaration.type === "ImportNamespaceSpecifier")
+      return assertBinding(source, null, found.member, false);
     return null;
   }
   if (
@@ -201,15 +329,17 @@ function runnersFor(
   const { id, init } = declaration;
   if (id.type === "Identifier") {
     const module = requested(init);
-    if (module !== null && NODE_ASSERT.has(module)) return ALL_RUNNERS;
+    if (module !== null) return assertBinding(module, null, found.member, true);
     if (
       init?.type === "MemberExpression" &&
       !init.computed &&
-      init.property.type === "Identifier" &&
-      init.property.name === "assert" &&
-      requested(init.object) === "chai"
-    )
-      return ALL_RUNNERS;
+      init.property.type === "Identifier"
+    ) {
+      const parentModule = requested(init.object);
+      return parentModule === null
+        ? null
+        : assertBinding(parentModule, init.property.name, found.member, true);
+    }
     return null;
   }
   if (id.type !== "ObjectPattern") return null;
@@ -227,32 +357,29 @@ function runnersFor(
     property.key.type !== "Identifier"
   )
     return null;
-  const key = property.key.name;
-  if (module === "chai") return key === "assert" ? ALL_RUNNERS : null;
-  if (!NODE_ASSERT.has(module) || NOT_ASSERTIONS.has(key)) return null;
-  return member && key !== "strict" ? null : ALL_RUNNERS;
+  return assertBinding(module, property.key.name, found.member, true);
 }
 
-function pureRemoval(
-  base: RemovalSide,
-  head: RemovalSide,
-  baseBody: Node,
-  headBody: Node,
-): { removed: Node[]; calls: number } | null {
-  const before = statements(base, baseBody);
-  const after = statements(head, headBody);
-  if (!before || !after || before.length <= after.length) return null;
-  if (before.some((statement) => statement.node.type === "ReturnStatement")) return null;
-  const removed: { node: Node; tokens: string[] }[] = [];
+function exits(body: Node): boolean {
+  for (const node of nodes(body, true))
+    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+  return false;
+}
+
+function pureRemoval(baseBody: Node, headBody: Node): { removed: Node[]; calls: number } | null {
+  if (baseBody.type !== "BlockStatement" || headBody.type !== "BlockStatement") return null;
+  if (shape(baseBody.directives) !== shape(headBody.directives) || exits(baseBody)) return null;
+  const before = baseBody.body.map((node) => ({ node, shape: shape(node) }));
+  const after = headBody.body.map((node) => shape(node));
+  if (before.length <= after.length) return null;
+  const removed: { node: Node; shape: string }[] = [];
   let index = 0;
   for (const statement of before) {
-    const next = after[index];
-    if (next && same(statement.tokens, next.tokens)) index++;
+    if (index < after.length && statement.shape === after[index]) index++;
     else removed.push(statement);
   }
   if (index !== after.length || removed.length === 0) return null;
-  if (removed.some((item) => after.some((kept) => same(item.tokens, kept.tokens)))) return null;
-  let calls = 0;
+  if (removed.some((item) => after.includes(item.shape))) return null;
   for (const item of removed) {
     const found = assertionCall(item.node);
     if (!found) return null;
@@ -264,9 +391,8 @@ function pureRemoval(
       return callee.type === "Identifier" && callee.name === found.root;
     }).length;
     if (count !== 1) return null;
-    calls += count;
   }
-  return { removed: removed.map((item) => item.node), calls };
+  return { removed: removed.map((item) => item.node), calls: removed.length };
 }
 
 export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Node, Removal> | null {
@@ -276,27 +402,19 @@ export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Nod
     !before ||
     !after ||
     before.bodies.length !== after.bodies.length ||
-    !same(before.tokens, after.tokens)
+    before.shape !== after.shape
   )
     return null;
   const candidates: { baseBody: Node; headBody: Node; removed: Node[]; calls: number }[] = [];
   for (const [index, baseBody] of before.bodies.entries()) {
     const headBody = after.bodies[index] as Node;
-    if (
-      same(
-        text(base, baseBody.start ?? 0, baseBody.end ?? 0),
-        text(head, headBody.start ?? 0, headBody.end ?? 0),
-      )
-    )
-      continue;
-    const removal = pureRemoval(base, head, baseBody, headBody);
+    if (shape(baseBody) === shape(headBody)) continue;
+    const removal = pureRemoval(baseBody, headBody);
     if (!removal) return null;
     candidates.push({ baseBody, headBody, ...removal });
   }
   if (candidates.length === 0) return null;
-  const wanted = new Map(
-    candidates.flatMap((candidate) => candidate.removed.map((node) => [node, candidate] as const)),
-  );
+  const wanted = new Set(candidates.flatMap((candidate) => candidate.removed));
   const runners = new Map<Node, RemovalRunner[] | null>();
   traverse({ type: "File", program: base.program } as Node, {
     enter(path) {
@@ -323,7 +441,17 @@ export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Nod
   return result;
 }
 
-export function importSpecifiers(program: Node): string[] {
+const LOADERS =
+  /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/;
+
+function literal(node: Node | undefined): string | null {
+  if (node?.type === "StringLiteral") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
+    return node.quasis[0]?.value.cooked ?? null;
+  return null;
+}
+
+export function importSpecifiers(program: Node): string[] | null {
   const found = new Set<string>();
   for (const node of nodes(program)) {
     if (
@@ -333,9 +461,11 @@ export function importSpecifiers(program: Node): string[] {
       node.source
     )
       found.add(node.source.value);
-    else if (node.type === "ImportExpression" && node.source.type === "StringLiteral")
-      found.add(node.source.value);
-    else if (node.type === "CallExpression" && node.arguments[0]?.type === "StringLiteral") {
+    else if (node.type === "ImportExpression") {
+      const value = literal(node.source);
+      if (value === null) return null;
+      found.add(value);
+    } else if (node.type === "CallExpression") {
       const { callee } = node;
       const name =
         callee.type === "Identifier"
@@ -347,13 +477,10 @@ export function importSpecifiers(program: Node): string[] {
                 callee.property.type === "Identifier"
               ? callee.property.name
               : null;
-      if (
-        name &&
-        /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/.test(
-          name,
-        )
-      )
-        found.add(node.arguments[0].value);
+      if (!name || !LOADERS.test(name)) continue;
+      const value = literal(node.arguments[0]);
+      if (value === null) return null;
+      found.add(value);
     }
   }
   return [...found];
@@ -392,7 +519,10 @@ export function assertionSites(program: Node, tokens: RemovalSide["tokens"]): st
         callee = callee.callee;
       else break;
     }
-    if (hit || (callee.type === "Identifier" && HOOKS.has(callee.name)))
+    if (
+      hit ||
+      (callee.type === "Identifier" && (HOOKS.has(callee.name) || NODE_ASSERTIONS.has(callee.name)))
+    )
       sites.push(tokenText(tokens, node.start ?? 0, node.end ?? 0).join(" "));
   }
   return sites;

@@ -270,6 +270,7 @@ function select() {
       files,
       options,
       exit: Boolean(values.get("exit")),
+      requires: args.require ?? [],
     }),
   );
 }

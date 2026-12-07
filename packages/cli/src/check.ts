@@ -64,7 +64,7 @@ const classifications = new Map(input.classifications);
 try {
   const losses = [];
   const removals = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals, input.setupFiles);
   process.stdout.write(JSON.stringify({ findings, losses, removals }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
@@ -79,6 +79,7 @@ function javascriptWeakening(
   workingTree: boolean,
   budget?: RunBudget,
   runnerIdentity?: CensusResult["runnerIdentity"],
+  setupFiles?: CensusResult["setupFiles"],
 ): {
   findings: ReturnType<typeof jsWeakening>;
   losses: AssertionLossProof[];
@@ -98,6 +99,7 @@ function javascriptWeakening(
       losses,
       runnerIdentity,
       removals,
+      setupFiles,
     ),
     losses,
     removals,
@@ -140,6 +142,7 @@ function javascriptWeakening(
         budgetModule: new URL("../dist/budget.js", import.meta.url).href,
         deadline: String(budget.deadline),
         runnerIdentity,
+        setupFiles,
         classifications: paths.map((path) => [path, classify(path)]),
       }),
       maxBuffer: 1 << 28,
@@ -386,6 +389,7 @@ export function runCheck(options: CheckOptions): Verdict {
         options.head === undefined,
         budget,
         census?.runnerIdentity,
+        census?.setupFiles,
       );
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;

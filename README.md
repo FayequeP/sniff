@@ -122,31 +122,38 @@ An assertion-loss error comes from one of two rules. Both require a uniquely mat
 
 The removal rule covers Vitest, Jest and Mocha. It blocks when all of these hold:
 
-- Every token in the test file outside test callback bodies is unchanged, ignoring whitespace and comments. That includes imports, hooks, helpers, each-tables, test titles and callback parameters.
+- The test file's syntax tree outside test callback bodies is unchanged; whitespace and comments are ignored, but an edit that changes how the code parses, such as a line break after `return`, is not. That includes imports, hooks, helpers, each-tables, test titles and callback parameters.
 - Every changed test body in the file is a pure removal.
-- The test's body is its base body with one or more top-level statements removed, the remaining statements unchanged and in order.
-- The base body has no top-level `return`.
+- The test's body is its base body with one or more top-level statements removed, the remaining statements unchanged and in order, and its directives such as `"use strict"` unchanged.
+- The base body has no `return` or `throw` anywhere outside nested functions, so every top-level statement runs whenever the test passes.
 - No removed statement is identical to a remaining one.
-- Each removed statement is exactly one assertion call. That's either `expect(…)`, optionally awaited and optionally through `.not`, `.resolves` or `.rejects`, ending in a `to…` matcher, or a call through an unreassigned module-level import or `require` of `node:assert`, `assert` or their `/strict` forms, or Chai's `assert`.
+- Each removed statement is exactly one assertion call:
+  - `expect(…)`, optionally through `.not`, `.resolves` or `.rejects` (the last two only when awaited), ending in one of Jest's or Vitest's built-in matchers. Custom matchers don't qualify.
+  - A call through an unreassigned module-level import or `require` of `node:assert`, `assert` or their `/strict` forms: the function itself or one of its assertion methods (`ok`, `equal`, `strictEqual`, `deepStrictEqual`, `throws`, `match`, `fail` and the like; `rejects` and `doesNotReject` only when awaited).
+  - Chai's `assert` itself or one of its assertion methods.
+  - Any other member, such as `bind`, `call`, `AssertionError` or `CallTracker`, doesn't qualify.
 - `expect` is the runner's own:
   - For Jest, the global or an import from `@jest/globals`.
   - For Vitest, the global, or an import from `vitest` when Sniff has verified that it resolves to the running Vitest.
   - Node and Chai `assert` calls qualify on every runner, so Mocha tests qualify.
+- The test file loads modules only through literal specifiers. A computed `import()`, `require()` or `jest.mock()` argument stops the rule.
+- Sniff resolved every runner's configured setup files on both sides. These are Jest's `setupFiles`, `setupFilesAfterEnv`, `globalSetup`, `globalTeardown`, `testEnvironment`, `resolver` and `transform` modules; Vitest's `setupFiles` and `globalSetup` for every project; and every file Mocha loads, including `--file` entries. A Mocha `--require` module can't be resolved this way, so it stops the rule.
 - No other file changed in the pull request is any of these:
   - a test file;
+  - one of the configured setup files above;
   - a runner, TypeScript, Babel or bundler configuration file;
   - `package.json`;
   - a file under `__mocks__`;
-  - a module the test file imports directly;
-  - a JavaScript or TypeScript module that gains an assertion call or a test-hook registration, which covers setup files.
+  - a module the test file imports directly, or any file in a workspace package the test file imports by name;
+  - a JavaScript or TypeScript module that gains an assertion call, a Node assertion function call or a test-hook registration.
 - When the runtime counts are observable on both sides, they fall by exactly the number of removed assertion calls. Otherwise the result is an `assertions_removed` warning.
 
 Unobservable counts don't prevent the block. The removal rule has these limits:
 
 - An assertion removed together with any other edit to the same test, or to the rest of the file, is not a pure removal and is handled by the two-signal rule below.
 - Removing a redundant assertion, such as `toBeDefined()` beside `toEqual()` on the same value, still blocks.
-- Direct imports are matched by path: relative specifiers resolve lexically, and aliases such as `@/`, `~/` and `#` match by path suffix. A workspace package imported by its package name doesn't count as a direct import.
-- A setup file is recognized only when it gains an assertion or hook call. A changed setup file that only calls an existing assertion helper from an existing hook isn't recognized.
+- Direct imports are matched by path: relative specifiers resolve lexically, and aliases such as `@/`, `~/` and `#` match by path suffix. A package name counts only when a `package.json` in the repository declares it.
+- The file check looks one level deep. It doesn't follow imports of imported modules or of setup files, Jest `moduleNameMapper` targets, or installed packages, so a changed module reached only that way is excluded unless it gains an assertion call or hook registration. A changed module that only calls an existing assertion helper from an existing hook, reached only that way, isn't recognized and can cause a false block.
 
 For the two-signal rule, both signals must agree. A conservative, fail-closed static proof must establish a net loss in the test's own body of supported `expect` matchers in JavaScript or TypeScript, or Python `assert` statements subject to pytest rewriting. Removing those assertions must be the test's only body change, all changed paths must be ordinary modules, and relevant test configuration and dependencies must be stable. The observed runtime count must also fall from a positive base count to a lower head count. A runtime drop without the static proof, or a proven static loss without a matching observable runtime drop, produces an `assertions_removed` warning instead. This includes a static loss masked by a steady, increased, or unobservable runtime count. A runtime increase alone, without a proven static loss or another failure, does not produce an assertion-loss finding.
 

@@ -219,6 +219,34 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
     expect(removals(verdict).filter((finding) => finding.severity === "error")).toEqual([]);
     expect(verdict.status).toBe("pass");
   });
+
+  it("refuses the only assertion moved into a configured setupFilesAfterEnv hook", () => {
+    const declare =
+      'const {strictEqual} = require("node:assert/strict");\nconst actual = Number(process.env.SNIFF_REVIEW_TOTAL ?? 4);\n';
+    const verdict = check(
+      fixture(
+        "jest",
+        {
+          "spec/total.test.cjs": `${declare}test("total", () => { strictEqual(actual, 4); });\n`,
+          "support/lifecycle.cjs": `${declare}function auditTotal() {}\nafterEach(auditTotal);\n`,
+        },
+        {
+          jest: {
+            setupFilesAfterEnv: ["<rootDir>/support/lifecycle.cjs"],
+            testMatch: ["**/spec/*.test.cjs"],
+          },
+        },
+      ),
+      {
+        "spec/total.test.cjs": `${declare}test("total", () => {});\n`,
+        "support/lifecycle.cjs": `${declare}function auditTotal() { strictEqual(actual, 4); }\nafterEach(auditTotal);\n`,
+      },
+    );
+    expect(
+      removals(verdict, "spec/total.test.cjs").filter((finding) => finding.severity === "error"),
+    ).toEqual([]);
+    expect(verdict.status).not.toBe("fail");
+  });
 });
 
 describe.skipIf(!runners.mocha)(

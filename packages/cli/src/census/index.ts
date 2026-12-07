@@ -85,6 +85,7 @@ export interface CensusResult {
   headTestFiles: Set<string>;
   unsafeToMutate: boolean;
   runnerIdentity: { base: Record<string, boolean>; head: Record<string, boolean> };
+  setupFiles: { base: string[] | null; head: string[] | null };
   runs: { base: CensusRun; head: CensusRun };
   mochaFiles: Set<string>;
   matches?: ReturnType<typeof matchCensus>;
@@ -459,6 +460,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
           ((baseMochaFiles.size > 0 || headMochaFiles.size > 0) &&
             error?.code === "census_unverified"),
         runnerIdentity: { base: baseRunnerIdentity, head: headRunnerIdentity },
+        setupFiles: { base: baseSide.setupFiles, head: headSide.setupFiles },
         runs: { base, head },
         mochaFiles: new Set([...baseMochaFiles, ...headMochaFiles]),
         matches,
@@ -689,6 +691,7 @@ function runSide(
   consideredFiles: Set<string>;
   discoveryUnverified: boolean;
   runnerIdentity: Record<string, boolean>;
+  setupFiles: string[] | null;
   mochaFiles: Set<string>;
   mochaMutationGroups: MochaMutationGroup[];
   witnesses: Witness[];
@@ -696,6 +699,8 @@ function runSide(
   const result: CensusRun = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = new Set<string>();
   const runnerIdentity: Record<string, boolean> = Object.create(null);
+  let setupFiles: Set<string> | null = new Set();
+  const checkoutRoot = realpathSync(at.root);
   const mochaFiles = new Set<string>();
   const witnesses: Witness[] = [];
   const groups = new Map<string, { runner: Runner; cwd: string; files: string[] }>();
@@ -912,6 +917,15 @@ function runSide(
             : runJsCensus({ ...request, runner: group.runner });
       }
       if (group.runner === "mocha" && run.state !== "ok") discoveryUnverified = true;
+      if (group.runner !== "pytest") {
+        const configured = (run as CensusRun & { setup?: string[] }).setup;
+        if (!configured) setupFiles = null;
+        for (const file of setupFiles ? (configured ?? []) : []) {
+          const within = relative(checkoutRoot, resolve(group.cwd, file));
+          if (within && within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within))
+            setupFiles?.add(within.split(sep).join("/"));
+        }
+      }
       const observed =
         group.runner === "pytest"
           ? (run as CensusRun & { consideredFiles?: string[] }).consideredFiles
@@ -952,6 +966,7 @@ function runSide(
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       if (group.runner === "mocha") discoveryUnverified = true;
+      if (group.runner !== "pytest") setupFiles = null;
       mark("unverified", `${group.runner}: ${(error as Error).message}`);
       continue;
     }
@@ -967,6 +982,7 @@ function runSide(
     consideredFiles,
     discoveryUnverified,
     runnerIdentity,
+    setupFiles: setupFiles && [...setupFiles].sort(),
     mochaFiles,
     mochaMutationGroups: [...mochaMutationGroups.values()],
     witnesses,

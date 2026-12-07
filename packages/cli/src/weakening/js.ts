@@ -383,6 +383,7 @@ export function jsWeakening(
     head: Readonly<Record<string, boolean>>;
   },
   removals?: AssertionRemovalProof[],
+  setupFiles?: { base: readonly string[] | null; head: readonly string[] | null },
 ): WeakeningFinding[] {
   budget?.check();
   const gitBudget = supervisedGroup ? undefined : budget;
@@ -1019,8 +1020,23 @@ export function jsWeakening(
     return assertionSitesCache.get(key) ?? true;
   };
   const withoutExtension = (path: string) => path.replace(/\.(?:[cm]?[jt]sx?|json)$/, "");
-  const removalScope = (path: string, basePath: string, specifiers: readonly string[]) => {
-    const targets = specifiers.flatMap((specifier) => {
+  const removalScope = (path: string, basePath: string, specifiers: readonly string[] | null) => {
+    if (setupFiles && (!setupFiles.base || !setupFiles.head)) return false;
+    const setup = new Set([...(setupFiles?.base ?? []), ...(setupFiles?.head ?? [])]);
+    const workspaces = (specifiers ?? []).flatMap((specifier) => {
+      if (specifier.startsWith(".") || specifier.startsWith("node:") || isBuiltin(specifier))
+        return [];
+      const name = specifier
+        .split("/")
+        .slice(0, specifier.startsWith("@") ? 2 : 1)
+        .join("/");
+      return (["base", "head"] as const).flatMap((side) =>
+        metadata(side)
+          .manifests.filter(({ data }) => data.name === name)
+          .map(({ directory }) => directory),
+      );
+    });
+    const targets = (specifiers ?? []).flatMap((specifier) => {
       if (specifier.startsWith("node:") || isBuiltin(specifier)) return [];
       if (specifier.startsWith("."))
         return [basePath, path].map((from) => ({
@@ -1060,7 +1076,19 @@ export function jsWeakening(
     return diff.files.every((file) => {
       const paths = [file.path, ...(file.oldPath ? [file.oldPath] : [])];
       if (paths.includes(path) || paths.includes(basePath)) return true;
-      if (paths.some((candidate) => testRelated(candidate) || imported(candidate))) return false;
+      if (
+        paths.some(
+          (candidate) =>
+            setup.has(candidate) ||
+            testRelated(candidate) ||
+            imported(candidate) ||
+            (specifiers === null && MODULE_FILE.test(candidate)) ||
+            workspaces.some(
+              (directory) => directory === "." || candidate.startsWith(`${directory}/`),
+            ),
+        )
+      )
+        return false;
       return !paths.some((candidate) => MODULE_FILE.test(candidate)) || !gainsAssertions(file);
     });
   };
@@ -1099,7 +1127,7 @@ function isLocalSpecifier(specifier: string): boolean {
 export interface RemovalOptions {
   proofs: AssertionRemovalProof[];
   vitest: (path: string, side: "base" | "head") => boolean;
-  scope: (path: string, basePath: string, specifiers: readonly string[]) => boolean;
+  scope: (path: string, basePath: string, specifiers: readonly string[] | null) => boolean;
 }
 
 export function analyzeJsTests(

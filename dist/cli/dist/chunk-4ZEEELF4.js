@@ -4426,13 +4426,13 @@ function assertValueType(type) {
   validate4.type = type;
   return validate4;
 }
-function assertShape(shape) {
-  const keys2 = Object.keys(shape);
+function assertShape(shape2) {
+  const keys2 = Object.keys(shape2);
   function validate4(node, key, val) {
     const errors = [];
     for (const property of keys2) {
       try {
-        validateField(node, property, val[property], shape[property]);
+        validateField(node, property, val[property], shape2[property]);
       } catch (error) {
         if (error instanceof TypeError) {
           errors.push(error.message);
@@ -4446,7 +4446,7 @@ function assertShape(shape) {
 ${errors.join("\n")}`);
     }
   }
-  validate4.shapeOf = shape;
+  validate4.shapeOf = shape2;
   return validate4;
 }
 function assertOptionalChainStart() {
@@ -7419,13 +7419,13 @@ defineType("TSLiteralType", {
       validate: (function() {
         const unaryExpression3 = assertNodeType("NumericLiteral", "BigIntLiteral");
         const unaryOperator = assertOneOf("-");
-        const literal = assertNodeType("NumericLiteral", "StringLiteral", "BooleanLiteral", "BigIntLiteral", "TemplateLiteral");
+        const literal2 = assertNodeType("NumericLiteral", "StringLiteral", "BooleanLiteral", "BigIntLiteral", "TemplateLiteral");
         const validator = combine(function validator2(parent, key, node) {
           if (is("UnaryExpression", node)) {
             unaryOperator(node, "operator", node.operator);
             unaryExpression3(node, "argument", node.argument);
           } else {
-            literal(parent, key, node);
+            literal2(parent, key, node);
           }
         }, {
           oneOfNodeTypes: ["NumericLiteral", "StringLiteral", "BooleanLiteral", "BigIntLiteral", "TemplateLiteral", "UnaryExpression"]
@@ -10057,13 +10057,13 @@ function tsTemplateLiteralType(quasis, types) {
   validate(defs2.types, node, "types", types, 1);
   return node;
 }
-function tsLiteralType(literal) {
+function tsLiteralType(literal2) {
   const node = {
     type: "TSLiteralType",
-    literal
+    literal: literal2
   };
   const defs2 = NODE_FIELDS.TSLiteralType;
-  validate(defs2.literal, node, "literal", literal, 1);
+  validate(defs2.literal, node, "literal", literal2, 1);
   return node;
 }
 function tsClassImplements(expression2, typeArguments = null) {
@@ -19423,8 +19423,8 @@ var getTokenType = function(token) {
       return "uncolored";
   }
 };
-function* tokenize(text2) {
-  for (const token of js_tokens_default(text2, {
+function* tokenize(text) {
+  for (const token of js_tokens_default(text, {
     jsx: true
   })) {
     switch (token.type) {
@@ -19470,13 +19470,13 @@ function* tokenize(text2) {
     }
   }
 }
-function highlight(text2) {
-  if (text2 === "") return "";
+function highlight(text) {
+  if (text === "") return "";
   let highlighted = "";
   for (const {
     type,
     value
-  } of tokenize(text2)) {
+  } of tokenize(text)) {
     if (type in defs) {
       highlighted += value.split(NEWLINE2).map((str) => defs[type](str)).join("\n");
     } else {
@@ -23336,25 +23336,25 @@ function ensureBlock2() {
   if (body.isBlockStatement()) {
     return bodyNode;
   }
-  const statements3 = [];
+  const statements2 = [];
   let stringPath = "body";
   let key;
   let listKey;
   if (body.isStatement()) {
     listKey = "body";
     key = 0;
-    statements3.push(body.node);
+    statements2.push(body.node);
   } else {
     stringPath += ".body.0";
     if (this.isFunction()) {
       key = "argument";
-      statements3.push(returnStatement2(body.node));
+      statements2.push(returnStatement2(body.node));
     } else {
       key = "expression";
-      statements3.push(expressionStatement3(body.node));
+      statements2.push(expressionStatement3(body.node));
     }
   }
-  this.node.body = blockStatement3(statements3);
+  this.node.body = blockStatement3(statements2);
   const parentPath = this.get(stringPath);
   setup.call(body, parentPath, listKey ? parentPath.node[listKey] : parentPath.node, listKey, key);
   return this.node;
@@ -25041,25 +25041,143 @@ var SKIPPED = /* @__PURE__ */ new Set([
   "loc",
   "start",
   "end",
+  "range",
   "extra",
   "leadingComments",
   "trailingComments",
-  "innerComments"
+  "innerComments",
+  "comments",
+  "tokens"
 ]);
-var MATCHER = /^to[A-Z]\w*$/;
+var EXPECT_MATCHERS = /* @__PURE__ */ new Set([
+  "toBe",
+  "toEqual",
+  "toStrictEqual",
+  "toBeTruthy",
+  "toBeFalsy",
+  "toBeNull",
+  "toBeUndefined",
+  "toBeDefined",
+  "toBeNaN",
+  "toBeCloseTo",
+  "toBeGreaterThan",
+  "toBeGreaterThanOrEqual",
+  "toBeLessThan",
+  "toBeLessThanOrEqual",
+  "toBeInstanceOf",
+  "toBeTypeOf",
+  "toBeOneOf",
+  "toContain",
+  "toContainEqual",
+  "toHaveLength",
+  "toHaveProperty",
+  "toMatch",
+  "toMatchObject",
+  "toMatchSnapshot",
+  "toMatchInlineSnapshot",
+  "toMatchFileSnapshot",
+  "toSatisfy",
+  "toThrow",
+  "toThrowError",
+  "toThrowErrorMatchingSnapshot",
+  "toThrowErrorMatchingInlineSnapshot",
+  "toHaveBeenCalled",
+  "toHaveBeenCalledOnce",
+  "toHaveBeenCalledTimes",
+  "toHaveBeenCalledWith",
+  "toHaveBeenCalledExactlyOnceWith",
+  "toHaveBeenLastCalledWith",
+  "toHaveBeenNthCalledWith",
+  "toHaveBeenCalledBefore",
+  "toHaveBeenCalledAfter",
+  "toHaveReturned",
+  "toHaveReturnedTimes",
+  "toHaveReturnedWith",
+  "toHaveLastReturnedWith",
+  "toHaveNthReturnedWith",
+  "toHaveResolved",
+  "toHaveResolvedTimes",
+  "toHaveResolvedWith",
+  "toHaveLastResolvedWith",
+  "toHaveNthResolvedWith",
+  "toBeCalled",
+  "toBeCalledTimes",
+  "toBeCalledWith",
+  "lastCalledWith",
+  "nthCalledWith",
+  "toReturn",
+  "toReturnTimes",
+  "toReturnWith",
+  "lastReturnedWith",
+  "nthReturnedWith"
+]);
+var NODE_ASSERTIONS = /* @__PURE__ */ new Set([
+  "ok",
+  "equal",
+  "notEqual",
+  "deepEqual",
+  "notDeepEqual",
+  "strictEqual",
+  "notStrictEqual",
+  "deepStrictEqual",
+  "notDeepStrictEqual",
+  "partialDeepStrictEqual",
+  "throws",
+  "doesNotThrow",
+  "rejects",
+  "doesNotReject",
+  "match",
+  "doesNotMatch",
+  "ifError",
+  "fail"
+]);
+var CHAI_ASSERTIONS = new Set(
+  `fail isOk ok isNotOk notOk equal notEqual strictEqual notStrictEqual deepEqual deepStrictEqual
+  notDeepEqual isAbove isAtLeast isBelow isAtMost isTrue isNotTrue isFalse isNotFalse isNull isNotNull
+  isNaN isNotNaN exists notExists isUndefined isDefined isFunction isNotFunction isObject isNotObject
+  isArray isNotArray isString isNotString isNumber isNotNumber isFinite isBoolean isNotBoolean typeOf
+  notTypeOf instanceOf notInstanceOf include notInclude deepInclude notDeepInclude nestedInclude
+  notNestedInclude deepNestedInclude notDeepNestedInclude ownInclude notOwnInclude deepOwnInclude
+  notDeepOwnInclude match notMatch property notProperty propertyVal notPropertyVal deepPropertyVal
+  notDeepPropertyVal nestedProperty notNestedProperty nestedPropertyVal notNestedPropertyVal
+  deepNestedPropertyVal notDeepNestedPropertyVal lengthOf hasAnyKeys hasAllKeys containsAllKeys
+  doesNotHaveAnyKeys doesNotHaveAllKeys hasAnyDeepKeys hasAllDeepKeys containsAllDeepKeys
+  doesNotHaveAnyDeepKeys doesNotHaveAllDeepKeys throws throw Throw doesNotThrow operator closeTo
+  approximately sameMembers notSameMembers sameDeepMembers notSameDeepMembers sameOrderedMembers
+  notSameOrderedMembers sameDeepOrderedMembers notSameDeepOrderedMembers includeMembers
+  notIncludeMembers includeDeepMembers notIncludeDeepMembers includeOrderedMembers
+  notIncludeOrderedMembers includeDeepOrderedMembers notIncludeDeepOrderedMembers oneOf ifError
+  isExtensible isNotExtensible isSealed isNotSealed isFrozen isNotFrozen isEmpty isNotEmpty`.split(
+    /\s+/
+  )
+);
+var ASYNC_ASSERTIONS = /* @__PURE__ */ new Set(["rejects", "doesNotReject"]);
 var EXPECT_CHAIN = /* @__PURE__ */ new Set(["not", "resolves", "rejects"]);
 var NODE_ASSERT = /* @__PURE__ */ new Set(["assert", "node:assert", "assert/strict", "node:assert/strict"]);
-var NOT_ASSERTIONS = /* @__PURE__ */ new Set(["AssertionError", "CallTracker"]);
 var ALL_RUNNERS = ["vitest", "jest", "mocha"];
-function* nodes(node) {
+var FUNCTIONS = /* @__PURE__ */ new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod"
+]);
+function* nodes(node, skipFunctions = false) {
   yield node;
   for (const [key, value] of Object.entries(node)) {
     if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
     for (const item of Array.isArray(value) ? value : [value]) {
-      if (item && typeof item === "object" && typeof item.type === "string")
-        yield* nodes(item);
+      if (item && typeof item === "object" && typeof item.type === "string" && !(skipFunctions && FUNCTIONS.has(item.type)))
+        yield* nodes(item, skipFunctions);
     }
   }
+}
+function shape(value, holes) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "u";
+  if (holes?.has(value)) return "#";
+  if (Array.isArray(value)) return `[${value.map((item) => shape(item, holes)).join(",")}]`;
+  return `{${Object.keys(value).filter((key) => !SKIPPED.has(key)).sort().map((key) => `${key}:${shape(value[key], holes)}`).join(",")}}`;
 }
 function tokenText(tokens, start, end) {
   let low = 0;
@@ -25077,8 +25195,6 @@ function tokenText(tokens, start, end) {
   }
   return result;
 }
-var text = (side, start, end) => tokenText(side.tokens, start, end);
-var same = (a, b2) => a.length === b2.length && a.every((value, index3) => value === b2[index3]);
 function outside(side) {
   const bodies = [...side.bodies].sort((a, b2) => (a.start ?? 0) - (b2.start ?? 0));
   for (const [index3, body] of bodies.entries()) {
@@ -25086,50 +25202,51 @@ function outside(side) {
     const next = bodies[index3 + 1];
     if (next && (next.start ?? 0) < body.end) return null;
   }
-  const tokens = [];
-  let current = 0;
-  for (const token of side.tokens) {
-    while (current < bodies.length && token.start >= (bodies[current].end ?? 0))
-      current++;
-    const body = bodies[current];
-    if (body && token.start >= (body.start ?? 0) && token.end <= (body.end ?? 0)) continue;
-    tokens.push(token.text);
-  }
-  return { tokens, bodies };
-}
-function statements2(side, body) {
-  if (body.type !== "BlockStatement") return null;
-  return body.body.map((node) => ({ node, tokens: text(side, node.start ?? 0, node.end ?? 0) }));
+  return { shape: shape(side.program, side.bodies), bodies };
 }
 function assertionCall(statement2) {
   if (statement2.type !== "ExpressionStatement") return null;
-  const expression2 = statement2.expression.type === "AwaitExpression" ? statement2.expression.argument : statement2.expression;
+  const awaited = statement2.expression.type === "AwaitExpression";
+  const expression2 = awaited ? statement2.expression.argument : statement2.expression;
   if (expression2.type !== "CallExpression") return null;
   const { callee } = expression2;
-  if (callee.type === "Identifier") return { root: callee.name, call: expression2, kind: "assert" };
+  if (callee.type === "Identifier")
+    return { root: callee.name, call: expression2, kind: "assert", member: null };
   if (callee.type !== "MemberExpression" || callee.computed || callee.property.type !== "Identifier")
     return null;
-  let object = callee.object;
-  if (MATCHER.test(callee.property.name)) {
-    while (object.type === "MemberExpression" && !object.computed && object.property.type === "Identifier" && EXPECT_CHAIN.has(object.property.name))
+  const name = callee.property.name;
+  if (EXPECT_MATCHERS.has(name)) {
+    let object = callee.object;
+    let asynchronous = false;
+    while (object.type === "MemberExpression" && !object.computed && object.property.type === "Identifier" && EXPECT_CHAIN.has(object.property.name)) {
+      if (object.property.name !== "not") asynchronous = true;
       object = object.object;
+    }
     if (object.type === "CallExpression" && object.callee.type === "Identifier" && object.callee.name === "expect")
-      return { root: "expect", call: expression2, kind: "expect" };
+      return asynchronous && !awaited ? null : { root: "expect", call: expression2, kind: "expect", member: null };
   }
-  if (callee.object.type === "Identifier" && !NOT_ASSERTIONS.has(callee.property.name))
-    return { root: callee.object.name, call: expression2, kind: "assert" };
-  return null;
+  if (callee.object.type !== "Identifier") return null;
+  if (ASYNC_ASSERTIONS.has(name) && !awaited) return null;
+  return { root: callee.object.name, call: expression2, kind: "assert", member: name };
 }
 function requested(node) {
   if (node?.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral")
     return node.arguments[0].value;
   return null;
 }
+function assertBinding(module, imported, member, callable) {
+  if (module === "chai") {
+    if (imported !== "assert") return null;
+    return member === null || CHAI_ASSERTIONS.has(member) ? ALL_RUNNERS : null;
+  }
+  if (!NODE_ASSERT.has(module)) return null;
+  if (imported === null || imported === "strict" || imported === "default")
+    return member === null ? callable ? ALL_RUNNERS : null : NODE_ASSERTIONS.has(member) ? ALL_RUNNERS : null;
+  return member === null && NODE_ASSERTIONS.has(imported) ? ALL_RUNNERS : null;
+}
 function runnersFor(path, found2, base, head) {
   const binding = path.scope.getBinding(found2.root);
-  if (!binding) {
-    return found2.kind === "expect" ? ["jest", "vitest"] : null;
-  }
+  if (!binding) return found2.kind === "expect" ? ["jest", "vitest"] : null;
   if (binding.constantViolations.length > 0 || binding.scope.path.type !== "Program") return null;
   const declaration = binding.path.node;
   const parent = binding.path.parent;
@@ -25140,18 +25257,18 @@ function runnersFor(path, found2, base, head) {
     if (parent.source.value === "vitest" && base.vitest && head.vitest) return ["vitest"];
     return null;
   }
-  const member = found2.call.callee.type === "MemberExpression";
-  if (binding.kind === "module" && parent?.type === "ImportDeclaration" && parent.importKind !== "type") {
+  if (binding.kind === "module") {
+    if (parent?.type !== "ImportDeclaration" || parent.importKind === "type") return null;
     const source = parent.source.value;
     if (declaration.type === "ImportSpecifier") {
       if (declaration.importKind === "type") return null;
       const imported = declaration.imported.type === "Identifier" ? declaration.imported.name : declaration.imported.value;
-      if (source === "chai") return imported === "assert" ? ALL_RUNNERS : null;
-      if (!NODE_ASSERT.has(source) || NOT_ASSERTIONS.has(imported)) return null;
-      return member && imported !== "strict" ? null : ALL_RUNNERS;
+      return assertBinding(source, imported, found2.member, true);
     }
-    if ((declaration.type === "ImportDefaultSpecifier" || declaration.type === "ImportNamespaceSpecifier") && NODE_ASSERT.has(source))
-      return declaration.type === "ImportNamespaceSpecifier" && !member ? null : ALL_RUNNERS;
+    if (declaration.type === "ImportDefaultSpecifier")
+      return assertBinding(source, null, found2.member, true);
+    if (declaration.type === "ImportNamespaceSpecifier")
+      return assertBinding(source, null, found2.member, false);
     return null;
   }
   if (!["const", "let", "var"].includes(binding.kind) || declaration.type !== "VariableDeclarator" || binding.scope.getBinding("require"))
@@ -25159,9 +25276,11 @@ function runnersFor(path, found2, base, head) {
   const { id, init } = declaration;
   if (id.type === "Identifier") {
     const module2 = requested(init);
-    if (module2 !== null && NODE_ASSERT.has(module2)) return ALL_RUNNERS;
-    if (init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier" && init.property.name === "assert" && requested(init.object) === "chai")
-      return ALL_RUNNERS;
+    if (module2 !== null) return assertBinding(module2, null, found2.member, true);
+    if (init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier") {
+      const parentModule = requested(init.object);
+      return parentModule === null ? null : assertBinding(parentModule, init.property.name, found2.member, true);
+    }
     return null;
   }
   if (id.type !== "ObjectPattern") return null;
@@ -25171,26 +25290,27 @@ function runnersFor(path, found2, base, head) {
   );
   if (module === null || property?.type !== "ObjectProperty" || property.computed || property.key.type !== "Identifier")
     return null;
-  const key = property.key.name;
-  if (module === "chai") return key === "assert" ? ALL_RUNNERS : null;
-  if (!NODE_ASSERT.has(module) || NOT_ASSERTIONS.has(key)) return null;
-  return member && key !== "strict" ? null : ALL_RUNNERS;
+  return assertBinding(module, property.key.name, found2.member, true);
 }
-function pureRemoval(base, head, baseBody, headBody) {
-  const before = statements2(base, baseBody);
-  const after = statements2(head, headBody);
-  if (!before || !after || before.length <= after.length) return null;
-  if (before.some((statement2) => statement2.node.type === "ReturnStatement")) return null;
+function exits(body) {
+  for (const node of nodes(body, true))
+    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+  return false;
+}
+function pureRemoval(baseBody, headBody) {
+  if (baseBody.type !== "BlockStatement" || headBody.type !== "BlockStatement") return null;
+  if (shape(baseBody.directives) !== shape(headBody.directives) || exits(baseBody)) return null;
+  const before = baseBody.body.map((node) => ({ node, shape: shape(node) }));
+  const after = headBody.body.map((node) => shape(node));
+  if (before.length <= after.length) return null;
   const removed = [];
   let index3 = 0;
   for (const statement2 of before) {
-    const next = after[index3];
-    if (next && same(statement2.tokens, next.tokens)) index3++;
+    if (index3 < after.length && statement2.shape === after[index3]) index3++;
     else removed.push(statement2);
   }
   if (index3 !== after.length || removed.length === 0) return null;
-  if (removed.some((item) => after.some((kept) => same(item.tokens, kept.tokens)))) return null;
-  let calls = 0;
+  if (removed.some((item) => after.includes(item.shape))) return null;
   for (const item of removed) {
     const found2 = assertionCall(item.node);
     if (!found2) return null;
@@ -25202,31 +25322,24 @@ function pureRemoval(base, head, baseBody, headBody) {
       return callee.type === "Identifier" && callee.name === found2.root;
     }).length;
     if (count !== 1) return null;
-    calls += count;
   }
-  return { removed: removed.map((item) => item.node), calls };
+  return { removed: removed.map((item) => item.node), calls: removed.length };
 }
 function removedAssertions(base, head) {
   const before = outside(base);
   const after = outside(head);
-  if (!before || !after || before.bodies.length !== after.bodies.length || !same(before.tokens, after.tokens))
+  if (!before || !after || before.bodies.length !== after.bodies.length || before.shape !== after.shape)
     return null;
   const candidates = [];
   for (const [index3, baseBody] of before.bodies.entries()) {
     const headBody = after.bodies[index3];
-    if (same(
-      text(base, baseBody.start ?? 0, baseBody.end ?? 0),
-      text(head, headBody.start ?? 0, headBody.end ?? 0)
-    ))
-      continue;
-    const removal = pureRemoval(base, head, baseBody, headBody);
+    if (shape(baseBody) === shape(headBody)) continue;
+    const removal = pureRemoval(baseBody, headBody);
     if (!removal) return null;
     candidates.push({ baseBody, headBody, ...removal });
   }
   if (candidates.length === 0) return null;
-  const wanted = new Map(
-    candidates.flatMap((candidate) => candidate.removed.map((node) => [node, candidate]))
-  );
+  const wanted = new Set(candidates.flatMap((candidate) => candidate.removed));
   const runners = /* @__PURE__ */ new Map();
   traverse3({ type: "File", program: base.program }, {
     enter(path) {
@@ -25252,20 +25365,29 @@ function removedAssertions(base, head) {
   }
   return result;
 }
+var LOADERS = /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/;
+function literal(node) {
+  if (node?.type === "StringLiteral") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
+    return node.quasis[0]?.value.cooked ?? null;
+  return null;
+}
 function importSpecifiers(program3) {
   const found2 = /* @__PURE__ */ new Set();
   for (const node of nodes(program3)) {
     if ((node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source)
       found2.add(node.source.value);
-    else if (node.type === "ImportExpression" && node.source.type === "StringLiteral")
-      found2.add(node.source.value);
-    else if (node.type === "CallExpression" && node.arguments[0]?.type === "StringLiteral") {
+    else if (node.type === "ImportExpression") {
+      const value = literal(node.source);
+      if (value === null) return null;
+      found2.add(value);
+    } else if (node.type === "CallExpression") {
       const { callee } = node;
       const name = callee.type === "Identifier" ? callee.name : callee.type === "Import" ? "import" : callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
-      if (name && /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/.test(
-        name
-      ))
-        found2.add(node.arguments[0].value);
+      if (!name || !LOADERS.test(name)) continue;
+      const value = literal(node.arguments[0]);
+      if (value === null) return null;
+      found2.add(value);
     }
   }
   return [...found2];
@@ -25297,7 +25419,7 @@ function assertionSites(program3, tokens) {
         callee = callee.callee;
       else break;
     }
-    if (hit || callee.type === "Identifier" && HOOKS.has(callee.name))
+    if (hit || callee.type === "Identifier" && (HOOKS.has(callee.name) || NODE_ASSERTIONS.has(callee.name)))
       sites.push(tokenText(tokens, node.start ?? 0, node.end ?? 0).join(" "));
   }
   return sites;
@@ -25448,7 +25570,7 @@ var CHAI_TERMINALS = /* @__PURE__ */ new Set([
   "exist",
   "NaN"
 ]);
-function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals) {
+function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals, setupFiles) {
   budget?.check();
   const gitBudget = supervisedGroup ? void 0 : budget;
   const isJsTest = (path) => {
@@ -25983,7 +26105,17 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   };
   const withoutExtension = (path) => path.replace(/\.(?:[cm]?[jt]sx?|json)$/, "");
   const removalScope = (path, basePath, specifiers) => {
-    const targets = specifiers.flatMap((specifier) => {
+    if (setupFiles && (!setupFiles.base || !setupFiles.head)) return false;
+    const setup2 = /* @__PURE__ */ new Set([...setupFiles?.base ?? [], ...setupFiles?.head ?? []]);
+    const workspaces = (specifiers ?? []).flatMap((specifier) => {
+      if (specifier.startsWith(".") || specifier.startsWith("node:") || isBuiltin(specifier))
+        return [];
+      const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+      return ["base", "head"].flatMap(
+        (side) => metadata(side).manifests.filter(({ data }) => data.name === name).map(({ directory }) => directory)
+      );
+    });
+    const targets = (specifiers ?? []).flatMap((specifier) => {
       if (specifier.startsWith("node:") || isBuiltin(specifier)) return [];
       if (specifier.startsWith("."))
         return [basePath, path].map((from) => ({
@@ -26007,7 +26139,12 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
     return diff.files.every((file2) => {
       const paths = [file2.path, ...file2.oldPath ? [file2.oldPath] : []];
       if (paths.includes(path) || paths.includes(basePath)) return true;
-      if (paths.some((candidate) => testRelated(candidate) || imported(candidate))) return false;
+      if (paths.some(
+        (candidate) => setup2.has(candidate) || testRelated(candidate) || imported(candidate) || specifiers === null && MODULE_FILE.test(candidate) || workspaces.some(
+          (directory) => directory === "." || candidate.startsWith(`${directory}/`)
+        )
+      ))
+        return false;
       return !paths.some((candidate) => MODULE_FILE.test(candidate)) || !gainsAssertions(file2);
     });
   };
@@ -26785,14 +26922,14 @@ function sameRowCallback(old, next) {
 function matchRewrites(removed, added) {
   const pairs = [];
   const used = /* @__PURE__ */ new Set();
-  for (const same2 of [
+  for (const same of [
     (old, renamed) => old.body !== null && old.body === renamed.body,
     sameRowCallback,
     (old, renamed) => !old.chain.at(-1)?.rowTitleUnknown && !renamed.chain.at(-1)?.rowTitleUnknown && old.title === renamed.title
   ]) {
     for (const old of removed) {
       const renamed = added.find(
-        (test) => !used.has(test) && !used.has(old) && (isDefinitelySkipped(old) || !isDefinitelySkipped(test)) && same2(old, test)
+        (test) => !used.has(test) && !used.has(old) && (isDefinitelySkipped(old) || !isDefinitelySkipped(test)) && same(old, test)
       );
       if (!renamed) continue;
       used.add(old).add(renamed);
@@ -27143,14 +27280,14 @@ function matcherLoosening(before, after, warnUnmatched) {
   );
   const setup2 = (counts) => {
     if (!counts.proofBody) return null;
-    const statements3 = [];
+    const statements2 = [];
     const visit = (node) => {
       if (counts.matchers.some((matcher) => matcher.node === node)) return;
       if (node.type === "VariableDeclaration" || node.type === "AssignmentExpression" || node.type === "UpdateExpression") {
         if (node.start == null || node.end == null) return;
         const start = node.start;
         const end = node.end;
-        statements3.push([
+        statements2.push([
           proofShape(node, /* @__PURE__ */ new Set()),
           counts.proofTokens.filter((token) => token.start >= start && token.end <= end).map((token) => token.text)
         ]);
@@ -27159,7 +27296,7 @@ function matcherLoosening(before, after, warnUnmatched) {
       for (const child of children(node)) visit(child);
     };
     visit(counts.proofBody);
-    return JSON.stringify(statements3);
+    return JSON.stringify(statements2);
   };
   if (warnUnmatched && strict.some((old) => after.matchers.some((next) => next.signature === old.signature)) && setup2(before) !== setup2(after))
     return "changed_setup";
@@ -27290,8 +27427,8 @@ function hasOwnMatcherLoss(before, after) {
     return false;
   const remaining = [...before.lossMatchers];
   for (const matcher of after.lossMatchers) {
-    const shape = proofShape(matcher, /* @__PURE__ */ new Set());
-    const index3 = remaining.findIndex((previous) => proofShape(previous, /* @__PURE__ */ new Set()) === shape);
+    const shape2 = proofShape(matcher, /* @__PURE__ */ new Set());
+    const index3 = remaining.findIndex((previous) => proofShape(previous, /* @__PURE__ */ new Set()) === shape2);
     if (index3 < 0) return false;
     remaining.splice(index3, 1);
   }
@@ -28063,7 +28200,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       ({ name, owner }) => runnerUses.has(name) && (owner?.type !== "FunctionDeclaration" || !owner.id || program3.type !== "Program" || !program3.body.includes(owner) || (references.get(owner.id.name) ?? 0) > 1)
     )
   };
-  const text2 = (node) => source.slice(node.start ?? 0, node.end ?? 0);
+  const text = (node) => source.slice(node.start ?? 0, node.end ?? 0);
   const executedSuiteCallbacks = /* @__PURE__ */ new WeakSet();
   const abrupt = (node, insideBreakable = false) => {
     if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod")
@@ -28113,8 +28250,8 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         visit(node.alternate, chain2, generated, true, guarded);
       }
       const direct = (branch) => {
-        const statements3 = branch.type === "BlockStatement" ? branch.body : [branch];
-        return statements3.length > 0 && statements3.every((statement2) => {
+        const statements2 = branch.type === "BlockStatement" ? branch.body : [branch];
+        return statements2.length > 0 && statements2.every((statement2) => {
           if (statement2.type !== "ExpressionStatement" || statement2.expression.type !== "CallExpression")
             return false;
           const api2 = resolveApi(
@@ -28168,7 +28305,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       }
       return;
     }
-    const name = titleText(title, text2);
+    const name = titleText(title, text);
     const id = [...chain2.map((block2) => block2.id), name].join(" \u203A ");
     let directCallee = node.callee;
     let indirectCallee = false;
@@ -28355,7 +28492,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
           title: rowName,
           line: block.line,
           callback: callback ?? null,
-          body: callback && row.value !== null ? JSON.stringify([text2(callback.body).replace(/\s+/g, " "), row.value]) : null,
+          body: callback && row.value !== null ? JSON.stringify([text(callback.body).replace(/\s+/g, " "), row.value]) : null,
           counts,
           chain: [...chain2, rowBlock],
           virtual: true,
@@ -28365,7 +28502,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
             template: id,
             title: name,
             block,
-            body: callback ? text2(callback.body).replace(/\s+/g, " ") : null
+            body: callback ? text(callback.body).replace(/\s+/g, " ") : null
           } : void 0
         });
       }
@@ -28428,7 +28565,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       title: name,
       line: block.line,
       callback: callback ?? null,
-      body: callback ? text2(callback.body).replace(/\s+/g, " ") : null,
+      body: callback ? text(callback.body).replace(/\s+/g, " ") : null,
       counts: testCounts(),
       chain: [...chain2, block],
       conditional
@@ -29554,12 +29691,12 @@ function resolveApi(callee, aliases, namespaces2, constants, mutations, shadowed
   let each = null;
   for (const { name: modifier, args: modifierArgs, table: tagged } of modifiers) {
     const [first] = modifierArgs ?? [];
-    const literal = first?.type === "BooleanLiteral" ? first.value : void 0;
+    const literal2 = first?.type === "BooleanLiteral" ? first.value : void 0;
     if (modifier === "skip" || modifier === "todo") {
       skip2 = `${name}.${modifier}`;
       skipMayRun = false;
     } else if (modifier === "skipIf" || modifier === "runIf") {
-      const shouldSkip = literal === void 0 ? void 0 : modifier === "skipIf" ? literal : !literal;
+      const shouldSkip = literal2 === void 0 ? void 0 : modifier === "skipIf" ? literal2 : !literal2;
       skip2 = shouldSkip === false ? null : `${name}.${modifier}`;
       skipMayRun = shouldSkip === void 0;
     }
@@ -29806,7 +29943,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
     table = stripType(value) ?? void 0;
   }
   if (!tagged && table?.type !== "ArrayExpression") return null;
-  const literal = (node) => {
+  const literal2 = (node) => {
     if (!node) return void 0;
     if (node.type === "StringLiteral" || node.type === "NumericLiteral" || node.type === "BooleanLiteral")
       return node.value;
@@ -29815,7 +29952,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
       return node.operator === "-" ? -node.argument.value : node.argument.value;
     }
     if (node.type === "ArrayExpression") {
-      const items = node.elements.map(literal);
+      const items = node.elements.map(literal2);
       return items.every((item) => item !== void 0) ? items : void 0;
     }
     if (node.type === "ObjectExpression") {
@@ -29823,7 +29960,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
       for (const property of node.properties) {
         if (property.type !== "ObjectProperty" || property.computed) return void 0;
         const key = property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null;
-        const value = literal(property.value);
+        const value = literal2(property.value);
         if (key === null || key === "__proto__" || value === void 0) return void 0;
         object[key] = value;
       }
@@ -29843,7 +29980,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
       const value = /* @__PURE__ */ Object.create(null);
       for (const [offset, key] of header.entries()) {
         const expression2 = tagged.expressions[i + offset];
-        const item = expression2 ? literal(expression2) : void 0;
+        const item = expression2 ? literal2(expression2) : void 0;
         if (item === void 0) return null;
         value[key] = item;
       }
@@ -29852,7 +29989,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
   } else if (table?.type === "ArrayExpression") {
     for (const row of table.elements) {
       if (!row || row.type === "SpreadElement") return null;
-      const value = literal(row);
+      const value = literal2(row);
       if (value === void 0) return null;
       rowValues.push(value);
     }
@@ -29977,12 +30114,12 @@ function literalTruthiness(node) {
   const result = literalValue(node);
   return result ? Boolean(result.value) : null;
 }
-function titleText(node, text2) {
+function titleText(node, text) {
   if (node.type === "StringLiteral") return node.value;
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? text2(node);
+    return node.quasis[0]?.value.cooked ?? text(node);
   }
-  return text2(node);
+  return text(node);
 }
 function measure(body, context, parameters, contextIndex, fileBindings, importedHelpers, localBindings, pureHelpers, functions, constants, mutations, scopes, tokens, virtual = false, customAssertions = false, declarations = /* @__PURE__ */ new Map(), errorClasses = /* @__PURE__ */ new Map(), mutable = /* @__PURE__ */ new Set(), dynamicScope = false, trustedExpect = false, completionBindings = /* @__PURE__ */ new Set(), vitestContext = false) {
   const counts = {
@@ -30102,9 +30239,9 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
     if (!argument) return "unknown";
     if (argument.type === "Identifier" && argument.name === "undefined" && !declarations.has("undefined"))
       return "any";
-    const literal = literalValue(argument);
-    if (literal && literal.value === void 0) return "any";
-    if (literal && typeof literal.value === "string" && literal.value.length > 0)
+    const literal2 = literalValue(argument);
+    if (literal2 && literal2.value === void 0) return "any";
+    if (literal2 && typeof literal2.value === "string" && literal2.value.length > 0)
       return "specific";
     if (argument.type === "RegExpLiteral" && /^[a-zA-Z0-9 _-]+$/.test(argument.pattern))
       return "specific";
