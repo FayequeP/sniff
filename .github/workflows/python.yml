@@ -8,100 +8,66 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: py-weakening-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  changes:
+  python_311:
+    name: Python 3.11
     runs-on: &linux_runner
       - namespace-profile-sniff-linux;job.priority=1
       - nscloud-cache-allow-commit-from-main
       - ${{ github.event_name == 'push' && 'nscloud-cache-allow-commit-from-default' || 'nscloud-cache-exp-do-not-commit' }}
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      run: ${{ steps.paths.outputs.run }}
-      draft: ${{ steps.pr.outputs.draft }}
-      verified_attempt: ${{ steps.pr.outputs.verified_attempt }}
-    steps:
-      - id: pr
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          EVENT_BASE: ${{ github.event.pull_request.base.ref }}
-          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          for attempt in 1 2 3; do
-            metadata=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[(.draft | tostring), (.base.ref // "missing"), (.head.sha // "missing"), (if .mergeable == null then "pending" else (.mergeable | tostring) end), (.merge_commit_sha // "missing")] | @tsv' 2>/dev/null || true)
-            IFS=$'\t' read -r draft base head mergeable merge_sha <<< "$metadata"
-            if [[ -n "$mergeable" && "$mergeable" != pending ]]; then
-              break
-            fi
-            if [[ "$attempt" != 3 ]]; then sleep 2; fi
-          done
-          if [[ "$mergeable" == true && "$base" == "$EVENT_BASE" && "$head" == "$EVENT_HEAD" && "$merge_sha" == "$GITHUB_SHA" ]]; then
-            echo "verified_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          else
-            echo 'verified_attempt=' >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$draft" != true && "$draft" != false ]]; then
-            echo '::warning::Could not determine the PR draft status; treating the PR as ready for review.'
-            draft=false
-          fi
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+    env:
+      PYTHON_VERSION: "3.11"
+    steps: &python_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: paths
-        env:
-          DIFF_BASE: ${{ github.event.before }}
-        run: bash .github/scripts/ci-paths.sh
-
-  python_311:
-    name: Python 3.11
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
-    runs-on: *linux_runner
-    env:
-      PYTHON_VERSION: "3.11"
-    steps: &python_steps
-      - name: Verify PR snapshot
-        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt }}
-        run: |
-          echo '::error::The PR snapshot is stale, unverified, or from an earlier attempt; rerun all jobs or update the PR.'
-          exit 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: gate
+        name: Verify PR snapshot and changed paths
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          persist-credentials: false
+          script: await require("./.github/scripts/ci-gate.cjs")({ github, context, core })
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: &run_tests ${{ steps.gate.outputs.run != 'false' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: python3 -I -c "import sys; print(sys.version)"
+        if: *run_tests
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: *run_tests
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: *run_tests
         with:
           node-version: 24
           package-manager-cache: false
       - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        if: *run_tests
         continue-on-error: true
         with:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        if: *run_tests
       - run: pnpm build
+        if: *run_tests
       - name: Verify discovery without TOML or pytest
-        if: env.PYTHON_VERSION == '3.10'
+        if: ${{ env.PYTHON_VERSION == '3.10' && steps.gate.outputs.run != 'false' }}
         run: pnpm vitest run packages/cli/test/weakening-py.test.ts -t "^pytest discovery |never blocks on guessed discovery|downgrades in-file findings"
       - run: python3 -m pip install -r fixtures/census-pytest/base/requirements-dev.txt
+        if: *run_tests
       - run: pnpm vitest run packages/cli/test/weakening-py.test.ts
+        if: *run_tests
       - run: pnpm vitest run packages/cli/test/pytest-census.test.ts
+        if: *run_tests
         env:
           SNIFF_EDITABLE_MARKER: ${{ runner.temp }}/sniff-editable-marker
       - name: Confirm the real editable-install census test ran
+        if: *run_tests
         run: |
           if [ ! -s "$RUNNER_TEMP/sniff-editable-marker" ]; then
             echo "::error::The real editable-install census test did not run."
@@ -109,14 +75,14 @@ jobs:
           fi
           echo "::notice title=pytest census real editable install::$(head -n 1 "$RUNNER_TEMP/sniff-editable-marker")"
       - name: Install tomli on Python 3.10, as pytest does
-        if: env.PYTHON_VERSION == '3.10'
+        if: ${{ env.PYTHON_VERSION == '3.10' && steps.gate.outputs.run != 'false' }}
         run: python3 -m pip install tomli==2.5.0
       - run: pnpm test:fixtures -t "weakening-py|py-pytest"
+        if: *run_tests
 
   python_310:
     name: Python 3.10
-    needs: changes
-    if: &run_full ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt || needs.changes.result != 'success' || needs.changes.outputs.run != 'false') && (github.event_name == 'push' || needs.changes.outputs.verified_attempt != github.run_attempt || needs.changes.outputs.draft != 'true') }}
+    if: &run_full ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.10"
@@ -124,7 +90,6 @@ jobs:
 
   python_312:
     name: Python 3.12
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -133,7 +98,6 @@ jobs:
 
   python_313:
     name: Python 3.13
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -142,7 +106,6 @@ jobs:
 
   python_314:
     name: Python 3.14
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -151,38 +114,44 @@ jobs:
 
   pytest_7_2:
     name: pytest 7.2.1 compatibility
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
       PYTEST_VERSION: "7.2.1"
     steps: &pytest_compat_steps
-      - name: Verify PR snapshot
-        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt }}
-        run: |
-          echo '::error::The PR snapshot is stale, unverified, or from an earlier attempt; rerun all jobs or update the PR.'
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: gate
+        name: Verify PR snapshot and changed paths
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: await require("./.github/scripts/ci-gate.cjs")({ github, context, core })
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: *run_tests
         with:
           python-version: "3.11"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: *run_tests
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: *run_tests
         with:
           node-version: 24
           package-manager-cache: false
       - run: python3 -m pip install "pytest==$PYTEST_VERSION"
+        if: *run_tests
       - run: pnpm install --frozen-lockfile
+        if: *run_tests
       - run: pnpm build
+        if: *run_tests
       - run: pnpm exec vitest run packages/cli/test/census-pytest-compat.test.ts
-      - if: env.PYTEST_VERSION != '7.3.2'
+        if: *run_tests
+      - if: ${{ env.PYTEST_VERSION != '7.3.2' && steps.gate.outputs.run != 'false' }}
         run: pnpm exec vitest run packages/cli/test/pytest-census.test.ts
 
   pytest_7_3:
     name: pytest 7.3.2 compatibility
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -191,7 +160,6 @@ jobs:
 
   pytest_7_4:
     name: pytest 7.4.4 compatibility
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -200,7 +168,6 @@ jobs:
 
   pytest_8_4:
     name: pytest 8.4.2 compatibility
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -209,7 +176,6 @@ jobs:
 
   pytest_9_2:
     name: pytest 9.2.0 compatibility
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     env:
@@ -218,17 +184,11 @@ jobs:
 
   slim_no_ps:
     name: Debian slim without ps
-    needs: changes
     if: *run_full
     runs-on: *linux_runner
     container:
       image: node@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
     steps:
-      - name: Verify PR snapshot
-        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.verified_attempt != github.run_attempt }}
-        run: |
-          echo '::error::The PR snapshot is stale, unverified, or from an earlier attempt; rerun all jobs or update the PR.'
-          exit 1
       - name: Install Git and Python without procps
         run: |
           apt-get update
@@ -240,14 +200,25 @@ jobs:
           echo /opt/sniff-python/bin >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: gate
+        name: Verify PR snapshot and changed paths
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: await require("./.github/scripts/ci-gate.cjs")({ github, context, core })
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: *run_tests
       - run: pnpm install --frozen-lockfile
+        if: *run_tests
       - run: pnpm build
+        if: *run_tests
       - name: Run the two-ref slim regression
+        if: *run_tests
         run: |
           chown -R node:node "$GITHUB_WORKSPACE"
           su -s /bin/sh node -c 'export PATH="/opt/sniff-python/bin:/usr/local/bin:/usr/bin:/bin"; SNIFF_REQUIRE_NO_PS=1 node node_modules/vitest/vitest.mjs run packages/cli/test/slim-no-ps.test.ts'
       - name: Verify process cleanup without ps
+        if: *run_tests
         run: |
           su -s /bin/sh node -c 'export PATH="/opt/sniff-python/bin:/usr/local/bin:/usr/bin:/bin"; node node_modules/vitest/vitest.mjs run packages/cli/test/budget.test.ts -t "without ps|fails closed before starting commands|kills verified descendants|rechecks a shared-group"'

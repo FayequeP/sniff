@@ -10,13 +10,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: examples-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  example:
+  examples:
     runs-on: namespace-profile-sniff-linux;job.priority=1
-    strategy:
-      fail-fast: false
-      matrix:
-        example: [benign-edit, skipped-test]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,4 +25,18 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: node examples/${{ matrix.example }}/run.mjs
+      - name: Run every example
+        run: |
+          failed=()
+          for example in benign-edit skipped-test; do
+            echo "::group::${example}"
+            if ! node "examples/${example}/run.mjs"; then
+              failed+=("${example}")
+              echo "::error::Example failed: ${example}"
+            fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            printf 'Failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
