@@ -1866,6 +1866,8 @@ export function analyzeJsTests(
         base &&
         previous?.callback &&
         test.callback &&
+        !previous.callback.generator &&
+        !test.callback.generator &&
         base.tests.includes(previous) &&
         !base.unknownRegistrations &&
         !head.unknownRegistrations &&

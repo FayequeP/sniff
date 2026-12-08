@@ -27,68 +27,26 @@ const SKIPPED = new Set([
   "comments",
   "tokens",
 ]);
-const EXPECT_MATCHERS = new Set([
-  "toBe",
-  "toEqual",
-  "toStrictEqual",
-  "toBeTruthy",
-  "toBeFalsy",
-  "toBeNull",
-  "toBeUndefined",
-  "toBeDefined",
-  "toBeNaN",
-  "toBeCloseTo",
-  "toBeGreaterThan",
-  "toBeGreaterThanOrEqual",
-  "toBeLessThan",
-  "toBeLessThanOrEqual",
-  "toBeInstanceOf",
-  "toBeTypeOf",
-  "toBeOneOf",
-  "toContain",
-  "toContainEqual",
-  "toHaveLength",
-  "toHaveProperty",
-  "toMatch",
-  "toMatchObject",
-  "toMatchSnapshot",
-  "toMatchInlineSnapshot",
-  "toMatchFileSnapshot",
-  "toSatisfy",
-  "toThrow",
-  "toThrowError",
-  "toThrowErrorMatchingSnapshot",
-  "toThrowErrorMatchingInlineSnapshot",
-  "toHaveBeenCalled",
-  "toHaveBeenCalledOnce",
-  "toHaveBeenCalledTimes",
-  "toHaveBeenCalledWith",
-  "toHaveBeenCalledExactlyOnceWith",
-  "toHaveBeenLastCalledWith",
-  "toHaveBeenNthCalledWith",
-  "toHaveBeenCalledBefore",
-  "toHaveBeenCalledAfter",
-  "toHaveReturned",
-  "toHaveReturnedTimes",
-  "toHaveReturnedWith",
-  "toHaveLastReturnedWith",
-  "toHaveNthReturnedWith",
-  "toHaveResolved",
-  "toHaveResolvedTimes",
-  "toHaveResolvedWith",
-  "toHaveLastResolvedWith",
-  "toHaveNthResolvedWith",
-  "toBeCalled",
-  "toBeCalledTimes",
-  "toBeCalledWith",
-  "lastCalledWith",
-  "nthCalledWith",
-  "toReturn",
-  "toReturnTimes",
-  "toReturnWith",
-  "lastReturnedWith",
-  "nthReturnedWith",
-]);
+const JEST_MATCHERS = new Set(
+  `toBe toBeCloseTo toBeDefined toBeFalsy toBeGreaterThan toBeGreaterThanOrEqual toBeInstanceOf
+  toBeLessThan toBeLessThanOrEqual toBeNaN toBeNull toBeTruthy toBeUndefined toContain
+  toContainEqual toEqual toHaveBeenCalled toHaveBeenCalledTimes toHaveBeenCalledWith
+  toHaveBeenLastCalledWith toHaveBeenNthCalledWith toHaveLastReturnedWith toHaveLength
+  toHaveNthReturnedWith toHaveProperty toHaveReturned toHaveReturnedTimes toHaveReturnedWith
+  toMatch toMatchInlineSnapshot toMatchObject toMatchSnapshot toStrictEqual toThrow
+  toThrowErrorMatchingInlineSnapshot toThrowErrorMatchingSnapshot`.split(/\s+/),
+);
+const MATCHERS: Record<"jest" | "vitest", ReadonlySet<string>> = {
+  jest: JEST_MATCHERS,
+  vitest: new Set([
+    ...JEST_MATCHERS,
+    ...`lastCalledWith lastReturnedWith nthCalledWith nthReturnedWith toBeCalled toBeCalledTimes
+  toBeCalledWith toBeNullable toBeOneOf toBeTypeOf toHaveBeenCalledAfter toHaveBeenCalledBefore
+  toHaveBeenCalledExactlyOnceWith toHaveBeenCalledOnce toHaveLastResolvedWith
+  toHaveNthResolvedWith toHaveResolved toHaveResolvedTimes toHaveResolvedWith toMatchFileSnapshot
+  toReturn toReturnTimes toReturnWith toSatisfy toThrowError`.split(/\s+/),
+  ]),
+};
 const NODE_ASSERTIONS = new Set([
   "ok",
   "equal",
@@ -198,7 +156,7 @@ function assertionCall(
   )
     return null;
   const name = callee.property.name;
-  if (EXPECT_MATCHERS.has(name)) {
+  if (MATCHERS.vitest.has(name)) {
     let object = callee.object;
     let asynchronous = false;
     while (
@@ -217,7 +175,7 @@ function assertionCall(
     )
       return asynchronous && !awaited
         ? null
-        : { root: "expect", call: expression, kind: "expect", member: null };
+        : { root: "expect", call: expression, kind: "expect", member: name };
   }
   if (callee.object.type !== "Identifier") return null;
   if (ASYNC_ASSERTIONS.has(name) && !awaited) return null;
@@ -257,7 +215,11 @@ function runnersFor(
   head: RemovalSide,
 ): RemovalRunner[] | null {
   const binding = path.scope.getBinding(found.root);
-  if (!binding) return found.kind === "expect" ? ["jest", "vitest"] : null;
+  const matcher = (runners: ("jest" | "vitest")[]) => {
+    const known = runners.filter((runner) => found.member && MATCHERS[runner].has(found.member));
+    return known.length > 0 ? known : null;
+  };
+  if (!binding) return found.kind === "expect" ? matcher(["jest", "vitest"]) : null;
   if (binding.constantViolations.length > 0 || binding.scope.path.type !== "Program") return null;
   const declaration = binding.path.node;
   const parent = binding.path.parent;
@@ -273,8 +235,8 @@ function runnersFor(
         : declaration.imported.value) !== "expect"
     )
       return null;
-    if (parent.source.value === "@jest/globals") return ["jest"];
-    if (parent.source.value === "vitest" && base.vitest && head.vitest) return ["vitest"];
+    if (parent.source.value === "@jest/globals") return matcher(["jest"]);
+    if (parent.source.value === "vitest" && base.vitest && head.vitest) return matcher(["vitest"]);
     return null;
   }
   if (found.root !== "assert") return null;
@@ -361,7 +323,89 @@ function pureRemoval(baseBody: Node, headBody: Node): { removed: Node[]; calls: 
   return { removed: removed.map((item) => item.node), calls: removed.length };
 }
 
+const REPLACED = new Set([
+  ...NODE_ASSERT,
+  "chai",
+  "expect",
+  "assert",
+  "@jest/expect",
+  "@jest/globals",
+  "vitest",
+  "@vitest/expect",
+]);
+const REPLACERS = new Set([
+  "spyOn",
+  "mock",
+  "doMock",
+  "unstable_mockModule",
+  "replaceProperty",
+  "stub",
+  "replace",
+  "replaceGetter",
+  "replaceSetter",
+  "stubGlobal",
+  "defineProperty",
+  "defineProperties",
+  "assign",
+  "setPrototypeOf",
+]);
+
+function replaces(program: Node): boolean {
+  const aliases = new Set(["assert", "expect"]);
+  for (const node of nodes(program)) {
+    if (node.type === "ImportDeclaration" && REPLACED.has(node.source.value))
+      for (const specifier of node.specifiers) aliases.add(specifier.local.name);
+    if (node.type === "VariableDeclarator") {
+      let init: Node | null | undefined = node.init;
+      while (init?.type === "MemberExpression") init = init.object;
+      const module = requested(init);
+      if (module !== null && REPLACED.has(module))
+        for (const item of nodes(node.id)) if (item.type === "Identifier") aliases.add(item.name);
+    }
+  }
+  const touches = (node: Node | undefined): boolean => {
+    let root = node;
+    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
+      root = root.object;
+    if (root?.type === "Identifier") return aliases.has(root.name);
+    if (root?.type === "StringLiteral") return REPLACED.has(root.value);
+    const module = requested(root);
+    return module !== null && REPLACED.has(module);
+  };
+  for (const node of nodes(program)) {
+    if (
+      node.type === "AssignmentExpression" &&
+      node.left.type !== "Identifier" &&
+      touches(node.left)
+    )
+      return true;
+    if (node.type === "UnaryExpression" && node.operator === "delete" && touches(node.argument))
+      return true;
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
+    const { callee } = node;
+    const name =
+      callee.type === "Identifier"
+        ? callee.name
+        : (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") &&
+            !callee.computed &&
+            callee.property.type === "Identifier"
+          ? callee.property.name
+          : null;
+    if (
+      name === "extend" &&
+      (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") &&
+      callee.object.type === "Identifier" &&
+      callee.object.name === "expect"
+    )
+      return true;
+    if (name !== null && REPLACERS.has(name) && touches(node.arguments[0] as Node | undefined))
+      return true;
+  }
+  return false;
+}
+
 export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Node, Removal> | null {
+  if (replaces(base.program) || replaces(head.program)) return null;
   const before = outside(base);
   const after = outside(head);
   if (

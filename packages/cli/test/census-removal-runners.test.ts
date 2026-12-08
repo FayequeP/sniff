@@ -354,6 +354,42 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
     expect(awaited.status).toBe("fail");
   });
 
+  it("refuses a custom toBeTypeOf matcher that only Vitest ships as a built-in", () => {
+    const verdict = check(
+      fixture(
+        "jest",
+        {
+          "sum.js": cjsSum,
+          "setup.js":
+            'expect.extend({\n  toBeTypeOf(received, type) {\n    return { pass: typeof received === type, message: () => "expected " + type };\n  },\n});\n',
+          "sum.test.js": jestTest(`${one}\n    expect(sum(1, 2)).toBeTypeOf("number");`),
+        },
+        { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+      ),
+      { "sum.test.js": jestTest(one) },
+    );
+    expect(
+      removals(verdict).filter((finding) => finding.severity === "error"),
+      JSON.stringify(verdict.weakening),
+    ).toEqual([]);
+  });
+
+  it("refuses an assertion whose method the test file replaces with a spy", () => {
+    const source = (line: string) =>
+      `const assert = require("node:assert");\nconst { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", () => {\n    jest.spyOn(assert, "strictEqual").mockImplementation(() => {});\n    expect(sum(1, 2)).toBe(3);\n${line}  });\n});\n`;
+    const verdict = check(
+      fixture("jest", {
+        "sum.js": cjsSum,
+        "sum.test.js": source("    assert.strictEqual(4, 5);\n"),
+      }),
+      { "sum.test.js": source("") },
+    );
+    expect(
+      removals(verdict).filter((finding) => finding.severity === "error"),
+      JSON.stringify(verdict.weakening),
+    ).toEqual([]);
+  });
+
   it("blocks two independent sibling removals with two findings", () => {
     const source = (body: string) =>
       `const { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", () => {\n${body}\n  });\n  it("doubles", () => {\n${body}\n  });\n});\n`;
@@ -388,6 +424,23 @@ describe.skipIf(!runners.mocha)(
         expect.objectContaining({ file: "test/sum.test.js", severity: "error" }),
       ]);
       expect(verdict.status).toBe("fail");
+    });
+
+    it("refuses a generator test callback whose body never runs", () => {
+      const mochaTest = (body: string) =>
+        `const assert = require("node:assert");\ndescribe("sum", function () {\n  it("adds", function* () {\n${body}\n  });\n});\n`;
+      const project = fixture("mocha", {
+        "test/sum.test.js": mochaTest(
+          "    assert.strictEqual(4, 5);\n    assert.strictEqual(2 + 2, 4);",
+        ),
+      });
+      const verdict = check(project, {
+        "test/sum.test.js": mochaTest("    assert.strictEqual(2 + 2, 4);"),
+      });
+      expect(
+        removals(verdict, "test/sum.test.js").filter((finding) => finding.severity === "error"),
+        JSON.stringify(verdict.weakening),
+      ).toEqual([]);
     });
   },
 );

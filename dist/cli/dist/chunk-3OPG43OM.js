@@ -31,7 +31,7 @@ import {
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-LJIUGWWC.js";
+} from "./chunk-SRQVC3MT.js";
 import {
   parse,
   parseExpression
@@ -236,7 +236,7 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
         finding(
           "assertions_removed",
           after,
-          exact ? `${calls} removed from a test that passed before and after. The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides that differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""}` : `${calls} removed, but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
+          exact ? `${calls} removed from a test that passed before and after. The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""}` : `${calls} removed, but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
           after.file,
           exact ? "error" : "warning"
         );

@@ -284,6 +284,35 @@ describe("round-1 false-block regressions", () => {
     ).toEqual([]);
   });
 
+  it("refuses a generator test callback", () => {
+    const generator = (body: string) =>
+      jestFile(body).replace('it("adds", () => {', 'it("adds", function* () {');
+    expect(removals({ [spec]: generator(two) }, { [spec]: generator(one) })).toEqual([]);
+  });
+
+  it("accepts a matcher only for runners that ship it", () => {
+    const typed = `${one}\n    expect(total).toBeTypeOf("number");`;
+    expect(removals({ [spec]: jestFile(typed) }, { [spec]: jestFile(one) })).toEqual([
+      removal({ runners: ["vitest"] }),
+    ]);
+    const esm = 'import { describe, expect, it } from "@jest/globals";\n';
+    expect(removals({ [spec]: jestFile(typed, esm) }, { [spec]: jestFile(one, esm) })).toEqual([]);
+  });
+
+  it.each([
+    ["expect.extend", "expect.extend({});\n"],
+    ["a spy on an assert method", 'jest.spyOn(assert, "strictEqual");\n'],
+    ["a mocked assert module", 'jest.mock("node:assert");\n'],
+    ["an assigned assert member", "assert.strictEqual = () => {};\n"],
+    ["a sinon stub", 'sinon.stub(assert, "ok");\n'],
+    ["a replaced expect property", 'vi.stubGlobal("expect", () => {});\n'],
+  ])("refuses a file that visibly replaces an asserter with %s", (_name, line) => {
+    const extra = `const assert = require("node:assert");\n${line}`;
+    expect(removals({ [spec]: jestFile(two, extra) }, { [spec]: jestFile(one, extra) })).toEqual(
+      [],
+    );
+  });
+
   it("refuses an added function-body directive", () => {
     expect(
       removals({ [spec]: jestFile(two) }, { [spec]: jestFile(`    "use strict";\n${one}`) }),
