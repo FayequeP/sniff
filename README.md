@@ -122,16 +122,16 @@ An assertion-loss error comes from one of two rules. Both require a uniquely mat
 
 The removal rule covers Vitest, Jest and Mocha. It blocks only when all of these hold:
 
-- Every file the pull request changes, compared between the base and the head, is a test file the census collected and holds at least one qualifying removal. Any other added, modified, deleted or renamed file stops the rule for the whole pull request. That includes setup, hook and configuration files, `package.json`, lockfiles, snapshots, source and documentation files, and test files without a qualifying removal.
+- Every path Git lists as changed between the base and the head, of any status and including binary files, submodules, symlinks and mode-only changes, is a test file the census collected that holds at least one qualifying removal at the same path on both sides. Any other path stops the rule for the whole pull request. That includes setup, hook and configuration files, `package.json`, lockfiles, snapshots, fixtures, source and documentation files, and test files without a qualifying removal. A renamed, moved or copied test file also stops the rule, even when its tests keep their names, because its imports and hooks may resolve differently at the new path.
 - In each of those files, the syntax tree outside the changed test bodies is unchanged. Whitespace and comments are ignored, but an edit that changes how the code parses, such as a line break after `return`, is not. Imports, hooks, helpers, each-tables, test titles and callback parameters therefore stay as they were.
 - Every changed test body is a pure removal: the base body with one or more top-level statements removed, the remaining statements and directives such as `"use strict"` unchanged and in order.
 - The base body has no `return` or `throw` outside nested functions, so every top-level statement runs whenever the test passes.
 - No removed statement is identical to a remaining one.
-- Each removed statement is exactly one assertion call:
-  - `expect(…)`, optionally through `.not`, `.resolves` or `.rejects` (the last two only when awaited), ending in one of Jest's or Vitest's built-in matchers. Custom matchers don't qualify.
-  - A call through an unreassigned module-level import or `require` of `node:assert`, `assert` or their `/strict` forms: the function itself or one of its assertion methods (`ok`, `equal`, `strictEqual`, `deepStrictEqual`, `throws`, `match`, `fail` and the like; `rejects` and `doesNotReject` only when awaited).
-  - Chai's `assert` itself or one of its assertion methods.
-  - Any other member, such as `bind`, `call`, `AssertionError` or `CallTracker`, doesn't qualify.
+- Each removed statement is exactly one assertion call in one of these canonical forms:
+  - `expect(…)`, optionally through `.not`, `.resolves` or `.rejects`, ending in one of Jest's or Vitest's built-in matchers. A statement with `.resolves` or `.rejects` qualifies only when the whole call is the direct operand of `await`. Custom matchers don't qualify.
+  - `assert(…)` or `assert.<method>(…)`, where `assert` is an unreassigned module-level binding of the `node:assert` module (`import assert from`, `import * as assert from` or `const assert = require(…)` of `node:assert`, `assert` or their `/strict` forms; the namespace form only with a method), and `<method>` is one of its assertion methods (`ok`, `equal`, `strictEqual`, `deepStrictEqual`, `throws`, `match`, `fail` and the like). `assert.rejects` and `assert.doesNotReject` qualify only when awaited.
+  - `assert(…)` or `assert.<method>(…)` on Chai's `assert`, bound as `import { assert } from "chai"`, `const { assert } = require("chai")` or `const assert = require("chai").assert`, with one of its assertion methods.
+  - Nothing else qualifies, and a removed statement that doesn't qualify stops the rule for that test. That includes destructured, aliased or otherwise rebound matchers and asserters such as `const { strictEqual } = require("node:assert")` or `import { strict as assert } from "node:assert"`, and any other member such as `bind`, `call`, `AssertionError` or `CallTracker`.
 - `expect` is the runner's own:
   - For Jest, the global or an import from `@jest/globals`.
   - For Vitest, the global, or an import from `vitest` when Sniff has verified that it resolves to the running Vitest.

@@ -67,7 +67,10 @@ function fixture(runner: Runner, before: Files, manifest: object = {}) {
 }
 
 function check(project: ReturnType<typeof fixture>, after: Files): Verdict {
-  for (const [name, source] of Object.entries(after)) project.repo.write(name, source);
+  for (const [name, source] of Object.entries(after)) {
+    if (source === "") project.repo.remove(name);
+    else project.repo.write(name, source);
+  }
   const head = project.repo.commit("head");
   const verdict = runCheck({ cwd: project.repo.dir, base: project.base, head, mutation: false });
   expect(
@@ -180,14 +183,14 @@ describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }
   it("refuses the only assertion moved into the root project's globalSetup", () => {
     const declare = 'import { strictEqual as same } from "node:assert/strict";\n';
     const total = (body: string) =>
-      `${declare}import { test } from "vitest";\ntest("total", () => {${body}});\n`;
+      `import { expect, test } from "vitest";\ntest("total", () => {${body}});\n`;
     const verdict = check(
       fixture("vitest", {
         "vitest.config.js":
           'export default { test: { globalSetup: ["./root-setup.js"], projects: [{ test: { name: "child", include: ["total.test.js"], globalSetup: ["./child-setup.js"] } }] } };\n',
         "root-setup.js": `${declare}export default function setup() {}\n`,
         "child-setup.js": "export default function setup() {}\n",
-        "total.test.js": total(" same(2 + 2, 4); "),
+        "total.test.js": total(" expect(2 + 2).toBe(4); "),
       }),
       {
         "total.test.js": total(""),
@@ -281,12 +284,12 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
             'module.exports = { projects: [{ displayName: "one", testMatch: ["**/spec/*.test.cjs"], globalSetup: "<rootDir>/support/global.cjs", globalTeardown: "<rootDir>/support/teardown.cjs" }] };\n',
           "support/global.cjs": `${declare}module.exports = async () => {};\n`,
           "support/teardown.cjs": "module.exports = async () => {};\n",
-          "spec/total.test.cjs": `${declare}test("total", () => { same(2 + 2, 4); });\n`,
+          "spec/total.test.cjs": 'test("total", () => { expect(2 + 2).toBe(4); });\n',
         },
         { scripts: { test: "jest --config=jest.config.cjs" } },
       ),
       {
-        "spec/total.test.cjs": `${declare}test("total", () => {});\n`,
+        "spec/total.test.cjs": 'test("total", () => {});\n',
         "support/global.cjs": `${declare}module.exports = async () => { same(2 + 2, 4); };\n`,
       },
     );
@@ -294,6 +297,61 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       removals(verdict, "spec/total.test.cjs").filter((finding) => finding.severity === "error"),
     ).toEqual([]);
     expect(verdict.status).not.toBe("fail");
+  });
+
+  it("refuses a removal beside a changed binary fixture", () => {
+    const verdict = check(
+      fixture("jest", {
+        "sum.js": cjsSum,
+        "sum.test.js": jestTest(two),
+        "fixtures/data.bin": "\u0000\u0001\u0002a",
+      }),
+      { "sum.test.js": jestTest(one), "fixtures/data.bin": "\u0000\u0001\u0002b" },
+    );
+    expect(
+      removals(verdict).filter((finding) => finding.severity === "error"),
+      JSON.stringify(verdict.weakening),
+    ).toEqual([]);
+  });
+
+  it("refuses a test moved next to a support module with its own hook", () => {
+    const arith = (body: string) =>
+      `const { four } = require("./suite-support.js");\ntest("adds", () => {\n  expect(1 + 1).toBe(2);\n});\ntest("four", () => {\n  const value = four();\n${body}});\ntest("subtracts", () => {\n  expect(3 - 1).toBe(2);\n});\n`;
+    const verdict = check(
+      fixture("jest", {
+        "unit/suite-support.js": "exports.four = () => 4;\n",
+        "integration/suite-support.js":
+          'exports.four = () => 4;\nafterEach(() => {\n  require("node:assert").strictEqual(exports.four(), 4);\n});\n',
+        "unit/arith.test.js": arith("  expect(value).toBe(4);\n"),
+      }),
+      { "unit/arith.test.js": "", "integration/arith.test.js": arith("") },
+    );
+    expect(
+      verdict.weakening.filter(
+        (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
+      ),
+      JSON.stringify(verdict.weakening),
+    ).toEqual([]);
+  });
+
+  it("refuses an unawaited destructured rejects call and blocks an awaited canonical one", () => {
+    const source = (head: string, line: string) =>
+      `${head}const { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", async () => {\n    expect(sum(1, 2)).toBe(3);\n${line}  });\n});\n`;
+    const run = (head: string, line: string) =>
+      check(fixture("jest", { "sum.js": cjsSum, "sum.test.js": source(head, line) }), {
+        "sum.test.js": source(head, ""),
+      });
+    const destructured = run(
+      'const { rejects } = require("node:assert/strict");\n',
+      '    rejects(Promise.reject(new Error("x")));\n',
+    );
+    expect(removals(destructured).filter((finding) => finding.severity === "error")).toEqual([]);
+    const awaited = run(
+      'const assert = require("node:assert/strict");\n',
+      '    await assert.rejects(Promise.reject(new Error("x")));\n',
+    );
+    expect(removals(awaited)).toEqual([expect.objectContaining({ severity: "error" })]);
+    expect(awaited.status).toBe("fail");
   });
 
   it("blocks two independent sibling removals with two findings", () => {

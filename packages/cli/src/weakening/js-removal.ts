@@ -238,24 +238,16 @@ function requested(node: Node | null | undefined): string | null {
 
 function assertBinding(
   module: string,
-  imported: string | null,
+  imported: "module" | "assert",
   member: string | null,
   callable: boolean,
 ): RemovalRunner[] | null {
-  if (module === "chai") {
-    if (imported !== "assert") return null;
-    return member === null || CHAI_ASSERTIONS.has(member) ? ALL_RUNNERS : null;
-  }
-  if (!NODE_ASSERT.has(module)) return null;
-  if (imported === null || imported === "strict" || imported === "default")
-    return member === null
-      ? callable
-        ? ALL_RUNNERS
-        : null
-      : NODE_ASSERTIONS.has(member)
-        ? ALL_RUNNERS
-        : null;
-  return member === null && NODE_ASSERTIONS.has(imported) ? ALL_RUNNERS : null;
+  if (module === "chai")
+    return imported === "assert" && (member === null || CHAI_ASSERTIONS.has(member))
+      ? ALL_RUNNERS
+      : null;
+  if (!NODE_ASSERT.has(module) || imported !== "module") return null;
+  return (member === null ? callable : NODE_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
 }
 
 function runnersFor(
@@ -285,21 +277,20 @@ function runnersFor(
     if (parent.source.value === "vitest" && base.vitest && head.vitest) return ["vitest"];
     return null;
   }
+  if (found.root !== "assert") return null;
   if (binding.kind === "module") {
     if (parent?.type !== "ImportDeclaration" || parent.importKind === "type") return null;
     const source = parent.source.value;
-    if (declaration.type === "ImportSpecifier") {
-      if (declaration.importKind === "type") return null;
-      const imported =
-        declaration.imported.type === "Identifier"
-          ? declaration.imported.name
-          : declaration.imported.value;
-      return assertBinding(source, imported, found.member, true);
-    }
+    if (declaration.type === "ImportSpecifier")
+      return declaration.importKind !== "type" &&
+        declaration.imported.type === "Identifier" &&
+        declaration.imported.name === "assert"
+        ? assertBinding(source, "assert", found.member, true)
+        : null;
     if (declaration.type === "ImportDefaultSpecifier")
-      return assertBinding(source, null, found.member, true);
+      return assertBinding(source, "module", found.member, true);
     if (declaration.type === "ImportNamespaceSpecifier")
-      return assertBinding(source, null, found.member, false);
+      return assertBinding(source, "module", found.member, false);
     return null;
   }
   if (
@@ -311,35 +302,28 @@ function runnersFor(
   const { id, init } = declaration;
   if (id.type === "Identifier") {
     const module = requested(init);
-    if (module !== null) return assertBinding(module, null, found.member, true);
+    if (module !== null) return assertBinding(module, "module", found.member, true);
     if (
       init?.type === "MemberExpression" &&
       !init.computed &&
-      init.property.type === "Identifier"
-    ) {
-      const parentModule = requested(init.object);
-      return parentModule === null
-        ? null
-        : assertBinding(parentModule, init.property.name, found.member, true);
-    }
+      init.property.type === "Identifier" &&
+      init.property.name === "assert" &&
+      requested(init.object) === "chai"
+    )
+      return assertBinding("chai", "assert", found.member, true);
     return null;
   }
-  if (id.type !== "ObjectPattern") return null;
-  const module = requested(init);
-  const property = id.properties.find(
-    (item) =>
-      item.type === "ObjectProperty" &&
-      item.value.type === "Identifier" &&
-      item.value.name === found.root,
-  );
-  if (
-    module === null ||
-    property?.type !== "ObjectProperty" ||
-    property.computed ||
-    property.key.type !== "Identifier"
-  )
-    return null;
-  return assertBinding(module, property.key.name, found.member, true);
+  const property = id.type === "ObjectPattern" ? id.properties[0] : undefined;
+  return id.type === "ObjectPattern" &&
+    id.properties.length === 1 &&
+    property?.type === "ObjectProperty" &&
+    property.shorthand &&
+    !property.computed &&
+    property.key.type === "Identifier" &&
+    property.key.name === "assert" &&
+    requested(init) === "chai"
+    ? assertBinding("chai", "assert", found.member, true)
+    : null;
 }
 
 function exits(body: Node): boolean {

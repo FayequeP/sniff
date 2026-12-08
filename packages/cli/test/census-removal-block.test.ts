@@ -92,9 +92,9 @@ describe("rule S: syntactic assertion removal", () => {
   it.each([
     ['const assert = require("node:assert");\n', "    assert.strictEqual(total, 3);"],
     ['const assert = require("assert");\n', "    assert(total > 2);"],
-    ['const { strictEqual } = require("node:assert/strict");\n', "    strictEqual(total, 3);"],
     ['import assert from "node:assert";\n', "    assert.equal(total, 3);"],
-    ['import { strict as assert } from "node:assert";\n', "    assert.equal(total, 3);"],
+    ['import * as assert from "node:assert/strict";\n', "    assert.equal(total, 3);"],
+    ['const assert = require("chai").assert;\n', "    assert.equal(total, 3);"],
     ['const { assert } = require("chai");\n', "    assert.equal(total, 3);"],
     ['import { assert } from "chai";\n', "    assert.isAbove(total, 2);"],
   ])("accepts a verified node:assert or chai assert call (S4′) with %s", (extra, line) => {
@@ -147,6 +147,25 @@ describe("rule S: syntactic assertion removal", () => {
     ["an unrelated call", `${one}\n    console.log(total);`, one],
   ])("refuses %s", (_name, before, after) => {
     expect(removals({ [spec]: jestFile(before) }, { [spec]: jestFile(after) })).toEqual([]);
+  });
+
+  it.each([
+    ['const { strictEqual } = require("node:assert/strict");\n', "    strictEqual(total, 3);"],
+    ['import { strictEqual } from "node:assert";\n', "    strictEqual(total, 3);"],
+    ['import { strict as assert } from "node:assert";\n', "    assert.equal(total, 3);"],
+    ['const check = require("node:assert");\n', "    check.equal(total, 3);"],
+    ['const { assert: check } = require("chai");\n', "    check.equal(total, 3);"],
+    [
+      'const { rejects } = require("node:assert/strict");\n',
+      '    rejects(Promise.reject(new Error("x")));',
+    ],
+    [
+      'const assert = require("node:assert/strict");\n',
+      '    assert.rejects(Promise.reject(new Error("x")));',
+    ],
+  ])("refuses a non-canonical assertion form (S4) with %s", (extra, line) => {
+    const before = jestFile(`${one}\n${line}`, extra);
+    expect(removals({ [spec]: before }, { [spec]: jestFile(one, extra) })).toEqual([]);
   });
 
   it("refuses a locally declared or reassigned assertion binding", () => {
@@ -212,6 +231,21 @@ describe("file-scope rule", () => {
     ["a helper that only loses assertions", { "src/helper.js": "exports.check = () => {};\n" }],
   ])("refuses when the PR also changes %s", (_name, extra) => {
     expect(removals(base, { ...head, ...extra })).toEqual([]);
+  });
+
+  it("refuses a changed binary file", () => {
+    const fixture = (byte: string) => ({ "fixtures/data.bin": `\u0000\u0001${byte}` });
+    expect(
+      removals({ [spec]: jestFile(two), ...fixture("a") }, { ...head, ...fixture("b") }),
+    ).toEqual([]);
+    expect(removals({ [spec]: jestFile(two), ...fixture("a") }, head)).toEqual([removal()]);
+  });
+
+  it("refuses a moved test file", () => {
+    const moved = jestFile(one).replace('require("./sum")', 'require("../sum")');
+    expect(
+      removals({ [spec]: jestFile(two) }, { [spec]: "", "src/moved/sum.test.js": moved }),
+    ).toEqual([]);
   });
 
   it("proves pure removals in every changed test file", () => {

@@ -1011,11 +1011,9 @@ export function jsWeakening(
   if (losses && provenLosses) losses.push(...provenLosses);
   if (
     removals &&
-    diff.files.every((file) =>
-      found.some(
-        (proof) => proof.file === file.path && proof.baseFile === (file.oldPath ?? file.path),
-      ),
-    )
+    diff.changedPaths.length > 0 &&
+    found.every((proof) => proof.baseFile === proof.file) &&
+    diff.changedPaths.every((path) => found.some((proof) => proof.file === path))
   )
     removals.push(...found);
   return findings;

@@ -25216,14 +25216,10 @@ function requested(node) {
   return null;
 }
 function assertBinding(module, imported, member, callable) {
-  if (module === "chai") {
-    if (imported !== "assert") return null;
-    return member === null || CHAI_ASSERTIONS.has(member) ? ALL_RUNNERS : null;
-  }
-  if (!NODE_ASSERT.has(module)) return null;
-  if (imported === null || imported === "strict" || imported === "default")
-    return member === null ? callable ? ALL_RUNNERS : null : NODE_ASSERTIONS.has(member) ? ALL_RUNNERS : null;
-  return member === null && NODE_ASSERTIONS.has(imported) ? ALL_RUNNERS : null;
+  if (module === "chai")
+    return imported === "assert" && (member === null || CHAI_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
+  if (!NODE_ASSERT.has(module) || imported !== "module") return null;
+  return (member === null ? callable : NODE_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
 }
 function runnersFor(path, found2, base, head) {
   const binding = path.scope.getBinding(found2.root);
@@ -25238,40 +25234,30 @@ function runnersFor(path, found2, base, head) {
     if (parent.source.value === "vitest" && base.vitest && head.vitest) return ["vitest"];
     return null;
   }
+  if (found2.root !== "assert") return null;
   if (binding.kind === "module") {
     if (parent?.type !== "ImportDeclaration" || parent.importKind === "type") return null;
     const source = parent.source.value;
-    if (declaration.type === "ImportSpecifier") {
-      if (declaration.importKind === "type") return null;
-      const imported = declaration.imported.type === "Identifier" ? declaration.imported.name : declaration.imported.value;
-      return assertBinding(source, imported, found2.member, true);
-    }
+    if (declaration.type === "ImportSpecifier")
+      return declaration.importKind !== "type" && declaration.imported.type === "Identifier" && declaration.imported.name === "assert" ? assertBinding(source, "assert", found2.member, true) : null;
     if (declaration.type === "ImportDefaultSpecifier")
-      return assertBinding(source, null, found2.member, true);
+      return assertBinding(source, "module", found2.member, true);
     if (declaration.type === "ImportNamespaceSpecifier")
-      return assertBinding(source, null, found2.member, false);
+      return assertBinding(source, "module", found2.member, false);
     return null;
   }
   if (!["const", "let", "var"].includes(binding.kind) || declaration.type !== "VariableDeclarator" || binding.scope.getBinding("require"))
     return null;
   const { id, init } = declaration;
   if (id.type === "Identifier") {
-    const module2 = requested(init);
-    if (module2 !== null) return assertBinding(module2, null, found2.member, true);
-    if (init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier") {
-      const parentModule = requested(init.object);
-      return parentModule === null ? null : assertBinding(parentModule, init.property.name, found2.member, true);
-    }
+    const module = requested(init);
+    if (module !== null) return assertBinding(module, "module", found2.member, true);
+    if (init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier" && init.property.name === "assert" && requested(init.object) === "chai")
+      return assertBinding("chai", "assert", found2.member, true);
     return null;
   }
-  if (id.type !== "ObjectPattern") return null;
-  const module = requested(init);
-  const property = id.properties.find(
-    (item) => item.type === "ObjectProperty" && item.value.type === "Identifier" && item.value.name === found2.root
-  );
-  if (module === null || property?.type !== "ObjectProperty" || property.computed || property.key.type !== "Identifier")
-    return null;
-  return assertBinding(module, property.key.name, found2.member, true);
+  const property = id.type === "ObjectPattern" ? id.properties[0] : void 0;
+  return id.type === "ObjectPattern" && id.properties.length === 1 && property?.type === "ObjectProperty" && property.shorthand && !property.computed && property.key.type === "Identifier" && property.key.name === "assert" && requested(init) === "chai" ? assertBinding("chai", "assert", found2.member, true) : null;
 }
 function exits(body) {
   for (const node of nodes(body, true))
@@ -26018,11 +26004,7 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   );
   budget?.check();
   if (losses && provenLosses) losses.push(...provenLosses);
-  if (removals && diff.files.every(
-    (file2) => found2.some(
-      (proof) => proof.file === file2.path && proof.baseFile === (file2.oldPath ?? file2.path)
-    )
-  ))
+  if (removals && diff.changedPaths.length > 0 && found2.every((proof) => proof.baseFile === proof.file) && diff.changedPaths.every((path) => found2.some((proof) => proof.file === path)))
     removals.push(...found2);
   return findings;
 }
