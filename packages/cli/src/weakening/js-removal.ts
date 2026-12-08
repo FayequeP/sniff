@@ -5,7 +5,6 @@ export type RemovalRunner = "vitest" | "jest" | "mocha";
 
 export interface RemovalSide {
   program: Node;
-  tokens: readonly { start: number; end: number; text: string }[];
   bodies: ReadonlySet<Node>;
   vitest: boolean;
 }
@@ -168,23 +167,6 @@ function shape(value: unknown, holes?: ReadonlySet<Node>): string {
     .sort()
     .map((key) => `${key}:${shape((value as Record<string, unknown>)[key], holes)}`)
     .join(",")}}`;
-}
-
-export function tokenText(tokens: RemovalSide["tokens"], start: number, end: number): string[] {
-  let low = 0;
-  let high = tokens.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if ((tokens[middle] as { start: number }).start < start) low = middle + 1;
-    else high = middle;
-  }
-  const result: string[] = [];
-  for (let index = low; index < tokens.length; index++) {
-    const token = tokens[index] as { start: number; end: number; text: string };
-    if (token.start >= end) break;
-    if (token.end <= end) result.push(token.text);
-  }
-  return result;
 }
 
 function outside(side: RemovalSide): { shape: string; bodies: Node[] } | null {
@@ -439,91 +421,4 @@ export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Nod
     });
   }
   return result;
-}
-
-const LOADERS =
-  /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/;
-
-function literal(node: Node | undefined): string | null {
-  if (node?.type === "StringLiteral") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value.cooked ?? null;
-  return null;
-}
-
-export function importSpecifiers(program: Node): string[] | null {
-  const found = new Set<string>();
-  for (const node of nodes(program)) {
-    if (
-      (node.type === "ImportDeclaration" ||
-        node.type === "ExportNamedDeclaration" ||
-        node.type === "ExportAllDeclaration") &&
-      node.source
-    )
-      found.add(node.source.value);
-    else if (node.type === "ImportExpression") {
-      const value = literal(node.source);
-      if (value === null) return null;
-      found.add(value);
-    } else if (node.type === "CallExpression") {
-      const { callee } = node;
-      const name =
-        callee.type === "Identifier"
-          ? callee.name
-          : callee.type === "Import"
-            ? "import"
-            : callee.type === "MemberExpression" &&
-                !callee.computed &&
-                callee.property.type === "Identifier"
-              ? callee.property.name
-              : null;
-      if (!name || !LOADERS.test(name)) continue;
-      const value = literal(node.arguments[0]);
-      if (value === null) return null;
-      found.add(value);
-    }
-  }
-  return [...found];
-}
-
-const HOOKS = new Set([
-  "expect",
-  "assert",
-  "should",
-  "chai",
-  "beforeEach",
-  "afterEach",
-  "beforeAll",
-  "afterAll",
-  "before",
-  "after",
-]);
-
-export function assertionSites(program: Node, tokens: RemovalSide["tokens"]): string[] {
-  const sites: string[] = [];
-  for (const node of nodes(program)) {
-    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
-    let callee: Node = node.callee;
-    let hit = false;
-    for (;;) {
-      if (
-        (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") &&
-        !callee.computed &&
-        callee.property.type === "Identifier" &&
-        HOOKS.has(callee.property.name)
-      )
-        hit = true;
-      if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")
-        callee = callee.object;
-      else if (callee.type === "CallExpression" || callee.type === "OptionalCallExpression")
-        callee = callee.callee;
-      else break;
-    }
-    if (
-      hit ||
-      (callee.type === "Identifier" && (HOOKS.has(callee.name) || NODE_ASSERTIONS.has(callee.name)))
-    )
-      sites.push(tokenText(tokens, node.start ?? 0, node.end ?? 0).join(" "));
-  }
-  return sites;
 }

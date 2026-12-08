@@ -19,7 +19,7 @@ import { type CensusFacts, scanCensusFacts } from "../weakening/js.js";
 import { safeJestTransform } from "./jest-transform.js";
 import { matchCensusFacts, readCensusModule } from "./js-attribution.js";
 import { jestOptions, projectTestScript, type TestScript, vitestOptions } from "./script.js";
-import type { CensusRequest, CensusRun, ConfiguredRun } from "./types.js";
+import type { CensusRequest, CensusRun } from "./types.js";
 
 const helper = (name: string) => fileURLToPath(new URL(`../../census/${name}`, import.meta.url));
 const nonnegative = z.number().int().nonnegative().safe();
@@ -74,7 +74,6 @@ const vitestReport = z.object({
       line: z.number().int().positive().nullable(),
     }),
   ),
-  setup: z.array(z.string()),
 });
 const jestReport = z.object({
   success: z.boolean(),
@@ -299,7 +298,7 @@ function runVitest(
   directory: string,
   script: TestScript,
   budget?: RunBudget,
-): ConfiguredRun {
+): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const pkgPath = require.resolve("vitest/package.json");
   const pkg = z.object({ version: z.string() }).parse(readJson(pkgPath));
@@ -408,7 +407,6 @@ function runVitest(
     focused,
     state: failed ? "failed" : "ok",
     reason: failed ? "Vitest tests failed" : null,
-    setup: parsed.data.setup,
   };
 }
 
@@ -418,7 +416,7 @@ function runJest(
   directory: string,
   script: TestScript,
   budget?: RunBudget,
-): ConfiguredRun {
+): CensusRun {
   const require = createRequire(path.join(cwd, "package.json"));
   const binary = require.resolve("jest/bin/jest");
   const jestRequire = createRequire(binary);
@@ -434,16 +432,7 @@ function runJest(
   const configResult = run(binary, ["--showConfig", "--runInBand", ...cacheOptions], cwd, budget);
   if (configResult.error || configResult.status !== 0)
     return unverified("Jest configuration could not be loaded");
-  const shown = JSON.parse(configResult.stdout) as unknown;
-  const config = jestConfig.safeParse(shown);
-  const globalHooks = z
-    .object({
-      globalConfig: z.object({
-        globalSetup: z.string().nullish(),
-        globalTeardown: z.string().nullish(),
-      }),
-    })
-    .safeParse(shown);
+  const config = jestConfig.safeParse(JSON.parse(configResult.stdout) as unknown);
   if (config.success && config.data.configs.length > 1)
     return unverified(
       `Jest configuration defines ${config.data.configs.length} projects; the census supports a single Jest project`,
@@ -679,30 +668,11 @@ function runJest(
     return unverified("Jest did not finish successfully");
   if (result.status === 0 && failed)
     return unverified("Jest returned inconsistent failure evidence");
-  const setupFiles = z.array(z.string()).safeParse(project.setupFiles ?? []);
-  const transformers = z
-    .array(z.tuple([z.string(), z.string()]).rest(z.unknown()))
-    .safeParse(project.transform ?? []);
   return {
     tests,
     focused,
     state: failed ? "failed" : "ok",
     reason: failed ? "Jest tests failed" : null,
-    ...(setupFiles.success && globalHooks.success && transformers.success
-      ? {
-          setup: [
-            ...setupFiles.data,
-            ...project.setupFilesAfterEnv,
-            ...transformers.data.map(([, transformer]) => transformer),
-            ...(project.resolver ? [project.resolver] : []),
-            project.testEnvironment,
-            ...[
-              globalHooks.data.globalConfig.globalSetup,
-              globalHooks.data.globalConfig.globalTeardown,
-            ].filter((file): file is string => typeof file === "string"),
-          ],
-        }
-      : {}),
   };
 }
 
@@ -744,17 +714,13 @@ export function runJsCensus(request: CensusRequest & { runner: "vitest" | "jest"
       }
       files.set(absolute, file);
     }
-    if (!files.size) {
-      request.onSetup?.([]);
-      return { tests: [], focused: [], state: "ok", reason: null };
-    }
+    if (!files.size) return { tests: [], focused: [], state: "ok", reason: null };
     directory = mkdtempSync(path.join(tmpdir(), "sniff-js-census-"));
-    const { setup, ...result } =
+    const result =
       request.runner === "vitest"
         ? runVitest(cwd, files, directory, script, request.budget)
         : runJest(cwd, files, directory, script, request.budget);
     request.budget?.check();
-    if (setup) request.onSetup?.(setup);
     return result;
   } catch (error) {
     if (error instanceof BudgetExceeded) {

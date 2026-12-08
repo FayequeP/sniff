@@ -30,8 +30,6 @@ export interface CensusRun<Runner extends CensusRunner = WireRunner> {
   unverified?: string[];
 }
 
-export type ConfiguredRun = CensusRun & { setup?: string[] };
-
 export type AnyCensusCase = CensusCase<CensusRunner>;
 export type AnyCensusRun = CensusRun<CensusRunner>;
 
@@ -42,5 +40,4 @@ export interface CensusRequest {
   originRoot?: string;
   budget?: RunBudget;
   equivalence?: Equivalence;
-  onSetup?: (files: readonly string[]) => void;
 }

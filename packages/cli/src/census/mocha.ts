@@ -63,7 +63,6 @@ const selectionReport = z.union([
     files: z.array(z.string()),
     options: z.record(z.string(), z.unknown()),
     exit: z.boolean(),
-    requires: z.array(z.string()),
   }),
 ]);
 
@@ -233,7 +232,6 @@ function selection(request: CensusRequest) {
       options: report.options,
       exit: report.exit,
       plain,
-      requires: report.requires,
     };
   } catch (error) {
     if (error instanceof BudgetExceeded) expired = error;
@@ -403,7 +401,6 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     ) {
       return unverified("Mocha did not confirm loading every selected file exactly once");
     }
-    if (!selected.requires.length) request.onSetup?.(selected.files);
     return {
       ...run,
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) as string })),

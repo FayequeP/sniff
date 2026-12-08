@@ -99,7 +99,7 @@ function expectRemovalBlocks(verdict: Verdict, names: string[]) {
         expect.objectContaining({
           test: expect.stringMatching(new RegExp(`(?:^|\\W)${name}$`)),
           detail: expect.stringMatching(
-            /^\d+ assertions? removed from a test that passed before and after;/,
+            /^\d+ assertions? removed from a test that passed before and after\./,
           ),
         }),
       ),

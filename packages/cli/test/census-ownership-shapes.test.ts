@@ -145,7 +145,7 @@ function addChaiModules(repo: Repo, runner: Runner) {
 }
 
 const REMOVAL_BLOCK = expect.stringMatching(
-  /^\d+ assertions? removed from a test that passed before and after;/,
+  /^\d+ assertions? removed from a test that passed before and after\./,
 );
 
 function expectUnobservableWarning(verdict: Verdict, name: string, allNull = false) {

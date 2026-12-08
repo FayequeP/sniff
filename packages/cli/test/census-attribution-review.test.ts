@@ -101,7 +101,7 @@ function nativeTest(runner: Runner) {
 const supported = "test('supported', () => { expect(4).toBe(4); expect(5).toBe(5); });\n";
 const weakened = supported.replace(" expect(5).toBe(5);", "");
 const REMOVAL_BLOCK = expect.stringMatching(
-  /^\d+ assertions? removed from a test that passed before and after;/,
+  /^\d+ assertions? removed from a test that passed before and after\./,
 );
 
 describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) => {

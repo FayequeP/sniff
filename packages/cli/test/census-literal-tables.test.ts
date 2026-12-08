@@ -251,7 +251,7 @@ function check(
       severity: "error",
       file: "literal-tables.test.js",
       detail: owner
-        ? expect.stringMatching(/^1 assertion removed from a test that passed before and after;/)
+        ? expect.stringMatching(/^1 assertion removed from a test that passed before and after\./)
         : "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
     });
   }

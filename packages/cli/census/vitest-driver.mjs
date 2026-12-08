@@ -253,10 +253,8 @@ try {
   vitest = await createIsolatedVitest(input.runner, scratch, {}, options);
   const unobservableProjects = new Set();
   const attributableProjects = new Set();
-  const configuredSetup = [];
   for (const project of vitest.projects) {
     const config = project.config;
-    configuredSetup.push(...config.setupFiles, ...[config.globalSetup ?? []].flat());
     if (config.isolate === false) {
       problem(
         `Vitest project ${JSON.stringify(config.name ?? "")} sets isolate: false, so its test files share state and cannot be censused file by file`,
@@ -370,10 +368,7 @@ try {
   }
   await vitest.close();
   vitest = undefined;
-  writeFileSync(
-    input.output,
-    JSON.stringify({ tests, focused, suiteAssertionFailed, setup: configuredSetup }),
-  );
+  writeFileSync(input.output, JSON.stringify({ tests, focused, suiteAssertionFailed }));
   process.exitCode = 0;
 } catch (error) {
   if (vitest) await vitest.close().catch(() => {});

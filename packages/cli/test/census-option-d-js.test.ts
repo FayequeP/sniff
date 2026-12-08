@@ -113,7 +113,7 @@ function expectRemovalBlocks(verdict: Verdict, names: string[]) {
         expect.objectContaining({
           test: expect.stringMatching(new RegExp(`(?:^|\\W)${name}$`)),
           detail: expect.stringMatching(
-            /^\d+ assertions? removed from a test that passed before and after;/,
+            /^\d+ assertions? removed from a test that passed before and after\./,
           ),
         }),
       ),
@@ -813,8 +813,9 @@ test('invoice', () => { ${two} });\n`;
           expect(countErrors(verdict)).toEqual([expect.objectContaining({ test: "subject" })]);
           expect(verdict.status).toBe("fail");
         } else {
-          expectRemovalBlocks(verdict, ["subject"]);
-          expect(verdict.status).toBe("fail");
+          expect(countErrors(verdict)).toEqual([]);
+          expect(warningFor(verdict, "subject"), JSON.stringify(verdict.weakening)).toBe(true);
+          expect(verdict.status).toBe("pass");
         }
       },
     );

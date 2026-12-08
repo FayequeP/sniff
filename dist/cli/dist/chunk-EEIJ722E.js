@@ -1,8 +1,5 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
-  isTestRunnerConfig
-} from "./chunk-7YUSURJ2.js";
-import {
   parse
 } from "./chunk-L7PAYJ54.js";
 import {
@@ -7419,13 +7416,13 @@ defineType("TSLiteralType", {
       validate: (function() {
         const unaryExpression3 = assertNodeType("NumericLiteral", "BigIntLiteral");
         const unaryOperator = assertOneOf("-");
-        const literal2 = assertNodeType("NumericLiteral", "StringLiteral", "BooleanLiteral", "BigIntLiteral", "TemplateLiteral");
+        const literal = assertNodeType("NumericLiteral", "StringLiteral", "BooleanLiteral", "BigIntLiteral", "TemplateLiteral");
         const validator = combine(function validator2(parent, key, node) {
           if (is("UnaryExpression", node)) {
             unaryOperator(node, "operator", node.operator);
             unaryExpression3(node, "argument", node.argument);
           } else {
-            literal2(parent, key, node);
+            literal(parent, key, node);
           }
         }, {
           oneOfNodeTypes: ["NumericLiteral", "StringLiteral", "BooleanLiteral", "BigIntLiteral", "TemplateLiteral", "UnaryExpression"]
@@ -10057,13 +10054,13 @@ function tsTemplateLiteralType(quasis, types) {
   validate(defs2.types, node, "types", types, 1);
   return node;
 }
-function tsLiteralType(literal2) {
+function tsLiteralType(literal) {
   const node = {
     type: "TSLiteralType",
-    literal: literal2
+    literal
   };
   const defs2 = NODE_FIELDS.TSLiteralType;
-  validate(defs2.literal, node, "literal", literal2, 1);
+  validate(defs2.literal, node, "literal", literal, 1);
   return node;
 }
 function tsClassImplements(expression2, typeArguments = null) {
@@ -25179,22 +25176,6 @@ function shape(value, holes) {
   if (Array.isArray(value)) return `[${value.map((item) => shape(item, holes)).join(",")}]`;
   return `{${Object.keys(value).filter((key) => !SKIPPED.has(key)).sort().map((key) => `${key}:${shape(value[key], holes)}`).join(",")}}`;
 }
-function tokenText(tokens, start, end) {
-  let low = 0;
-  let high = tokens.length;
-  while (low < high) {
-    const middle = low + high >> 1;
-    if (tokens[middle].start < start) low = middle + 1;
-    else high = middle;
-  }
-  const result = [];
-  for (let index3 = low; index3 < tokens.length; index3++) {
-    const token = tokens[index3];
-    if (token.start >= end) break;
-    if (token.end <= end) result.push(token.text);
-  }
-  return result;
-}
 function outside(side) {
   const bodies = [...side.bodies].sort((a, b2) => (a.start ?? 0) - (b2.start ?? 0));
   for (const [index3, body] of bodies.entries()) {
@@ -25365,65 +25346,6 @@ function removedAssertions(base, head) {
   }
   return result;
 }
-var LOADERS = /^(?:require|import|mock|doMock|unmock|requireActual|importActual|requireMock|importMock)$/;
-function literal(node) {
-  if (node?.type === "StringLiteral") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value.cooked ?? null;
-  return null;
-}
-function importSpecifiers(program3) {
-  const found2 = /* @__PURE__ */ new Set();
-  for (const node of nodes(program3)) {
-    if ((node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source)
-      found2.add(node.source.value);
-    else if (node.type === "ImportExpression") {
-      const value = literal(node.source);
-      if (value === null) return null;
-      found2.add(value);
-    } else if (node.type === "CallExpression") {
-      const { callee } = node;
-      const name = callee.type === "Identifier" ? callee.name : callee.type === "Import" ? "import" : callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
-      if (!name || !LOADERS.test(name)) continue;
-      const value = literal(node.arguments[0]);
-      if (value === null) return null;
-      found2.add(value);
-    }
-  }
-  return [...found2];
-}
-var HOOKS = /* @__PURE__ */ new Set([
-  "expect",
-  "assert",
-  "should",
-  "chai",
-  "beforeEach",
-  "afterEach",
-  "beforeAll",
-  "afterAll",
-  "before",
-  "after"
-]);
-function assertionSites(program3, tokens) {
-  const sites = [];
-  for (const node of nodes(program3)) {
-    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
-    let callee = node.callee;
-    let hit = false;
-    for (; ; ) {
-      if ((callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && !callee.computed && callee.property.type === "Identifier" && HOOKS.has(callee.property.name))
-        hit = true;
-      if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")
-        callee = callee.object;
-      else if (callee.type === "CallExpression" || callee.type === "OptionalCallExpression")
-        callee = callee.callee;
-      else break;
-    }
-    if (hit || callee.type === "Identifier" && (HOOKS.has(callee.name) || NODE_ASSERTIONS.has(callee.name)))
-      sites.push(tokenText(tokens, node.start ?? 0, node.end ?? 0).join(" "));
-  }
-  return sites;
-}
 
 // ../cli/src/weakening/js.ts
 var TEST_FUNCTIONS = /* @__PURE__ */ new Set(["it", "test", "xit", "xtest", "fit"]);
@@ -25570,7 +25492,7 @@ var CHAI_TERMINALS = /* @__PURE__ */ new Set([
   "exist",
   "NaN"
 ]);
-function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals, setupFiles) {
+function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals) {
   budget?.check();
   const gitBudget = supervisedGroup ? void 0 : budget;
   const isJsTest = (path) => {
@@ -25701,14 +25623,14 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
       ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}${suffix}`),
       ...[".ts", ".tsx", ".js", ".mjs", ".cjs"].map((suffix) => `${target}/index${suffix}`)
     ];
-    const found2 = [];
+    const found3 = [];
     for (const candidate of candidates) {
       if (traversesSymlink(candidate, side)) return null;
       const source = readSource(candidate, side);
-      if (source !== null) found2.push({ path: candidate, source });
-      if (candidate === target && found2.length) return found2[0] ?? null;
+      if (source !== null) found3.push({ path: candidate, source });
+      if (candidate === target && found3.length) return found3[0] ?? null;
     }
-    return found2.length === 1 ? found2[0] ?? null : null;
+    return found3.length === 1 ? found3[0] ?? null : null;
   };
   const readModule = (from, specifier, side) => {
     if (!isLocalSpecifier(specifier) || specifier.includes("\0")) return null;
@@ -26076,78 +25998,7 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
     return null;
   };
   const provenLosses = losses ? [] : void 0;
-  const assertionSitesCache = /* @__PURE__ */ new Map();
-  const gainsAssertions = (file2) => {
-    const key = `${file2.oldPath ?? ""}\0${file2.path}`;
-    if (!assertionSitesCache.has(key)) {
-      const sites = (path, side) => {
-        if (path === void 0) return [];
-        const source = readSource(path, side);
-        if (source === null) return null;
-        const parsed = parseProof(source, path);
-        return "error" in parsed ? null : assertionSites(parsed.program, parsed.tokens);
-      };
-      const before = sites(file2.status === "A" ? void 0 : file2.oldPath ?? file2.path, "base");
-      const after = sites(file2.status === "D" ? void 0 : file2.path, "head");
-      let gains = before === null || after === null;
-      if (!gains && before && after) {
-        const remaining = /* @__PURE__ */ new Map();
-        for (const site of before) remaining.set(site, (remaining.get(site) ?? 0) + 1);
-        gains = after.some((site) => {
-          const count = remaining.get(site) ?? 0;
-          remaining.set(site, count - 1);
-          return count <= 0;
-        });
-      }
-      assertionSitesCache.set(key, gains);
-    }
-    return assertionSitesCache.get(key) ?? true;
-  };
-  const withoutExtension = (path) => path.replace(/\.(?:[cm]?[jt]sx?|json)$/, "");
-  const removalScope = (path, basePath, specifiers) => {
-    if (setupFiles && (!setupFiles.base || !setupFiles.head)) return false;
-    const setup2 = /* @__PURE__ */ new Set([...setupFiles?.base ?? [], ...setupFiles?.head ?? []]);
-    const workspaces = (specifiers ?? []).flatMap((specifier) => {
-      if (specifier.startsWith(".") || specifier.startsWith("node:") || isBuiltin(specifier))
-        return [];
-      const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-      return ["base", "head"].flatMap(
-        (side) => metadata(side).manifests.filter(({ data }) => data.name === name).map(({ directory }) => directory)
-      );
-    });
-    const targets = (specifiers ?? []).flatMap((specifier) => {
-      if (specifier.startsWith("node:") || isBuiltin(specifier)) return [];
-      if (specifier.startsWith("."))
-        return [basePath, path].map((from) => ({
-          exact: true,
-          target: withoutExtension(posix.normalize(posix.join(posix.dirname(from), specifier)))
-        }));
-      const rest = specifier.startsWith("@") ? specifier.split("/").slice(1).join("/") : specifier.replace(/^(?:~\/|#\/?)/, "");
-      return rest ? [{ exact: false, target: withoutExtension(rest) }] : [];
-    });
-    const imported = (candidate) => {
-      const stem = withoutExtension(candidate);
-      return targets.some(
-        ({ exact, target }) => exact ? stem === target || stem === `${target}/index` : stem === target || stem.endsWith(`/${target}`) || stem === `${target}/index` || stem.endsWith(`/${target}/index`)
-      );
-    };
-    const testRelated = (candidate) => {
-      const name = posix.basename(candidate);
-      const role = classify(candidate)?.role;
-      return role === "test" || role === "config" || isTestRunnerConfig(candidate) || name === "package.json" || TS_CONFIG.test(name) || LOADER_CONFIG.test(name) || /^(?:\.babelrc(?:\.[cm]?js|\.json)?|babel\.config\.(?:[cm]?[jt]s|json))$/.test(name) || candidate.split("/").includes("__mocks__");
-    };
-    return diff.files.every((file2) => {
-      const paths = [file2.path, ...file2.oldPath ? [file2.oldPath] : []];
-      if (paths.includes(path) || paths.includes(basePath)) return true;
-      if (paths.some(
-        (candidate) => setup2.has(candidate) || testRelated(candidate) || imported(candidate) || specifiers === null && MODULE_FILE.test(candidate) || workspaces.some(
-          (directory) => directory === "." || candidate.startsWith(`${directory}/`)
-        )
-      ))
-        return false;
-      return !paths.some((candidate) => MODULE_FILE.test(candidate)) || !gainsAssertions(file2);
-    });
-  };
+  const found2 = [];
   const findings = [
     ...unreadable,
     ...analyzeJsTests(
@@ -26157,9 +26008,8 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
       readProofConfig,
       provenLosses,
       removals ? {
-        proofs: removals,
-        vitest: (path, side) => runnerIdentity?.[side][path] === true,
-        scope: removalScope
+        proofs: found2,
+        vitest: (path, side) => runnerIdentity?.[side][path] === true
       } : void 0
     ),
     ...configFindings(diff.files)
@@ -26168,6 +26018,12 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   );
   budget?.check();
   if (losses && provenLosses) losses.push(...provenLosses);
+  if (removals && diff.files.every(
+    (file2) => found2.some(
+      (proof) => proof.file === file2.path && proof.baseFile === (file2.oldPath ?? file2.path)
+    )
+  ))
+    removals.push(...found2);
   return findings;
 }
 function isLocalSpecifier(specifier) {
@@ -26249,8 +26105,8 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
       blocks: pairBlocks(baseSuite, headSuite),
       changed: file2.base !== file2.head,
       sides: base !== null && head !== null && "suite" in base && "suite" in head ? {
-        base: { program: base.program, tokens: base.tokens, bodies: base.testBodies },
-        head: { program: head.program, tokens: head.tokens, bodies: head.testBodies }
+        base: { program: base.program, bodies: base.testBodies },
+        head: { program: head.program, bodies: head.testBodies }
       } : null
     });
   }
@@ -26477,13 +26333,12 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
   const removalsIn = (path, basePath, sides) => {
     if (!removal || !sides) return null;
     if (!removalCache.has(path)) {
-      const found2 = removedAssertions(
-        { ...sides.base, vitest: removal.vitest(basePath, "base") },
-        { ...sides.head, vitest: removal.vitest(path, "head") }
-      );
       removalCache.set(
         path,
-        found2 && removal.scope(path, basePath, importSpecifiers(sides.base.program)) ? found2 : null
+        removedAssertions(
+          { ...sides.base, vitest: removal.vitest(basePath, "base") },
+          { ...sides.head, vitest: removal.vitest(path, "head") }
+        )
       );
     }
     return removalCache.get(path) ?? null;
@@ -28695,14 +28550,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       test.counts.lossContext = lossContext;
     }
   }
-  return {
-    suite,
-    program: program3,
-    testBodies,
-    suiteCallbacks: executedSuiteCallbacks,
-    functions,
-    tokens
-  };
+  return { suite, program: program3, testBodies, suiteCallbacks: executedSuiteCallbacks, functions };
 }
 function scanCensusFacts(source, file2, cwd, readModule) {
   let scanned;
@@ -29691,12 +29539,12 @@ function resolveApi(callee, aliases, namespaces2, constants, mutations, shadowed
   let each = null;
   for (const { name: modifier, args: modifierArgs, table: tagged } of modifiers) {
     const [first] = modifierArgs ?? [];
-    const literal2 = first?.type === "BooleanLiteral" ? first.value : void 0;
+    const literal = first?.type === "BooleanLiteral" ? first.value : void 0;
     if (modifier === "skip" || modifier === "todo") {
       skip2 = `${name}.${modifier}`;
       skipMayRun = false;
     } else if (modifier === "skipIf" || modifier === "runIf") {
-      const shouldSkip = literal2 === void 0 ? void 0 : modifier === "skipIf" ? literal2 : !literal2;
+      const shouldSkip = literal === void 0 ? void 0 : modifier === "skipIf" ? literal : !literal;
       skip2 = shouldSkip === false ? null : `${name}.${modifier}`;
       skipMayRun = shouldSkip === void 0;
     }
@@ -29943,7 +29791,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
     table = stripType(value) ?? void 0;
   }
   if (!tagged && table?.type !== "ArrayExpression") return null;
-  const literal2 = (node) => {
+  const literal = (node) => {
     if (!node) return void 0;
     if (node.type === "StringLiteral" || node.type === "NumericLiteral" || node.type === "BooleanLiteral")
       return node.value;
@@ -29952,7 +29800,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
       return node.operator === "-" ? -node.argument.value : node.argument.value;
     }
     if (node.type === "ArrayExpression") {
-      const items = node.elements.map(literal2);
+      const items = node.elements.map(literal);
       return items.every((item) => item !== void 0) ? items : void 0;
     }
     if (node.type === "ObjectExpression") {
@@ -29960,7 +29808,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
       for (const property of node.properties) {
         if (property.type !== "ObjectProperty" || property.computed) return void 0;
         const key = property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null;
-        const value = literal2(property.value);
+        const value = literal(property.value);
         if (key === null || key === "__proto__" || value === void 0) return void 0;
         object[key] = value;
       }
@@ -29980,7 +29828,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
       const value = /* @__PURE__ */ Object.create(null);
       for (const [offset, key] of header.entries()) {
         const expression2 = tagged.expressions[i + offset];
-        const item = expression2 ? literal2(expression2) : void 0;
+        const item = expression2 ? literal(expression2) : void 0;
         if (item === void 0) return null;
         value[key] = item;
       }
@@ -29989,7 +29837,7 @@ function parameterizedRows(registration, constants, mutations, scopes) {
   } else if (table?.type === "ArrayExpression") {
     for (const row of table.elements) {
       if (!row || row.type === "SpreadElement") return null;
-      const value = literal2(row);
+      const value = literal(row);
       if (value === void 0) return null;
       rowValues.push(value);
     }
@@ -30239,9 +30087,9 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
     if (!argument) return "unknown";
     if (argument.type === "Identifier" && argument.name === "undefined" && !declarations.has("undefined"))
       return "any";
-    const literal2 = literalValue(argument);
-    if (literal2 && literal2.value === void 0) return "any";
-    if (literal2 && typeof literal2.value === "string" && literal2.value.length > 0)
+    const literal = literalValue(argument);
+    if (literal && literal.value === void 0) return "any";
+    if (literal && typeof literal.value === "string" && literal.value.length > 0)
       return "specific";
     if (argument.type === "RegExpLiteral" && /^[a-zA-Z0-9 _-]+$/.test(argument.pattern))
       return "specific";

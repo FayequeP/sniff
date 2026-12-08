@@ -120,12 +120,12 @@ For pytest, when the Python path or a setuptools editable finder (as flat-layout
 
 An assertion-loss error comes from one of two rules. Both require a uniquely matched test that passed at the merge base and at the head, and a census that completed on both sides. Like a newly skipped test, the error stays in **Sniff analysis** with either `deletions` setting, and there's no deletion-bypass route: you clear it by restoring the assertion or by a maintainer override of the required check.
 
-The removal rule covers Vitest, Jest and Mocha. It blocks when all of these hold:
+The removal rule covers Vitest, Jest and Mocha. It blocks only when all of these hold:
 
-- The test file's syntax tree outside test callback bodies is unchanged; whitespace and comments are ignored, but an edit that changes how the code parses, such as a line break after `return`, is not. That includes imports, hooks, helpers, each-tables, test titles and callback parameters.
-- Every changed test body in the file is a pure removal.
-- The test's body is its base body with one or more top-level statements removed, the remaining statements unchanged and in order, and its directives such as `"use strict"` unchanged.
-- The base body has no `return` or `throw` anywhere outside nested functions, so every top-level statement runs whenever the test passes.
+- Every file the pull request changes, compared between the base and the head, is a test file the census collected and holds at least one qualifying removal. Any other added, modified, deleted or renamed file stops the rule for the whole pull request. That includes setup, hook and configuration files, `package.json`, lockfiles, snapshots, source and documentation files, and test files without a qualifying removal.
+- In each of those files, the syntax tree outside the changed test bodies is unchanged. Whitespace and comments are ignored, but an edit that changes how the code parses, such as a line break after `return`, is not. Imports, hooks, helpers, each-tables, test titles and callback parameters therefore stay as they were.
+- Every changed test body is a pure removal: the base body with one or more top-level statements removed, the remaining statements and directives such as `"use strict"` unchanged and in order.
+- The base body has no `return` or `throw` outside nested functions, so every top-level statement runs whenever the test passes.
 - No removed statement is identical to a remaining one.
 - Each removed statement is exactly one assertion call:
   - `expect(…)`, optionally through `.not`, `.resolves` or `.rejects` (the last two only when awaited), ending in one of Jest's or Vitest's built-in matchers. Custom matchers don't qualify.
@@ -136,24 +136,12 @@ The removal rule covers Vitest, Jest and Mocha. It blocks when all of these hold
   - For Jest, the global or an import from `@jest/globals`.
   - For Vitest, the global, or an import from `vitest` when Sniff has verified that it resolves to the running Vitest.
   - Node and Chai `assert` calls qualify on every runner, so Mocha tests qualify.
-- The test file loads modules only through literal specifiers. A computed `import()`, `require()` or `jest.mock()` argument stops the rule.
-- Sniff resolved every runner's configured setup files on both sides. These are Jest's `setupFiles`, `setupFilesAfterEnv`, `globalSetup`, `globalTeardown`, `testEnvironment`, `resolver` and `transform` modules; Vitest's `setupFiles` and `globalSetup` for every project; and every file Mocha loads, including `--file` entries. A Mocha `--require` module can't be resolved this way, so it stops the rule.
-- No other file changed in the pull request is any of these:
-  - a test file;
-  - one of the configured setup files above;
-  - a runner, TypeScript, Babel or bundler configuration file;
-  - `package.json`;
-  - a file under `__mocks__`;
-  - a module the test file imports directly, or any file in a workspace package the test file imports by name;
-  - a JavaScript or TypeScript module that gains an assertion call, a Node assertion function call or a test-hook registration.
 - When the runtime counts are observable on both sides, they fall by exactly the number of removed assertion calls. Otherwise the result is an `assertions_removed` warning.
 
-Unobservable counts don't prevent the block. The removal rule has these limits:
+Unobservable counts don't prevent the block. Independent removals in several tests, in one file or several, each produce their own error. The removal rule has these limits:
 
-- An assertion removed together with any other edit to the same test, or to the rest of the file, is not a pure removal and is handled by the two-signal rule below.
-- Removing a redundant assertion, such as `toBeDefined()` beside `toEqual()` on the same value, still blocks.
-- Direct imports are matched by path: relative specifiers resolve lexically, and aliases such as `@/`, `~/` and `#` match by path suffix. A package name counts only when a `package.json` in the repository declares it.
-- The file check looks one level deep. It doesn't follow imports of imported modules or of setup files, Jest `moduleNameMapper` targets, or installed packages, so a changed module reached only that way is excluded unless it gains an assertion call or hook registration. A changed module that only calls an existing assertion helper from an existing hook, reached only that way, isn't recognized and can cause a false block.
+- An assertion removed together with any other edit, whether to the same test, to the file outside the changed test bodies, or to any other file, is not covered by this rule and is handled by the two-signal rule below.
+- The rule doesn't judge whether the removed check was redundant. Removing an assertion still blocks when an unchanged hook, setup file or another assertion already checks the same thing; a maintainer can override the required check for such a removal.
 
 For the two-signal rule, both signals must agree. A conservative, fail-closed static proof must establish a net loss in the test's own body of supported `expect` matchers in JavaScript or TypeScript, or Python `assert` statements subject to pytest rewriting. Removing those assertions must be the test's only body change, all changed paths must be ordinary modules, and relevant test configuration and dependencies must be stable. The observed runtime count must also fall from a positive base count to a lower head count. A runtime drop without the static proof, or a proven static loss without a matching observable runtime drop, produces an `assertions_removed` warning instead. This includes a static loss masked by a steady, increased, or unobservable runtime count. A runtime increase alone, without a proven static loss or another failure, does not produce an assertion-loss finding.
 

@@ -304,7 +304,7 @@ export function compareCensus(
           "assertions_removed",
           after,
           exact
-            ? `${calls} removed from a test that passed before and after; the rest of the test file is unchanged.${
+            ? `${calls} removed from a test that passed before and after. The rest of the test body is unchanged, and every changed file in the pull request differs from its base only by whole assertion statements removed from test bodies.${
                 counted
                   ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
                   : ""

@@ -20,7 +20,6 @@ function removals(
   before: Files,
   after: Files,
   identity?: { base: Record<string, boolean>; head: Record<string, boolean> },
-  setupFiles?: { base: string[] | null; head: string[] | null },
 ) {
   const repo = createRepo();
   try {
@@ -35,17 +34,7 @@ function removals(
     const head = repo.commit("head");
     const diff = computeDiff({ cwd: repo.dir, base, head });
     const proofs: AssertionRemovalProof[] = [];
-    jsWeakening(
-      diff,
-      createClassifier(),
-      false,
-      undefined,
-      undefined,
-      [],
-      identity,
-      proofs,
-      setupFiles,
-    );
+    jsWeakening(diff, createClassifier(), false, undefined, undefined, [], identity, proofs);
     return proofs;
   } finally {
     repo.cleanup();
@@ -194,24 +183,22 @@ describe("rule S: syntactic assertion removal", () => {
   });
 });
 
-describe("PR-scope guard", () => {
+describe("file-scope rule", () => {
   const base = {
     [spec]: jestFile(two),
-    "src/other.test.js": 'it("x", () => expect(1).toBe(1));\n',
+    "src/other.test.js": 'it("x", () => {\n  expect(1).toBe(1);\n  expect(2).toBe(2);\n});\n',
+    "src/helper.js": 'exports.check = () => { require("node:assert").ok(true); };\n',
   };
   const head = { [spec]: jestFile(one) };
 
   it.each([
     [
       "another test file",
-      { "src/other.test.js": 'it("x", () => { expect(1).toBe(1); expect(2).toBe(2); });\n' },
+      { "src/other.test.js": 'it("x", () => {\n  expect(1).toBe(1);\n  expect(3).toBe(3);\n});\n' },
     ],
     ["a deleted test file", { "src/other.test.js": "" }],
-    [
-      "a setup file that gains an assertion",
-      { "jest.setup.js": "afterEach(() => expect(1).toBe(1));\n" },
-    ],
-    ["a setup file that gains a hook", { "test/setup.js": "afterEach(() => check());\n" }],
+    ["an added test file", { "src/new.test.js": 'it("y", () => expect(1).toBe(1));\n' }],
+    ["a setup file", { "jest.setup.js": "afterEach(() => check());\n" }],
     ["a module imported by the test", { "src/sum.js": "exports.sum = (a, b) => a + b + 0;\n" }],
     ["a mock", { "src/__mocks__/sum.js": "exports.sum = () => 3;\n" }],
     ["the runner configuration", { "jest.config.js": "module.exports = {};\n" }],
@@ -220,34 +207,25 @@ describe("PR-scope guard", () => {
       { "package.json": JSON.stringify({ private: true, scripts: { test: "jest --ci" } }) },
     ],
     ["a TypeScript configuration", { "tsconfig.json": "{}\n" }],
-    ["an unparseable module", { "src/broken.js": "export const = ;\n" }],
+    ["an unrelated source module", { "src/other.js": "exports.other = () => 1;\n" }],
+    ["documentation", { "README.md": "# docs\n" }],
+    ["a helper that only loses assertions", { "src/helper.js": "exports.check = () => {};\n" }],
   ])("refuses when the PR also changes %s", (_name, extra) => {
     expect(removals(base, { ...head, ...extra })).toEqual([]);
   });
 
-  it("refuses a change to a module imported through an alias", () => {
-    const aliased = jestFile(two).replace('require("./sum")', 'require("@/sum")');
-    expect(
-      removals(
-        { [spec]: aliased },
-        {
-          [spec]: jestFile(one).replace('require("./sum")', 'require("@/sum")'),
-          "src/sum.js": "exports.sum = (a, b) => b + a;\n",
-        },
-      ),
-    ).toEqual([]);
-  });
-
-  it.each([
-    ["an unrelated source module", { "src/other.js": "exports.other = () => 1;\n" }],
-    ["documentation", { "README.md": "# docs\n" }],
-    ["a helper that only loses assertions", { "src/helper.js": "exports.check = () => {};\n" }],
-  ])("still proves the removal beside %s", (_name, extra) => {
-    const before = {
-      ...base,
-      "src/helper.js": 'exports.check = () => { require("node:assert").ok(true); };\n',
-    };
-    expect(removals(before, { ...head, ...extra })).toEqual([removal()]);
+  it("proves pure removals in every changed test file", () => {
+    const proofs = removals(base, {
+      ...head,
+      "src/other.test.js": 'it("x", () => {\n  expect(1).toBe(1);\n});\n',
+    });
+    expect(proofs).toHaveLength(2);
+    expect(proofs).toEqual(
+      expect.arrayContaining([
+        removal(),
+        expect.objectContaining({ file: "src/other.test.js", identity: JSON.stringify(["x"]) }),
+      ]),
+    );
   });
 });
 
@@ -285,47 +263,14 @@ describe("round-1 false-block regressions", () => {
     ).toEqual([]);
   });
 
-  it("refuses a change to a workspace package the test imports", () => {
-    const uses = (name: string) => (body: string) =>
-      jestFile(body, `const { check } = require("${name}");\n`);
-    const files = (name: string) =>
-      [
-        {
-          [spec]: uses(name)(two),
-          "packages/assertions/package.json": JSON.stringify({
-            name: "@acme/check",
-            main: "lib/main.js",
-          }),
-          "packages/assertions/lib/main.js": "exports.check = () => {};\n",
-        },
-        {
-          [spec]: uses(name)(one),
-          "packages/assertions/lib/main.js":
-            'exports.check = (value) => require("node:assert").ok(value);\n',
-        },
-      ] as const;
-    expect(removals(...files("@acme/check"))).toEqual([]);
-    expect(removals(...files("@acme/other"))).toEqual([removal()]);
-  });
-
-  it("refuses a computed import beside a changed module", () => {
-    const load = "const load = () => require(process.env.HELPER);\n";
-    const before = { [spec]: jestFile(two, load), "src/helper.js": "exports.check = () => {};\n" };
-    const after = { [spec]: jestFile(one, load) };
-    expect(removals(before, after)).toEqual([removal()]);
-    expect(
-      removals(before, { ...after, "src/helper.js": "exports.check = (value) => value;\n" }),
-    ).toEqual([]);
-  });
-
-  it("refuses a change to a configured setup file and an unresolved setup", () => {
+  it("refuses an assertion moved into a setup file's existing hook", () => {
     const lifecycle = (body: string) => `function auditTotal() {${body}}\nafterEach(auditTotal);\n`;
-    const before = { [spec]: jestFile(two), "support/lifecycle.cjs": lifecycle("") };
-    const after = { [spec]: jestFile(one), "support/lifecycle.cjs": lifecycle(" verify(); ") };
-    const configured = ["support/lifecycle.cjs", "node_modules/jest-environment-node/index.js"];
-    expect(removals(before, after, undefined, { base: configured, head: configured })).toEqual([]);
-    expect(removals(before, after, undefined, { base: [], head: [] })).toEqual([removal()]);
-    expect(removals(before, after, undefined, { base: [], head: null })).toEqual([]);
+    expect(
+      removals(
+        { [spec]: jestFile(two), "support/lifecycle.cjs": lifecycle("") },
+        { [spec]: jestFile(one), "support/lifecycle.cjs": lifecycle(" verify(); ") },
+      ),
+    ).toEqual([]);
   });
 });
 
