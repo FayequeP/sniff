@@ -13,15 +13,15 @@ Sniff 1.1.0 widens which real-world test setups the runtime census can verify, a
 ## What blocks and what warns
 
 - **Loosened matchers warn.** `assertion_loosened` (for example `toBe(1)` → `toBeDefined()` or `assert x == 3` → `assert x`) is always a warning in 1.1 and never fails the gate. Constant expressions such as `assert 2 + 2 == 4` → `assert 2 + 2` are no longer reported as loosenings.
-- **Removed assertions block.** In Vitest, Jest and Mocha, `assertions_removed` is an error when all of these hold:
+- **Removed assertions warn.** In Vitest, Jest and Mocha, a removed assertion is reported as an `assertions_removed` warning that names the test and each removed line. The warning never fails the check: it doesn't change the verdict, the exit code or the check result in either `deletions` mode. It's reported when all of these hold:
   - Every path Git lists as changed between the base and the head, including binary files, submodules, symlinks and mode-only changes, is a test file the census collected that holds at least one qualifying removal at the same path on both sides. Any other path stops the rule, including setup, hook and configuration files, `package.json`, lockfiles, snapshots, fixtures and source files. So does a renamed, moved or copied test file.
   - In those files, nothing outside the changed test bodies parses differently.
   - The test passed at the base and at the head. Its body lost one or more whole top-level assertion statements, and the rest of the body stayed the same. The base body has no `return` or `throw` that could skip them.
   - Each removed statement has a canonical form: an `expect(…)` call ending in a built-in matcher of the runner the census ran (Jest: shipped by both Jest 29 and 30; Vitest: shipped by both Vitest 4 and 5), with `.resolves` or `.rejects` only as the direct operand of `await`; or `assert(…)`/`assert.<method>(…)` on a module-level `assert` binding of `node:assert` or Chai's `assert`, with `rejects` and `doesNotReject` only when awaited. Destructured, aliased or otherwise rebound matchers and asserters don't qualify.
   - The test callback isn't a generator, and neither version of the test file visibly replaces an asserter: no `expect.extend`, spies, mocks, stubs or replacements aimed at `expect` or `assert`, and no assignments to their members.
-  - Where the run observes assertion counts on both sides, they fall by exactly the removed calls.
+  - Where the run observes assertion counts on both sides, they fall by exactly the removed calls; otherwise the warning says the removal could not be confirmed.
 
-  Unobservable counts don't prevent the block. The error stays in **Sniff analysis** in both deletion modes, as a newly skipped test does. Removing an assertion blocks even when an unchanged hook or another assertion already checks the same thing. Any other assertion loss is advisory unless a static in-test loss and a runtime count drop for the same test agree, as before. See the README's blocking contract for the full rule and its limits.
+  When a static in-test loss and a runtime count drop for the same test agree, `assertions_removed` is still an error, as in 1.0. Any other assertion loss is advisory, as before. See the README's blocking contract for the full rule and its limits.
 - Deleted, newly skipped, todo and focused tests still fail the gate as in 1.0.
 
 ## New

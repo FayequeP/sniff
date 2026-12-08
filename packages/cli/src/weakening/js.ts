@@ -1071,7 +1071,11 @@ export function analyzeJsTests(
     head: Suite | null;
     blocks: Map<Block, Block>;
     changed: boolean;
-    sides: { base: Omit<RemovalSide, "vitest">; head: Omit<RemovalSide, "vitest"> } | null;
+    sides: {
+      base: Omit<RemovalSide, "vitest">;
+      head: Omit<RemovalSide, "vitest">;
+      source: string;
+    } | null;
   }[] = [];
   for (const file of files) {
     const basePath = file.basePath ?? file.path;
@@ -1159,6 +1163,7 @@ export function analyzeJsTests(
           ? {
               base: { program: base.program, bodies: base.testBodies },
               head: { program: head.program, bodies: head.testBodies },
+              source: file.base ?? "",
             }
           : null,
     });
@@ -1883,11 +1888,15 @@ export function analyzeJsTests(
           found?.baseBody === previous.callback.body
             ? lossIdentity(previous, test, base, head, basePath, path)
             : null;
-        if (found && proof) {
+        if (found && proof && sides) {
           const entry: AssertionRemovalProof = {
             ...proof,
             removed: found.removed,
             runners: found.runners,
+            lines: found.statements.map(({ line, start, end }) => {
+              const text = sides.source.slice(start, end).replace(/\s+/g, " ");
+              return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };
+            }),
           };
           const key = JSON.stringify(entry);
           if (!removal.proofs.some((item) => JSON.stringify(item) === key))

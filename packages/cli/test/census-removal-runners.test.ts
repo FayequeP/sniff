@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import {
   constants,
   cpSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   realpathSync,
@@ -9,6 +11,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
 import type { Verdict } from "../src/verdict.js";
@@ -18,6 +21,7 @@ type Runner = "vitest" | "jest" | "mocha";
 type Files = Record<string, string>;
 
 const require = createRequire(import.meta.url);
+const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
 const witness = process.env.SNIFF_TEST_WITNESS || undefined;
 const runners: Record<Runner, string | undefined> = {
   vitest: process.env.SNIFF_TEST_VITEST ?? dirname(require.resolve("vitest/package.json")),
@@ -80,6 +84,13 @@ function check(project: ReturnType<typeof fixture>, after: Files): Verdict {
   return verdict;
 }
 
+const RULE_S = expect.stringContaining("This is a warning and doesn't fail the check.");
+const ruleS = (verdict: Verdict) =>
+  verdict.weakening.filter(
+    (finding) =>
+      finding.rule === "assertions_removed" &&
+      finding.detail.includes("removed from a test that passed before and after"),
+  );
 const removals = (verdict: Verdict, file = "sum.test.js") =>
   verdict.weakening.filter(
     (finding) =>
@@ -101,8 +112,8 @@ const one = "    expect(sum(1, 2)).toBe(3);";
 const esmSum = "export const sum = (a, b) => a + b;\n";
 const cjsSum = "exports.sum = (a, b) => a + b;\n";
 
-describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }, () => {
-  it("blocks with observable counts that drop by exactly the removed call", () => {
+describe.skipIf(!runners.vitest)("rule S warns on Vitest", { timeout: 300_000 }, () => {
+  it("keeps the 1.0 two-signal error when observable counts drop by exactly the removed call", () => {
     const verdict = check(fixture("vitest", { "sum.js": esmSum, "sum.test.js": vitestTest(two) }), {
       "sum.test.js": vitestTest(one),
     });
@@ -110,13 +121,14 @@ describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }
     expect(removals(verdict)).toEqual([
       expect.objectContaining({
         severity: "error",
-        detail: expect.stringContaining("fell from 2 to 1"),
+        detail:
+          "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
       }),
     ]);
     expect(verdict.status).toBe("fail");
   });
 
-  it("blocks when a setup file leaves the counts unobservable", () => {
+  it("warns when a setup file leaves the counts unobservable", () => {
     const verdict = check(
       fixture("vitest", {
         "sum.js": esmSum,
@@ -127,11 +139,13 @@ describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }
       { "sum.test.js": vitestTest(one) },
     );
     expect(counts(verdict)).toEqual([null, null]);
-    expect(removals(verdict)).toEqual([expect.objectContaining({ severity: "error" })]);
-    expect(verdict.status).toBe("fail");
+    expect(removals(verdict)).toEqual([
+      expect.objectContaining({ severity: "warning", detail: RULE_S }),
+    ]);
+    expect(verdict.status).toBe("pass");
   });
 
-  it("vetoes the block when observable counts drop by more than the removed calls", () => {
+  it("reports an unconfirmed removal when observable counts drop by more than the removed calls", () => {
     const helper = "function checked(value) {\n  expect(value).toBe(3);\n  return value;\n}\n";
     const source = (body: string) =>
       vitestTest(body).replace('describe("sum"', `${helper}describe("sum"`);
@@ -145,7 +159,12 @@ describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }
       { "sum.test.js": source("    expect(sum(2, 2)).toBe(4);") },
     );
     expect(counts(verdict)).toEqual([3, 1]);
-    expect(removals(verdict)).toEqual([expect.objectContaining({ severity: "warning" })]);
+    expect(removals(verdict)).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        detail: expect.stringContaining("so the removal could not be confirmed"),
+      }),
+    ]);
     expect(verdict.status).toBe("pass");
   });
 
@@ -176,7 +195,7 @@ describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }
       }),
       { "sum.test.js": vitestTest(one), ...moved },
     );
-    expect(removals(verdict).filter((finding) => finding.severity === "error")).toEqual([]);
+    expect(ruleS(verdict)).toEqual([]);
     expect(verdict.status).toBe("pass");
   });
 
@@ -197,15 +216,13 @@ describe.skipIf(!runners.vitest)("rule S blocks on Vitest", { timeout: 300_000 }
         "root-setup.js": `${declare}export default function setup() { same(2 + 2, 4); }\n`,
       },
     );
-    expect(
-      removals(verdict, "total.test.js").filter((finding) => finding.severity === "error"),
-    ).toEqual([]);
+    expect(ruleS(verdict)).toEqual([]);
     expect(verdict.status).toBe("pass");
   });
 });
 
-describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, () => {
-  it("blocks with observable counts that drop by exactly the removed call", () => {
+describe.skipIf(!runners.jest)("rule S warns on Jest", { timeout: 300_000 }, () => {
+  it("keeps the 1.0 two-signal error when observable counts drop by exactly the removed call", () => {
     const verdict = check(fixture("jest", { "sum.js": cjsSum, "sum.test.js": jestTest(two) }), {
       "sum.test.js": jestTest(one),
     });
@@ -213,13 +230,14 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
     expect(removals(verdict)).toEqual([
       expect.objectContaining({
         severity: "error",
-        detail: expect.stringContaining("fell from 2 to 1"),
+        detail:
+          "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
       }),
     ]);
     expect(verdict.status).toBe("fail");
   });
 
-  it("blocks when a setup file leaves the counts unobservable", () => {
+  it("warns when a setup file leaves the counts unobservable", () => {
     const verdict = check(
       fixture(
         "jest",
@@ -233,8 +251,10 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       { "sum.test.js": jestTest(one) },
     );
     expect(counts(verdict)).toEqual([null, null]);
-    expect(removals(verdict)).toEqual([expect.objectContaining({ severity: "error" })]);
-    expect(verdict.status).toBe("fail");
+    expect(removals(verdict)).toEqual([
+      expect.objectContaining({ severity: "warning", detail: RULE_S }),
+    ]);
+    expect(verdict.status).toBe("pass");
   });
 
   it("refuses an assertion moved to a helper imported in the same PR", () => {
@@ -242,7 +262,7 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       "sum.test.js": jestTest(one),
       "sum.js": "exports.sum = (a, b) => {\n  const total = a + b;\n  return total;\n};\n",
     });
-    expect(removals(verdict).filter((finding) => finding.severity === "error")).toEqual([]);
+    expect(ruleS(verdict)).toEqual([]);
     expect(verdict.status).toBe("pass");
   });
 
@@ -268,9 +288,7 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
         "support/lifecycle.cjs": `${declare}function auditTotal() { strictEqual(actual, 4); }\nafterEach(auditTotal);\n`,
       },
     );
-    expect(
-      removals(verdict, "spec/total.test.cjs").filter((finding) => finding.severity === "error"),
-    ).toEqual([]);
+    expect(ruleS(verdict)).toEqual([]);
     expect(verdict.status).not.toBe("fail");
   });
 
@@ -293,9 +311,7 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
         "support/global.cjs": `${declare}module.exports = async () => { same(2 + 2, 4); };\n`,
       },
     );
-    expect(
-      removals(verdict, "spec/total.test.cjs").filter((finding) => finding.severity === "error"),
-    ).toEqual([]);
+    expect(ruleS(verdict)).toEqual([]);
     expect(verdict.status).not.toBe("fail");
   });
 
@@ -308,10 +324,7 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       }),
       { "sum.test.js": jestTest(one), "fixtures/data.bin": "\u0000\u0001\u0002b" },
     );
-    expect(
-      removals(verdict).filter((finding) => finding.severity === "error"),
-      JSON.stringify(verdict.weakening),
-    ).toEqual([]);
+    expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
   });
 
   it("refuses a test moved next to a support module with its own hook", () => {
@@ -326,15 +339,10 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       }),
       { "unit/arith.test.js": "", "integration/arith.test.js": arith("") },
     );
-    expect(
-      verdict.weakening.filter(
-        (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
-      ),
-      JSON.stringify(verdict.weakening),
-    ).toEqual([]);
+    expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
   });
 
-  it("refuses an unawaited destructured rejects call and blocks an awaited canonical one", () => {
+  it("refuses an unawaited destructured rejects call and warns on an awaited canonical one", () => {
     const source = (head: string, line: string) =>
       `${head}const { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", async () => {\n    expect(sum(1, 2)).toBe(3);\n${line}  });\n});\n`;
     const run = (head: string, line: string) =>
@@ -345,13 +353,15 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       'const { rejects } = require("node:assert/strict");\n',
       '    rejects(Promise.reject(new Error("x")));\n',
     );
-    expect(removals(destructured).filter((finding) => finding.severity === "error")).toEqual([]);
+    expect(ruleS(destructured)).toEqual([]);
     const awaited = run(
       'const assert = require("node:assert/strict");\n',
       '    await assert.rejects(Promise.reject(new Error("x")));\n',
     );
-    expect(removals(awaited)).toEqual([expect.objectContaining({ severity: "error" })]);
-    expect(awaited.status).toBe("fail");
+    expect(removals(awaited)).toEqual([
+      expect.objectContaining({ severity: "warning", detail: RULE_S }),
+    ]);
+    expect(awaited.status).toBe("pass");
   });
 
   it("refuses a custom toBeTypeOf matcher that only Vitest ships as a built-in", () => {
@@ -368,10 +378,7 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       ),
       { "sum.test.js": jestTest(one) },
     );
-    expect(
-      removals(verdict).filter((finding) => finding.severity === "error"),
-      JSON.stringify(verdict.weakening),
-    ).toEqual([]);
+    expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
   });
 
   it("refuses an assertion whose method the test file replaces with a spy", () => {
@@ -384,31 +391,33 @@ describe.skipIf(!runners.jest)("rule S blocks on Jest", { timeout: 300_000 }, ()
       }),
       { "sum.test.js": source("") },
     );
-    expect(
-      removals(verdict).filter((finding) => finding.severity === "error"),
-      JSON.stringify(verdict.weakening),
-    ).toEqual([]);
+    expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
   });
 
-  it("blocks two independent sibling removals with two findings", () => {
+  it("warns on two independent sibling removals with two findings", () => {
     const source = (body: string) =>
       `const { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", () => {\n${body}\n  });\n  it("doubles", () => {\n${body}\n  });\n});\n`;
-    const verdict = check(fixture("jest", { "sum.js": cjsSum, "sum.test.js": source(two) }), {
-      "sum.test.js": source(one),
-    });
-    expect(
-      removals(verdict).filter((finding) => finding.severity === "error"),
-      JSON.stringify(verdict.weakening),
-    ).toHaveLength(2);
-    expect(verdict.status).toBe("fail");
+    const verdict = check(
+      fixture(
+        "jest",
+        { "sum.js": cjsSum, "setup.js": "globalThis.ready = true;\n", "sum.test.js": source(two) },
+        { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+      ),
+      { "sum.test.js": source(one) },
+    );
+    expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([
+      expect.objectContaining({ severity: "warning", test: "sum adds", detail: RULE_S }),
+      expect.objectContaining({ severity: "warning", test: "sum doubles", detail: RULE_S }),
+    ]);
+    expect(verdict.status).toBe("pass");
   });
 });
 
 describe.skipIf(!runners.mocha)(
-  "rule S blocks on Mocha with node:assert",
+  "rule S warns on Mocha with node:assert",
   { timeout: 300_000 },
   () => {
-    it("blocks although Mocha counts are never observable", () => {
+    it("warns although Mocha counts are never observable", () => {
       const mochaTest = (body: string) =>
         `const assert = require("node:assert");\nconst { sum } = require("../sum.js");\ndescribe("sum", function () {\n  it("adds", function () {\n${body}\n  });\n});\n`;
       const project = fixture("mocha", {
@@ -421,9 +430,9 @@ describe.skipIf(!runners.mocha)(
         "test/sum.test.js": mochaTest("    assert.strictEqual(sum(1, 2), 3);"),
       });
       expect(removals(verdict, "test/sum.test.js")).toEqual([
-        expect.objectContaining({ file: "test/sum.test.js", severity: "error" }),
+        expect.objectContaining({ file: "test/sum.test.js", severity: "warning", detail: RULE_S }),
       ]);
-      expect(verdict.status).toBe("fail");
+      expect(verdict.status).toBe("pass");
     });
 
     it("refuses a generator test callback whose body never runs", () => {
@@ -437,10 +446,42 @@ describe.skipIf(!runners.mocha)(
       const verdict = check(project, {
         "test/sum.test.js": mochaTest("    assert.strictEqual(2 + 2, 4);"),
       });
-      expect(
-        removals(verdict, "test/sum.test.js").filter((finding) => finding.severity === "error"),
-        JSON.stringify(verdict.weakening),
-      ).toEqual([]);
+      expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
+    });
+  },
+);
+
+describe.skipIf(!runners.jest || !existsSync(bin))(
+  "rule S end to end",
+  { timeout: 300_000 },
+  () => {
+    it("reports a genuine removal as a warning with exit code 0 and a passing verdict", () => {
+      const project = fixture(
+        "jest",
+        {
+          "sum.js": cjsSum,
+          "setup.js": "globalThis.ready = true;\n",
+          "sum.test.js": jestTest(two),
+        },
+        { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+      );
+      project.repo.write("sum.test.js", jestTest(one));
+      const head = project.repo.commit("head");
+      const result = spawnSync(
+        process.execPath,
+        [bin, "check", "--base", project.base, "--head", head, "--no-mutation", "--format", "json"],
+        { cwd: project.repo.dir, encoding: "utf8", timeout: 240_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const verdict = JSON.parse(result.stdout) as Verdict;
+      expect(verdict.status).toBe("pass");
+      expect(removals(verdict)).toEqual([
+        expect.objectContaining({
+          severity: "warning",
+          test: "sum adds",
+          detail: expect.stringContaining("(base line 5 \u0060expect(sum(2, 2)).toBe(4);\u0060)"),
+        }),
+      ]);
     });
   },
 );

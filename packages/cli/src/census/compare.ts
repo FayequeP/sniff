@@ -300,18 +300,19 @@ export function compareCensus(
           !counted ||
           (before.assertions as number) - (after.assertions as number) === removed.removed;
         const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
+        const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
         finding(
           "assertions_removed",
           after,
           exact
-            ? `${calls} removed from a test that passed before and after. The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
+            ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
                 counted
                   ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
                   : ""
-              }`
-            : `${calls} removed, but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
+              } This is a warning and doesn't fail the check.`
+            : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
           after.file,
-          exact ? "error" : "warning",
+          "warning",
         );
       } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss

@@ -99,7 +99,7 @@ describe("waivable test deletions", () => {
       "another blocking rule",
       { weakening: [finding("test_deleted"), finding("assertions_removed")] },
     ],
-    ["a removed-assertion block alone", { weakening: [finding("assertions_removed")] }],
+    ["a two-signal assertion-loss error alone", { weakening: [finding("assertions_removed")] }],
     ["a skipped-test block alone", { weakening: [finding("test_skipped")] }],
     [
       "an unverified census finding",

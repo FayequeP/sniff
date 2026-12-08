@@ -14,6 +14,9 @@ import { runCheck } from "../src/check.js";
 import type { Verdict } from "../src/verdict.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
+const REMOVAL_WARNING = expect.stringMatching(
+  /^\d+ assertions? removed from a test that passed before and after \(base line .* This is a warning and doesn't fail the check\.$/,
+);
 type Runner = "vitest" | "jest";
 type Mode = "working" | "fixed";
 type Shape =
@@ -144,10 +147,6 @@ function addChaiModules(repo: Repo, runner: Runner) {
   }
 }
 
-const REMOVAL_BLOCK = expect.stringMatching(
-  /^\d+ assertions? removed from a test that passed before and after\./,
-);
-
 function expectUnobservableWarning(verdict: Verdict, name: string, allNull = false) {
   const warning = verdict.weakening.find(
     (finding) => finding.rule === "assertion_count_unverified" && finding.tests?.includes(name),
@@ -215,7 +214,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, shape, mode, ownerFirst, verdict })).toMatchObject(
           {
-            status: "fail",
+            status: "pass",
             error: null,
             census: { base: { state: "ok" }, head: { state: "ok" } },
           },
@@ -231,13 +230,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
             assertions: null,
           });
         }
-        expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([
-          expect.objectContaining({
-            rule: "assertions_removed",
-            test: "supported",
-            detail: REMOVAL_BLOCK,
-          }),
-        ]);
+        expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
         const warnings = verdict.weakening.filter(
           (finding) => finding.rule === "assertion_count_unverified",
         );
@@ -274,7 +267,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
         expect(repo.git("worktree", "list", "--porcelain")).toBe(worktrees);
         expect(verdict, JSON.stringify({ runner, mode, verdict })).toMatchObject({
-          status: "fail",
+          status: "pass",
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
@@ -292,9 +285,9 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "error",
+            severity: "warning",
             test: "supported",
-            detail: REMOVAL_BLOCK,
+            detail: REMOVAL_WARNING,
           }),
         );
         expectUnobservableWarning(verdict, "external", true);
@@ -324,18 +317,24 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         const head = mode === "fixed" ? repo.commit("head") : undefined;
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
 
-        expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
         for (const side of ["base", "head"] as const) {
           const tests = verdict.census?.[side].tests ?? [];
           expect(tests.find((test) => test.name === "subject")?.assertions).toBeNull();
           expect(tests.find((test) => test.name === "sibling")?.assertions).toBeNull();
         }
         expectUnobservableWarning(verdict, "subject");
-        expect(
-          verdict.weakening.filter(
-            (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
-          ),
-        ).toEqual([expect.objectContaining({ test: "subject", detail: REMOVAL_BLOCK })]);
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "assertions_removed",
+            severity: "warning",
+            test: "subject",
+            detail: REMOVAL_WARNING,
+          }),
+        );
+        expect(verdict.weakening).not.toContainEqual(
+          expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+        );
       },
     );
 
@@ -358,7 +357,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         const head = mode === "fixed" ? repo.commit("head") : undefined;
         const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false });
         expect(verdict).toMatchObject({
-          status: "fail",
+          status: "pass",
           error: null,
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
@@ -383,9 +382,8 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "error",
+            severity: "warning",
             test: "supported",
-            detail: REMOVAL_BLOCK,
           }),
         );
         expect(
@@ -461,7 +459,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
       const verdict = runCheck({ cwd: repo.dir, base, mutation: false });
 
       expect(verdict, JSON.stringify({ runner, verdict })).toMatchObject({
-        status: "fail",
+        status: "pass",
         error: null,
         census: { base: { state: "ok" }, head: { state: "ok" } },
       });
@@ -478,11 +476,9 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
           assertions: null,
         });
       }
-      expect(
-        verdict.weakening.filter(
-          (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
-        ),
-      ).toEqual([expect.objectContaining({ test: "invokes", detail: REMOVAL_BLOCK })]);
+      expect(verdict.weakening).not.toContainEqual(
+        expect.objectContaining({ rule: "assertions_removed", severity: "error" }),
+      );
       expectUnobservableWarning(verdict, "captures");
       expectUnobservableWarning(verdict, "invokes");
       expectUnobservableWarning(verdict, "pure", true);

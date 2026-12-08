@@ -53,7 +53,10 @@ const removal = (overrides: Partial<AssertionRemovalProof> = {}) =>
 describe("rule S: syntactic assertion removal", () => {
   it("proves a pure removal of a global expect statement for Jest and Vitest", () => {
     expect(removals({ [spec]: jestFile(two) }, { [spec]: jestFile(one) })).toEqual([
-      removal({ runners: ["vitest", "jest"] }),
+      removal({
+        runners: ["vitest", "jest"],
+        lines: [{ line: 6, text: "expect(total).toBeGreaterThan(2);" }],
+      }),
     ]);
   });
 
@@ -345,6 +348,7 @@ describe("runtime identity and the count veto", () => {
     identity: JSON.stringify(["sum", "adds"]),
     removed: 1,
     runners: ["vitest", "jest", "mocha"],
+    lines: [{ line: 6, text: "expect(total).toBeGreaterThan(2);" }],
   };
   const test = (overrides: Partial<AnyCensusCase> = {}): AnyCensusCase => ({
     file: spec,
@@ -368,22 +372,25 @@ describe("runtime identity and the count veto", () => {
     );
 
   it.each(["jest", "vitest", "mocha"] as const)(
-    "blocks a %s removal when counts are unobservable",
+    "warns on a %s removal when counts are unobservable, naming the removed line",
     (runner) => {
       expect(compare(test({ runner }), test({ runner }))).toEqual([
         expect.objectContaining({
           rule: "assertions_removed",
-          severity: "error",
+          severity: "warning",
           test: "sum adds",
+          detail: expect.stringMatching(
+            /^1 assertion removed from a test that passed before and after \(base line 6 `expect\(total\)\.toBeGreaterThan\(2\);`\)\..* This is a warning and doesn't fail the check\.$/,
+          ),
         }),
       ]);
     },
   );
 
-  it("blocks when observable counts drop by exactly the removed calls", () => {
+  it("warns when observable counts drop by exactly the removed calls", () => {
     expect(compare(test({ assertions: 3 }), test({ assertions: 2 }))).toEqual([
       expect.objectContaining({
-        severity: "error",
+        severity: "warning",
         detail: expect.stringContaining("Executed assertions fell from 3 to 2."),
       }),
     ]);
@@ -393,19 +400,29 @@ describe("runtime identity and the count veto", () => {
     [3, 1],
     [3, 3],
     [2, 4],
-  ])("vetoes the block when observable counts go from %i to %i", (before, after) => {
-    expect(compare(test({ assertions: before }), test({ assertions: after }))).toEqual([
-      expect.objectContaining({ rule: "assertions_removed", severity: "warning" }),
-    ]);
-  });
+  ])(
+    "reports the removal as unconfirmed when observable counts go from %i to %i",
+    (before, after) => {
+      expect(compare(test({ assertions: before }), test({ assertions: after }))).toEqual([
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          detail: expect.stringContaining("so the removal could not be confirmed"),
+        }),
+      ]);
+    },
+  );
 
-  it("blocks when only one side's count is observable", () => {
+  it("warns when only one side's count is observable", () => {
     expect(compare(test({ assertions: 3 }), test())).toEqual([
-      expect.objectContaining({ severity: "error" }),
+      expect.objectContaining({
+        severity: "warning",
+        detail: expect.stringContaining("passed before and after (base line 6"),
+      }),
     ]);
   });
 
-  it("does not block a test that failed at either side", () => {
+  it("does not report a test that failed at either side", () => {
     expect(compare(test({ status: "failed" }), test())).toEqual([]);
     expect(compare(test(), test({ status: "failed" }))).toEqual([]);
   });
@@ -416,7 +433,7 @@ describe("runtime identity and the count veto", () => {
     ]);
   });
 
-  it("does not block on a runner the proof does not verify", () => {
+  it("does not report on a runner the proof does not verify", () => {
     expect(
       compare(test({ runner: "mocha" }), test({ runner: "mocha" }), [
         { ...proof, runners: ["jest"] },
@@ -424,12 +441,12 @@ describe("runtime identity and the count veto", () => {
     ).toEqual([]);
   });
 
-  it("does not block ambiguous identities", () => {
+  it("does not report ambiguous identities", () => {
     const before = run([test(), test()]);
     const after = run([test(), test()]);
     expect(
       compareCensus(before, after, [], [], undefined, [proof]).filter(
-        (finding) => finding.severity === "error",
+        (finding) => finding.rule === "assertions_removed",
       ),
     ).toEqual([]);
   });

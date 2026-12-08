@@ -13,6 +13,7 @@ export interface Removal {
   baseBody: Node;
   removed: number;
   runners: RemovalRunner[];
+  statements: { line: number; start: number; end: number }[];
 }
 
 const SKIPPED = new Set([
@@ -446,6 +447,11 @@ export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Nod
       baseBody: candidate.baseBody,
       removed: candidate.calls,
       runners: allowed,
+      statements: candidate.removed.map((node) => ({
+        line: node.loc?.start.line ?? 0,
+        start: node.start ?? 0,
+        end: node.end ?? 0,
+      })),
     });
   }
   return result;

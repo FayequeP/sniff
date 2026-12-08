@@ -213,7 +213,7 @@ function check(
     ]),
   );
   expect(verdict, JSON.stringify({ runner, mode, owner, counts })).toMatchObject({
-    status: "fail",
+    status: owner ? "pass" : "fail",
     error: null,
     census: { base: { state: "ok" }, head: { state: "ok" } },
   });
@@ -244,15 +244,14 @@ function check(
     (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
   );
   expect(losses.map(({ test }) => test).sort()).toEqual(
-    (owner || lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
+    (owner ? [] : lossShape === "sibling" ? ["safe sibling"] : tableNames).sort(),
   );
   for (const loss of losses) {
     expect(loss).toMatchObject({
       severity: "error",
       file: "literal-tables.test.js",
-      detail: owner
-        ? expect.stringMatching(/^1 assertion removed from a test that passed before and after\./)
-        : "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
+      detail:
+        "Executed assertions fell from 2 to 1. The test's static assertion loss is corroborated.",
     });
   }
   const warnings = verdict.weakening.filter(
