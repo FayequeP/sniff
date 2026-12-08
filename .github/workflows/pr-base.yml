@@ -1,0 +1,61 @@
+name: PR base
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  base_verified:
+    name: CI verified the current base
+    runs-on: namespace-profile-sniff-linux;job.priority=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Trust boundary: pull_request runs execute the candidate's own workflow files, so
+      # nothing here stops a PR that rewrites this workflow. This step only pins the PR
+      # gate and the path filter to the base commit, so editing .github/scripts alone
+      # cannot weaken them, and any git error fails closed. The one exception is the
+      # reviewed first introduction of ci-gate.cjs: while the base commit has no such
+      # file, the PR's copy is used with a warning. ci-paths.sh must come from the base.
+      - name: Load the PR gate from the base branch
+        shell: bash
+        run: |
+          gate="$RUNNER_TEMP/ci-gate"
+          mkdir -p "$gate"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            cp .github/scripts/ci-gate.cjs .github/scripts/ci-paths.sh "$gate/"
+            exit 0
+          fi
+          if ! base=$(git rev-parse --verify --quiet "refs/remotes/origin/$GITHUB_BASE_REF^{commit}") ||
+            ! git cat-file -e "$base^{tree}"; then
+            echo "::error::Cannot read the base branch $GITHUB_BASE_REF."
+            exit 1
+          fi
+          for file in ci-gate.cjs ci-paths.sh; do
+            source=".github/scripts/$file"
+            if ! entry=$(git ls-tree "$base" -- "$source"); then
+              echo "::error::Cannot list $source in the base commit $base."
+              exit 1
+            fi
+            if [[ "$entry" == *" blob "* ]]; then
+              git show "$base:$source" > "$gate/$file"
+            elif [[ -z "$entry" && "$file" == ci-gate.cjs ]]; then
+              echo "::warning::$source is not in the base commit $base yet; using the PR's copy."
+              cp "$source" "$gate/$file"
+            else
+              echo "::error::$source is missing from the base commit $base."
+              exit 1
+            fi
+          done
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        name: Compare the PR base with the base CI verified
+        with:
+          script: await require(`${process.env.RUNNER_TEMP}/ci-gate/ci-gate.cjs`).checkBase({ github, context, core })

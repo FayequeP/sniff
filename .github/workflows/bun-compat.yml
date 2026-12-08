@@ -8,28 +8,25 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: bun-compat-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  bun-compat:
+  bun_22:
+    name: bun-compat (Node 22.18.0)
     runs-on: namespace-profile-sniff-linux;job.priority=1
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      max-parallel: 3
-      matrix:
-        node: ["22.18.0", "24.22.3"]
-        fixture: [vitest, jest-29, jest-30]
-        lock: [text, binary]
-        exclude:
-          - fixture: vitest
-            lock: binary
-    steps:
+    timeout-minutes: 30
+    env:
+      NODE_VERSION: "22.18.0"
+    steps: &bun_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -37,4 +34,27 @@ jobs:
           no-cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sniffci/cli build
-      - run: node scripts/test-bun.mjs "${{ matrix.fixture }}" "${{ matrix.lock }}"
+      - name: Run every Bun fixture and lockfile format
+        run: |
+          failed=()
+          for leg in "vitest text" "jest-29 text" "jest-29 binary" "jest-30 text" "jest-30 binary"; do
+            echo "::group::${leg}"
+            read -r fixture lock <<< "${leg}"
+            if ! node scripts/test-bun.mjs "${fixture}" "${lock}"; then
+              failed+=("${leg}")
+              echo "::error::Bun fixture failed: ${leg}"
+            fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            printf 'Failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+  bun_24:
+    name: bun-compat (Node 24.22.3)
+    runs-on: namespace-profile-sniff-linux;job.priority=1
+    timeout-minutes: 30
+    env:
+      NODE_VERSION: "24.22.3"
+    steps: *bun_steps
