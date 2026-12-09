@@ -282,38 +282,42 @@ export function compareCensus(
             name.endsWith("]"));
         return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
       };
-      const removal = removals.filter(
-        (proof) =>
-          matchesProof(proof) &&
-          proof.runners.some((runner) => runner === before.runner) &&
-          proof.runners.some((runner) => runner === after.runner),
-      );
       const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      const removed =
-        removal.length === 1 && unique(base, before) && unique(head, after)
-          ? removal[0]
-          : undefined;
-      if (removed && !(runtimeLoss && staticLoss)) {
-        const counted = before.assertions !== null && after.assertions !== null;
-        const exact =
-          !counted ||
-          (before.assertions as number) - (after.assertions as number) === removed.removed;
-        const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
-        const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
-        finding(
-          "assertions_removed",
-          after,
-          exact
+      const removalDetail = (() => {
+        try {
+          const removal = removals.filter(
+            (proof) =>
+              matchesProof(proof) &&
+              proof.runners.some((runner) => runner === before.runner) &&
+              proof.runners.some((runner) => runner === after.runner),
+          );
+          const removed =
+            removal.length === 1 && unique(base, before) && unique(head, after)
+              ? removal[0]
+              : undefined;
+          if (!removed) return undefined;
+          const counted = before.assertions !== null && after.assertions !== null;
+          const exact =
+            !counted ||
+            (before.assertions as number) - (after.assertions as number) === removed.removed;
+          const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
+          const lines = removed.lines
+            .map(({ line, text }) => `line ${line} \`${text}\``)
+            .join(", ");
+          return exact
             ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
                 counted
                   ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
                   : ""
               } This is a warning and doesn't fail the check.`
-            : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
-          after.file,
-          "warning",
-        );
+            : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`;
+        } catch {
+          return undefined;
+        }
+      })();
+      if (removalDetail !== undefined && !(runtimeLoss && staticLoss)) {
+        finding("assertions_removed", after, removalDetail, after.file, "warning");
       } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss
           ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${

@@ -483,5 +483,45 @@ describe.skipIf(!runners.jest || !existsSync(bin))(
         }),
       ]);
     });
+
+    it("keeps the deleted-test block when changed test files contain BigInt literals", () => {
+      const group = (name: string, where: string) =>
+        `describe("GroupService", () => {\n  it("${name}", () => {\n    const query = { where: ${where} };\n    expect(query).toEqual({ where: ${where} });\n  });\n});\n`;
+      const stroops = (more = "") =>
+        `describe("SorobanService", () => {\n  it("converts XLM to stroops", () => {\n    expect(10n * 10_000_000n).toBe(100_000_000n);\n${more}  });\n});\n`;
+      const project = fixture("jest", {
+        "sum.js": cjsSum,
+        "group.test.js": group("returns memberships", '{ userId: "u1" }'),
+        "stroops.test.js": stroops(),
+      });
+      project.repo.write(
+        "group.test.js",
+        group("returns active memberships", '{ userId: "u1", status: { not: "LEFT" } }'),
+      );
+      project.repo.write(
+        "stroops.test.js",
+        stroops("    expect(10n * 10_000_000n).toBeGreaterThan(0n);\n"),
+      );
+      project.repo.write("exit.test.js", jestTest(one));
+      const head = project.repo.commit("head");
+      const result = spawnSync(
+        process.execPath,
+        [bin, "check", "--base", project.base, "--head", head, "--no-mutation", "--format", "json"],
+        { cwd: project.repo.dir, encoding: "utf8", timeout: 240_000 },
+      );
+      const verdict = JSON.parse(result.stdout) as Verdict;
+      expect(verdict.error, result.stderr).toBeNull();
+      expect(verdict.status).toBe("fail");
+      expect(verdict.weakening).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            rule: "test_deleted",
+            severity: "error",
+            test: "GroupService returns memberships",
+          }),
+        ]),
+      );
+      expect(ruleS(verdict)).toEqual([]);
+    });
   },
 );

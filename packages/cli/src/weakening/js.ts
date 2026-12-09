@@ -1455,6 +1455,7 @@ export function analyzeJsTests(
     }
   }
   const removalCache = new Map<string, Map<Node, Removal> | null>();
+  let removalFailed = false;
   const removalsIn = (
     path: string,
     basePath: string,
@@ -1868,6 +1869,7 @@ export function analyzeJsTests(
       }
       if (
         removal &&
+        !removalFailed &&
         base &&
         previous?.callback &&
         test.callback &&
@@ -1883,24 +1885,29 @@ export function analyzeJsTests(
         previous.chain.length === test.chain.length &&
         test.chain.every((block, index) => blocks.get(block) === previous.chain[index])
       ) {
-        const found = removalsIn(path, basePath, sides)?.get(test.callback.body);
-        const proof =
-          found?.baseBody === previous.callback.body
-            ? lossIdentity(previous, test, base, head, basePath, path)
-            : null;
-        if (found && proof && sides) {
-          const entry: AssertionRemovalProof = {
-            ...proof,
-            removed: found.removed,
-            runners: found.runners,
-            lines: found.statements.map(({ line, start, end }) => {
-              const text = sides.source.slice(start, end).replace(/\s+/g, " ");
-              return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };
-            }),
-          };
-          const key = JSON.stringify(entry);
-          if (!removal.proofs.some((item) => JSON.stringify(item) === key))
-            removal.proofs.push(entry);
+        try {
+          const found = removalsIn(path, basePath, sides)?.get(test.callback.body);
+          const proof =
+            found?.baseBody === previous.callback.body
+              ? lossIdentity(previous, test, base, head, basePath, path)
+              : null;
+          if (found && proof && sides) {
+            const entry: AssertionRemovalProof = {
+              ...proof,
+              removed: found.removed,
+              runners: found.runners,
+              lines: found.statements.map(({ line, start, end }) => {
+                const text = sides.source.slice(start, end).replace(/\s+/g, " ");
+                return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };
+              }),
+            };
+            const key = JSON.stringify(entry);
+            if (!removal.proofs.some((item) => JSON.stringify(item) === key))
+              removal.proofs.push(entry);
+          }
+        } catch {
+          removalFailed = true;
+          removal.proofs.length = 0;
         }
       }
       if (then && now.unverified.size === 0 && now.assertions < then.assertions) {

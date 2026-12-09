@@ -158,9 +158,13 @@ function javascriptWeakening(
   };
   if (result.budgetError) throw new BudgetExceeded(result.budgetError);
   if (result.gitError) throw new GitError(result.gitError);
-  if (!result.findings || !Array.isArray(result.losses) || !Array.isArray(result.removals))
+  if (!result.findings || !Array.isArray(result.losses))
     throw new Error("JavaScript analyzer returned invalid output");
-  return { findings: result.findings, losses: result.losses, removals: result.removals };
+  return {
+    findings: result.findings,
+    losses: result.losses,
+    removals: Array.isArray(result.removals) ? result.removals : [],
+  };
 }
 
 export function runCheck(options: CheckOptions): Verdict {

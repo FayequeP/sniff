@@ -31,7 +31,7 @@ import {
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-ISBE6OAV.js";
+} from "./chunk-SECSHAPS.js";
 import {
   parse,
   parseExpression
@@ -223,24 +223,26 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
         const nameMatches = (name) => name === proof.identity || proof.parameterized === true && name.startsWith(`${proof.identity}[`) && name.endsWith("]");
         return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
       };
-      const removal = removals.filter(
-        (proof) => matchesProof(proof) && proof.runners.some((runner) => runner === before.runner) && proof.runners.some((runner) => runner === after.runner)
-      );
       const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      const removed = removal.length === 1 && unique(base, before) && unique(head, after) ? removal[0] : void 0;
-      if (removed && !(runtimeLoss && staticLoss)) {
-        const counted = before.assertions !== null && after.assertions !== null;
-        const exact = !counted || before.assertions - after.assertions === removed.removed;
-        const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
-        const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
-        finding(
-          "assertions_removed",
-          after,
-          exact ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.` : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
-          after.file,
-          "warning"
-        );
+      const removalDetail = (() => {
+        try {
+          const removal = removals.filter(
+            (proof) => matchesProof(proof) && proof.runners.some((runner) => runner === before.runner) && proof.runners.some((runner) => runner === after.runner)
+          );
+          const removed = removal.length === 1 && unique(base, before) && unique(head, after) ? removal[0] : void 0;
+          if (!removed) return void 0;
+          const counted = before.assertions !== null && after.assertions !== null;
+          const exact = !counted || before.assertions - after.assertions === removed.removed;
+          const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
+          const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
+          return exact ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.` : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`;
+        } catch {
+          return void 0;
+        }
+      })();
+      if (removalDetail !== void 0 && !(runtimeLoss && staticLoss)) {
+        finding("assertions_removed", after, removalDetail, after.file, "warning");
       } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${staticLoss ? " The test's static assertion loss is corroborated." : " Static assertion loss could not be verified."}` : "The test's static assertion loss was not corroborated by an observable runtime count drop.";
         finding(
@@ -5212,9 +5214,13 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   const result = JSON.parse(run2.stdout);
   if (result.budgetError) throw new BudgetExceeded(result.budgetError);
   if (result.gitError) throw new GitError(result.gitError);
-  if (!result.findings || !Array.isArray(result.losses) || !Array.isArray(result.removals))
+  if (!result.findings || !Array.isArray(result.losses))
     throw new Error("JavaScript analyzer returned invalid output");
-  return { findings: result.findings, losses: result.losses, removals: result.removals };
+  return {
+    findings: result.findings,
+    losses: result.losses,
+    removals: Array.isArray(result.removals) ? result.removals : []
+  };
 }
 function runCheck(options2) {
   const started = performance.now();

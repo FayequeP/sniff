@@ -118,6 +118,7 @@ function* nodes(node: Node, skipFunctions = false): Generator<Node> {
 }
 
 function shape(value: unknown, holes?: ReadonlySet<Node>): string {
+  if (typeof value === "bigint") return `${value}n`;
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "u";
   if (holes?.has(value as Node)) return "#";
   if (Array.isArray(value)) return `[${value.map((item) => shape(item, holes)).join(",")}]`;

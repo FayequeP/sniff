@@ -16,7 +16,7 @@ const two =
   "    const total = sum(1, 2);\n    expect(total).toBe(3);\n    expect(total).toBeGreaterThan(2);";
 const one = "    const total = sum(1, 2);\n    expect(total).toBe(3);";
 
-function removals(
+function analyze(
   before: Files,
   after: Files,
   identity?: { base: Record<string, boolean>; head: Record<string, boolean> },
@@ -34,11 +34,28 @@ function removals(
     const head = repo.commit("head");
     const diff = computeDiff({ cwd: repo.dir, base, head });
     const proofs: AssertionRemovalProof[] = [];
-    jsWeakening(diff, createClassifier(), false, undefined, undefined, [], identity, proofs);
-    return proofs;
+    const findings = jsWeakening(
+      diff,
+      createClassifier(),
+      false,
+      undefined,
+      undefined,
+      [],
+      identity,
+      proofs,
+    );
+    return { findings, proofs };
   } finally {
     repo.cleanup();
   }
+}
+
+function removals(
+  before: Files,
+  after: Files,
+  identity?: { base: Record<string, boolean>; head: Record<string, boolean> },
+) {
+  return analyze(before, after, identity).proofs;
 }
 
 const removal = (overrides: Partial<AssertionRemovalProof> = {}) =>
@@ -169,6 +186,13 @@ describe("rule S: syntactic assertion removal", () => {
   ])("refuses a non-canonical assertion form (S4) with %s", (extra, line) => {
     const before = jestFile(`${one}\n${line}`, extra);
     expect(removals({ [spec]: before }, { [spec]: jestFile(one, extra) })).toEqual([]);
+  });
+
+  it("proves a removal in a file that contains BigInt literals", () => {
+    const big = "const stroops = 100_000_000n;\n";
+    expect(removals({ [spec]: jestFile(two, big) }, { [spec]: jestFile(one, big) })).toEqual([
+      removal(),
+    ]);
   });
 
   it("refuses a locally declared or reassigned assertion binding", () => {
@@ -387,6 +411,17 @@ describe("runtime identity and the count veto", () => {
     },
   );
 
+  it("drops a malformed proof quietly and keeps the 1.0 finding", () => {
+    const malformed = { ...proof, lines: undefined } as unknown as AssertionRemovalProof;
+    expect(compare(test({ assertions: 3 }), test({ assertions: 2 }), [malformed])).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        detail:
+          "Executed assertions fell from 3 to 2. Static assertion loss could not be verified.",
+      }),
+    ]);
+  });
+
   it("warns when observable counts drop by exactly the removed calls", () => {
     expect(compare(test({ assertions: 3 }), test({ assertions: 2 }))).toEqual([
       expect.objectContaining({
@@ -449,5 +484,45 @@ describe("runtime identity and the count veto", () => {
         (finding) => finding.rule === "assertions_removed",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("Kolo-shaped regression", () => {
+  const groups = (name: string, where: string) =>
+    `describe("GroupService", () => {\n  describe("getGroupStatus", () => {\n    it("${name}", () => {\n      const query = { where: ${where} };\n      expect(query).toEqual({ where: ${where} });\n    });\n  });\n});\n`;
+  const stroops = (extra = "", more = "") =>
+    `describe("SorobanService", () => {\n  it("converts XLM to stroops", () => {\n    expect(10n * 10_000_000n).toBe(100_000_000n);\n${more}  });\n${extra}});\n`;
+  const added = `  it("converts half an XLM", () => {\n    expect(5n * 10_000_000n).toBe(50_000_000n);\n  });\n`;
+  const more = "    expect(10n * 10_000_000n).toBeGreaterThan(0n);\n";
+  const exit = `describe("GroupExitService", () => {\n  it("records the exit", () => {\n    expect(1n + 1n).toBe(2n);\n  });\n});\n`;
+  const group = "src/__tests__/group.service.test.ts";
+  const soroban = "src/__tests__/soroban.service.test.ts";
+  const messages = "src/__tests__/message-processor.service.test.ts";
+
+  it("keeps every other finding when changed test files contain BigInt literals", () => {
+    const { findings, proofs } = analyze(
+      {
+        [group]: groups("should return memberships for a given user", '{ userId: "u1" }'),
+        [soroban]: stroops(),
+        [messages]: stroops(),
+      },
+      {
+        [group]: groups(
+          "should return active memberships for a given user",
+          '{ userId: "u1", status: { not: "LEFT" } }',
+        ),
+        [soroban]: stroops(added),
+        [messages]: stroops("", more),
+        "src/__tests__/group-exit.service.test.ts": exit,
+      },
+    );
+    expect(proofs).toEqual([]);
+    expect(findings).toEqual([
+      expect.objectContaining({
+        rule: "weakening_unverified",
+        file: group,
+        detail: "could not verify test replacement identity statically",
+      }),
+    ]);
   });
 });

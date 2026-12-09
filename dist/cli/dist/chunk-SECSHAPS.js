@@ -25129,6 +25129,7 @@ function* nodes(node, skipFunctions = false) {
   }
 }
 function shape(value, holes) {
+  if (typeof value === "bigint") return `${value}n`;
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "u";
   if (holes?.has(value)) return "#";
   if (Array.isArray(value)) return `[${value.map((item) => shape(item, holes)).join(",")}]`;
@@ -26345,6 +26346,7 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
     }
   }
   const removalCache = /* @__PURE__ */ new Map();
+  let removalFailed = false;
   const removalsIn = (path, basePath, sides) => {
     if (!removal || !sides) return null;
     if (!removalCache.has(path)) {
@@ -26621,22 +26623,27 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
         const proof = lossIdentity(previous, test, base, head, basePath, path);
         if (proof) provenLosses.set(JSON.stringify(proof), proof);
       }
-      if (removal && base && previous?.callback && test.callback && !previous.callback.generator && !test.callback.generator && base.tests.includes(previous) && !base.unknownRegistrations && !head.unknownRegistrations && !isDefinitelySkipped(previous) && !uncertainTest(previous, base, false, true) && !uncertainTest(test, head, false, true) && !uncertainBefore.has(test) && previous.chain.length === test.chain.length && test.chain.every((block, index3) => blocks.get(block) === previous.chain[index3])) {
-        const found2 = removalsIn(path, basePath, sides)?.get(test.callback.body);
-        const proof = found2?.baseBody === previous.callback.body ? lossIdentity(previous, test, base, head, basePath, path) : null;
-        if (found2 && proof && sides) {
-          const entry = {
-            ...proof,
-            removed: found2.removed,
-            runners: found2.runners,
-            lines: found2.statements.map(({ line, start, end }) => {
-              const text = sides.source.slice(start, end).replace(/\s+/g, " ");
-              return { line, text: text.length > 120 ? `${text.slice(0, 119)}\u2026` : text };
-            })
-          };
-          const key = JSON.stringify(entry);
-          if (!removal.proofs.some((item) => JSON.stringify(item) === key))
-            removal.proofs.push(entry);
+      if (removal && !removalFailed && base && previous?.callback && test.callback && !previous.callback.generator && !test.callback.generator && base.tests.includes(previous) && !base.unknownRegistrations && !head.unknownRegistrations && !isDefinitelySkipped(previous) && !uncertainTest(previous, base, false, true) && !uncertainTest(test, head, false, true) && !uncertainBefore.has(test) && previous.chain.length === test.chain.length && test.chain.every((block, index3) => blocks.get(block) === previous.chain[index3])) {
+        try {
+          const found2 = removalsIn(path, basePath, sides)?.get(test.callback.body);
+          const proof = found2?.baseBody === previous.callback.body ? lossIdentity(previous, test, base, head, basePath, path) : null;
+          if (found2 && proof && sides) {
+            const entry = {
+              ...proof,
+              removed: found2.removed,
+              runners: found2.runners,
+              lines: found2.statements.map(({ line, start, end }) => {
+                const text = sides.source.slice(start, end).replace(/\s+/g, " ");
+                return { line, text: text.length > 120 ? `${text.slice(0, 119)}\u2026` : text };
+              })
+            };
+            const key = JSON.stringify(entry);
+            if (!removal.proofs.some((item) => JSON.stringify(item) === key))
+              removal.proofs.push(entry);
+          }
+        } catch {
+          removalFailed = true;
+          removal.proofs.length = 0;
         }
       }
       if (then && now.unverified.size === 0 && now.assertions < then.assertions) {
