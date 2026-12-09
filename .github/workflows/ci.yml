@@ -16,8 +16,12 @@ concurrency:
 
 jobs:
   node_22:
-    name: Node 22
+    name: Node 22 (${{ matrix.part }})
     if: &run_full ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    strategy: &node_parts
+      fail-fast: false
+      matrix:
+        part: [1/4, 2/4, 3/4, 4/4, fixtures]
     runs-on: &linux_runner
       - namespace-profile-sniff-linux;job.priority=1
       - nscloud-cache-allow-commit-from-main
@@ -92,15 +96,15 @@ jobs:
         run: python -m pip install -r fixtures/py-pytest-weak/base/requirements-dev.txt
       - run: pnpm install --frozen-lockfile
       - name: Lint documentation
-        if: ${{ steps.gate.outputs.run == 'false' }}
+        if: ${{ matrix.part == 'fixtures' && steps.gate.outputs.run == 'false' }}
         run: pnpm exec biome ci .
       - run: pnpm build
         if: *run_tests
       - name: Check dist/ and schema/ are up to date
-        if: *run_tests
+        if: &run_once ${{ matrix.part == 'fixtures' && steps.gate.outputs.run != 'false' }}
         run: node scripts/check-generated.mjs dist schema
       - run: pnpm lint
-        if: *run_tests
+        if: *run_once
       - name: Install Jest fixture dependencies
         if: *run_tests
         run: |
@@ -118,19 +122,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/witness/coverage"
           npm install --prefix "$RUNNER_TEMP/witness/coverage" --no-package-lock --no-audit --no-fund --loglevel=error mocha@11.7 c8@10 nyc@17
           echo "SNIFF_TEST_WITNESS=$RUNNER_TEMP/witness" >> "$GITHUB_ENV"
-      - run: pnpm test --maxWorkers=2
-        if: *run_tests
+      - run: pnpm test --maxWorkers=2 --shard=${{ matrix.part }}
+        if: ${{ matrix.part != 'fixtures' && steps.gate.outputs.run != 'false' }}
         env:
           SNIFF_REQUIRE_WITNESS_MATRIX: ${{ env.NODE_VERSION == '24' && '1' || '' }}
           SNIFF_TEST_JEST: ${{ runner.temp }}/sniff-census-runners/node_modules/jest
           SNIFF_TEST_POWER_ASSERT: ${{ runner.temp }}/sniff-census-runners/node_modules/power-assert
           SNIFF_TEST_CHAI: ${{ runner.temp }}/sniff-census-runners/node_modules/chai
       - run: pnpm test:fixtures
-        if: *run_tests
+        if: *run_once
         env:
           SNIFF_REQUIRE_MUTMUT: ${{ env.NODE_VERSION == '24' && '1' || '' }}
       - name: Verify the census on Vitest 4.0 and 4.1
-        if: *run_tests
+        if: *run_once
         run: |
           for version in 4.0 4.1; do
             target="$RUNNER_TEMP/sniff-vitest-$version"
@@ -140,22 +144,27 @@ jobs:
             SNIFF_TEST_VITEST="$target/node_modules/vitest" pnpm exec vitest run packages/cli/test/census-js.test.ts packages/cli/test/census-discovery.test.ts -t "Vitest runtime census|configured Vitest discovery"
           done
       - name: Verify pytest focus plugins
-        if: *run_tests
+        if: *run_once
         run: |
           python -m venv "$RUNNER_TEMP/sniff-focus"
           "$RUNNER_TEMP/sniff-focus/bin/python" -m pip install -r fixtures/census-pytest/requirements-focus.txt
           PATH="$RUNNER_TEMP/sniff-focus/bin:$PATH" pnpm exec vitest run packages/cli/test/pytest-census.test.ts packages/cli/test/census-pytest-focus.test.ts -t focus
 
   node_24:
-    name: Node 24
+    name: Node 24 (${{ matrix.part }})
+    strategy: *node_parts
     runs-on: *linux_runner
     env:
       NODE_VERSION: "24"
     steps: *node_steps
 
   mutmut_311:
-    name: mutmut on Python 3.11 (ubuntu-latest)
+    name: mutmut on Python 3.11 (ubuntu-latest, ${{ matrix.shard }})
     if: *run_full
+    strategy: &mutmut_shards
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
     runs-on: *linux_runner
     env:
       PYTHON_VERSION: "3.11"
@@ -204,17 +213,17 @@ jobs:
       - run: pnpm build
         if: *run_tests
       - name: Verify native macOS process supervision
-        if: ${{ runner.os == 'macOS' && steps.gate.outputs.run != 'false' }}
+        if: ${{ runner.os == 'macOS' && matrix.shard == '1/2' && steps.gate.outputs.run != 'false' }}
         run: >-
           pnpm exec vitest run packages/cli/test/budget.test.ts
           -t 'run budgets.*(rejects invalid budgets|kills the whole group|still enforces the deadline|kills a detached descendant|tracks a detached descendant|supervises ordinary commands and timeouts in a shared process group|cleans descendants that detach from the analyzer process group|verifies known descendants individually)'
         env:
           SNIFF_SUPERVISION_DIAGNOSTIC_PATH: ${{ runner.temp }}/sniff-supervision-diagnostic.txt
-      - run: pnpm test --maxWorkers=2
+      - run: pnpm test --maxWorkers=2 --shard=${{ matrix.shard }}
         if: *run_tests
         env:
           SNIFF_SUPERVISION_DIAGNOSTIC_PATH: ${{ runner.temp }}/sniff-supervision-diagnostic.txt
-      - run: pnpm test:fixtures
+      - run: pnpm test:fixtures --shard=${{ matrix.shard }}
         if: *run_tests
         env:
           SNIFF_REQUIRE_MUTMUT: "1"
@@ -222,14 +231,15 @@ jobs:
         if: ${{ failure() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-supervision-diagnostic
+          name: macos-supervision-diagnostic-${{ strategy.job-index }}
           path: ${{ runner.temp }}/sniff-supervision-diagnostic.txt
           if-no-files-found: ignore
           retention-days: 7
 
   mutmut_macos:
-    name: mutmut on Python 3.13 (macos-latest)
+    name: mutmut on Python 3.13 (macos-latest, ${{ matrix.shard }})
     if: *run_full
+    strategy: *mutmut_shards
     runs-on:
       - namespace-profile-sniff-macos;job.priority=1
       - nscloud-cache-allow-commit-from-main
