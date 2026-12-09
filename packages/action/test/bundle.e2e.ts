@@ -57,16 +57,23 @@ async function execute(
     fakeReport?: { bytes: number; fail: boolean };
     denyReportWrite?: boolean;
     threshold?: string;
+    deletions?: "inline" | "separate";
   } = {},
 ) {
   let fixture: Pick<FixtureRepo, "repo" | "base" | "head">;
-  if (name === "synthetic-jest") {
+  if (name === "synthetic-jest" || name === "synthetic-jest-setup") {
+    const setup = name === "synthetic-jest-setup";
     const repo = createRepo();
     repo.write(".gitignore", "node_modules/\n");
     repo.write(
       "package.json",
-      JSON.stringify({ private: true, devDependencies: { jest: "30.5.2" } }),
+      JSON.stringify({
+        private: true,
+        devDependencies: { jest: "30.5.2" },
+        ...(setup ? { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } } : {}),
+      }),
     );
+    if (setup) repo.write("setup.js", "globalThis.ready = true;\n");
     repo.write(
       "math.test.js",
       'test("adds", () => { expect(2 + 3).toBe(5); expect(-1 + 1).toBe(0); });\n',
@@ -262,6 +269,7 @@ async function execute(
       INPUT_MODE: mode,
       INPUT_REPORTING: options.reporting ?? "checks",
       ...(options.threshold === undefined ? {} : { INPUT_THRESHOLD: options.threshold }),
+      ...(options.deletions === undefined ? {} : { INPUT_DELETIONS: options.deletions }),
       INPUT_BASE: eventName === "push" ? fixture.base : options.overridePrBase ? fixture.head : "",
       GITHUB_TOKEN: token,
       GH_TOKEN: token,
@@ -440,6 +448,37 @@ describe("isolated Action bundle integration", () => {
       expect(verdict.weakening).toContainEqual(
         expect.objectContaining({ rule: "assertions_removed", severity: "error", test }),
       );
+    },
+  );
+
+  it.each(["inline", "separate"] as const)(
+    "passes the check with a removal-rule warning in %s deletions mode",
+    { timeout: 180_000 },
+    async (deletions) => {
+      const result = await execute(false, "synthetic-jest-setup", "gate", false, true, {
+        deletions,
+      });
+      expect(result.exit, result.log).toBe(0);
+      expect(output(result.outputs, "status")).toBe("pass");
+      expect(output(result.outputs, "deletion-count")).toBe("0");
+      expect(result.calls.at(-1)?.body).toMatchObject({
+        status: "completed",
+        conclusion: "success",
+      });
+      const verdict = JSON.parse(
+        readFileSync(output(result.outputs, "verdict-path"), "utf8"),
+      ) as Verdict;
+      expect(verdict.census?.base.state).toBe("ok");
+      expect(verdict.census?.head.state).toBe("ok");
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "assertions_removed",
+          severity: "warning",
+          test: "adds",
+          detail: expect.stringContaining("(base line 1 `expect(-1 + 1).toBe(0);`)"),
+        }),
+      );
+      expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
     },
   );
 

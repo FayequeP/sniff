@@ -31,7 +31,7 @@ import {
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-JV2W7AGJ.js";
+} from "./chunk-SECSHAPS.js";
 import {
   parse,
   parseExpression
@@ -198,7 +198,7 @@ function assertionCountWarnings(base, head, files) {
     (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule)
   );
 }
-function compareCensus(base, head, files, losses = [], matches = matchCensus(base, head, files)) {
+function compareCensus(base, head, files, losses = [], matches = matchCensus(base, head, files), removals = []) {
   const { old, current, ambiguous, destination } = matches;
   const findings = countWarnings(base, head, matches);
   const finding = (rule, test, detail, file = test.file, severity = "error") => {
@@ -210,7 +210,7 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
       const unique = (run2, test) => run2.tests.filter(
         (candidate) => candidate.file === test.file && sameRunner(candidate, test) && identity(candidate) === identity(test)
       ).length === 1;
-      const proofMatches = losses.filter((proof) => {
+      const matchesProof = (proof) => {
         if (proof.baseFile !== before.file || proof.file !== after.file) return false;
         if (proof.language === "js") {
           if (proof.parameterized) {
@@ -222,9 +222,28 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
         if (before.runner !== "pytest" || after.runner !== "pytest") return false;
         const nameMatches = (name) => name === proof.identity || proof.parameterized === true && name.startsWith(`${proof.identity}[`) && name.endsWith("]");
         return nameMatches(before.name) && nameMatches(after.name) && before.name === after.name;
-      });
+      };
+      const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      if (runtimeLoss || staticLoss) {
+      const removalDetail = (() => {
+        try {
+          const removal = removals.filter(
+            (proof) => matchesProof(proof) && proof.runners.some((runner) => runner === before.runner) && proof.runners.some((runner) => runner === after.runner)
+          );
+          const removed = removal.length === 1 && unique(base, before) && unique(head, after) ? removal[0] : void 0;
+          if (!removed) return void 0;
+          const counted = before.assertions !== null && after.assertions !== null;
+          const exact = !counted || before.assertions - after.assertions === removed.removed;
+          const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
+          const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
+          return exact ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.` : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`;
+        } catch {
+          return void 0;
+        }
+      })();
+      if (removalDetail !== void 0 && !(runtimeLoss && staticLoss)) {
+        finding("assertions_removed", after, removalDetail, after.file, "warning");
+      } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${staticLoss ? " The test's static assertion loss is corroborated." : " Static assertion loss could not be verified."}` : "The test's static assertion loss was not corroborated by an observable runtime count drop.";
         finding(
           "assertions_removed",
@@ -5122,8 +5141,9 @@ const budget = { deadline, check() { if (process.hrtime.bigint() >= deadline) th
 const classifications = new Map(input.classifications);
 try {
   const losses = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity);
-  process.stdout.write(JSON.stringify({ findings, losses }));
+  const removals = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
+  process.stdout.write(JSON.stringify({ findings, losses, removals }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -5134,15 +5154,27 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
   const git2 = new URL("../dist/diff.js", import.meta.url);
   const losses = [];
-  if (!budget)
-    return {
-      findings: jsWeakening(diff, classify2, workingTree, budget, void 0, losses, runnerIdentity),
-      losses
-    };
+  const removals = [];
+  const inline = () => ({
+    findings: jsWeakening(
+      diff,
+      classify2,
+      workingTree,
+      budget,
+      void 0,
+      losses,
+      runnerIdentity,
+      removals
+    ),
+    losses,
+    removals
+  });
+  if (!budget) return inline();
   let compiled = true;
   try {
     const dependencies = [
       ["./weakening/js.ts", "../dist/weakening/js.js"],
+      ["./weakening/js-removal.ts", "../dist/weakening/js-removal.js"],
       ["./diff.ts", "../dist/diff.js"],
       ["./budget.ts", "../dist/budget.js"]
     ];
@@ -5153,11 +5185,7 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   } catch {
     compiled = false;
   }
-  if (!compiled)
-    return {
-      findings: jsWeakening(diff, classify2, workingTree, budget, void 0, losses, runnerIdentity),
-      losses
-    };
+  if (!compiled) return inline();
   const paths = diff.files.flatMap(
     (file) => file.oldPath === void 0 ? [file.path] : [file.oldPath, file.path]
   );
@@ -5188,7 +5216,11 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   if (result.gitError) throw new GitError(result.gitError);
   if (!result.findings || !Array.isArray(result.losses))
     throw new Error("JavaScript analyzer returned invalid output");
-  return { findings: result.findings, losses: result.losses };
+  return {
+    findings: result.findings,
+    losses: result.losses,
+    removals: Array.isArray(result.removals) ? result.removals : []
+  };
 }
 function runCheck(options2) {
   const started = performance.now();
@@ -5239,6 +5271,7 @@ function runCheck(options2) {
   let weakening;
   let jsFindings = [];
   let jsLosses = [];
+  let jsRemovals = [];
   const pyLosses = [];
   let budgetError;
   let analyzerError;
@@ -5383,6 +5416,7 @@ function runCheck(options2) {
       );
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;
+      jsRemovals = javascript.removals;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError = error instanceof GitError ? { code: "git", message: error.message } : { code: "engine_failed", message: "JavaScript weakening analysis failed." };
@@ -5424,7 +5458,8 @@ function runCheck(options2) {
       census.runs.head,
       diff.files,
       [...jsLosses, ...pyLosses],
-      census.matches
+      census.matches,
+      jsRemovals
     ).filter((finding) => finding.rule === "assertions_removed")
   ] : censusFindings;
   const input = {

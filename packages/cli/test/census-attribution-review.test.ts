@@ -22,6 +22,9 @@ import { runCheck } from "../src/check.js";
 import type { AssertionLossProof } from "../src/weakening/assertion-loss.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
+const REMOVAL_WARNING = expect.stringMatching(
+  /^\d+ assertions? removed from a test that passed before and after \(base line .* This is a warning and doesn't fail the check\.$/,
+);
 type Runner = "vitest" | "jest";
 type Mode = "working" | "fixed";
 
@@ -168,8 +171,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             rule: "assertions_removed",
             severity: "warning",
             test: "supported",
-            detail:
-              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+            detail: REMOVAL_WARNING,
           }),
         );
       },
@@ -387,8 +389,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           rule: "assertions_removed",
           severity: "warning",
           test: "supported",
-          detail:
-            "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+          detail: REMOVAL_WARNING,
         }),
       );
     });

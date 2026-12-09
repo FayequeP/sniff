@@ -21,7 +21,8 @@ import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import type { Classification } from "../classify.js";
 import { type ChangedFile, type Diff, git } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
-import type { AssertionLossProof } from "./assertion-loss.js";
+import type { AssertionLossProof, AssertionRemovalProof } from "./assertion-loss.js";
+import { type Removal, type RemovalSide, removedAssertions } from "./js-removal.js";
 
 export interface TestFileVersions {
   path: string;
@@ -374,6 +375,7 @@ export function jsWeakening(
     base: Readonly<Record<string, boolean>>;
     head: Readonly<Record<string, boolean>>;
   },
+  removals?: AssertionRemovalProof[],
 ): WeakeningFinding[] {
   budget?.check();
   const gitBudget = supervisedGroup ? undefined : budget;
@@ -982,9 +984,22 @@ export function jsWeakening(
     return null;
   };
   const provenLosses: AssertionLossProof[] | undefined = losses ? [] : undefined;
+  const found: AssertionRemovalProof[] = [];
   const findings = [
     ...unreadable,
-    ...analyzeJsTests(files, readModule, readProofModule, readProofConfig, provenLosses),
+    ...analyzeJsTests(
+      files,
+      readModule,
+      readProofModule,
+      readProofConfig,
+      provenLosses,
+      removals
+        ? {
+            proofs: found,
+            vitest: (path, side) => runnerIdentity?.[side][path] === true,
+          }
+        : undefined,
+    ),
     ...configFindings(diff.files),
   ].sort(
     (a, b) =>
@@ -994,11 +1009,23 @@ export function jsWeakening(
   );
   budget?.check();
   if (losses && provenLosses) losses.push(...provenLosses);
+  if (
+    removals &&
+    diff.changedPaths.length > 0 &&
+    found.every((proof) => proof.baseFile === proof.file) &&
+    diff.changedPaths.every((path) => found.some((proof) => proof.file === path))
+  )
+    removals.push(...found);
   return findings;
 }
 
 function isLocalSpecifier(specifier: string): boolean {
   return specifier.startsWith(".") || specifier.startsWith("#");
+}
+
+export interface RemovalOptions {
+  proofs: AssertionRemovalProof[];
+  vitest: (path: string, side: "base" | "head") => boolean;
 }
 
 export function analyzeJsTests(
@@ -1007,6 +1034,7 @@ export function analyzeJsTests(
   readProofModule?: ProofLookup,
   readProofConfig?: ProofConfigLookup,
   losses?: AssertionLossProof[],
+  removal?: RemovalOptions,
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const report = (
@@ -1043,6 +1071,11 @@ export function analyzeJsTests(
     head: Suite | null;
     blocks: Map<Block, Block>;
     changed: boolean;
+    sides: {
+      base: Omit<RemovalSide, "vitest">;
+      head: Omit<RemovalSide, "vitest">;
+      source: string;
+    } | null;
   }[] = [];
   for (const file of files) {
     const basePath = file.basePath ?? file.path;
@@ -1125,12 +1158,25 @@ export function analyzeJsTests(
       head: headSuite,
       blocks: pairBlocks(baseSuite, headSuite),
       changed: file.base !== file.head,
+      sides:
+        base !== null && head !== null && "suite" in base && "suite" in head
+          ? {
+              base: { program: base.program, bodies: base.testBodies },
+              head: { program: head.program, bodies: head.testBodies },
+              source: file.base ?? "",
+            }
+          : null,
     });
   }
 
-  const uncertainTest = (test: TestCase, suite: Suite | null, knownRowCount = false): boolean =>
+  const uncertainTest = (
+    test: TestCase,
+    suite: Suite | null,
+    knownRowCount = false,
+    pairingOnly = false,
+  ): boolean =>
     test.conditional === true ||
-    test.counts?.indirect === true ||
+    (!pairingOnly && test.counts?.indirect === true) ||
     test.chain.some(
       (block) =>
         block.indirect ||
@@ -1408,7 +1454,66 @@ export function analyzeJsTests(
       uncertainTables.add(test);
     }
   }
-  for (const { path, basePath, base, head, blocks } of pairs) {
+  const removalCache = new Map<string, Map<Node, Removal> | null>();
+  let removalFailed = false;
+  const removalsIn = (
+    path: string,
+    basePath: string,
+    sides: (typeof pairs)[number]["sides"],
+  ): Map<Node, Removal> | null => {
+    if (!removal || !sides) return null;
+    if (!removalCache.has(path)) {
+      removalCache.set(
+        path,
+        removedAssertions(
+          { ...sides.base, vitest: removal.vitest(basePath, "base") },
+          { ...sides.head, vitest: removal.vitest(path, "head") },
+        ),
+      );
+    }
+    return removalCache.get(path) ?? null;
+  };
+  const lossIdentity = (
+    previous: TestCase,
+    test: TestCase,
+    base: Suite,
+    head: Suite,
+    basePath: string,
+    path: string,
+  ): AssertionLossProof | null => {
+    const oldBlock = previous.chain.at(-1);
+    const newBlock = test.chain.at(-1);
+    const parameterized =
+      Boolean(previous.parameterized || test.parameterized) ||
+      [...previous.chain, ...test.chain].some((block) => block.each !== null);
+    const oldIdentity = identity(previous);
+    const newIdentity = identity(test);
+    if (
+      !oldBlock?.proofRegistration ||
+      oldBlock.proofRegistration !== newBlock?.proofRegistration ||
+      (previous.virtual && !previous.parameterized) ||
+      (test.virtual && !test.parameterized) ||
+      !(parameterized
+        ? uniqueRegistration(base, oldBlock) && uniqueRegistration(head, newBlock)
+        : oldIdentity !== null &&
+          oldIdentity === newIdentity &&
+          base.tests.filter((item) => identity(item) === oldIdentity).length === 1 &&
+          head.tests.filter((item) => identity(item) === newIdentity).length === 1)
+    )
+      return null;
+    return parameterized
+      ? {
+          baseFile: basePath,
+          file: path,
+          language: "js",
+          identity: "",
+          parameterized: true,
+          baseRegistration: oldBlock.registration,
+          registration: newBlock.registration,
+        }
+      : { baseFile: basePath, file: path, language: "js", identity: oldIdentity as string };
+  };
+  for (const { path, basePath, base, head, blocks, sides } of pairs) {
     const gone = lost.get(path) ?? [];
     const matched = new Set(before.values());
     const guaranteed = head?.unknownRegistrations
@@ -1759,37 +1864,50 @@ export function analyzeJsTests(
         test.chain.every((block, index) => blocks.get(block) === previous.chain[index]) &&
         hasOwnMatcherLoss(then, now)
       ) {
-        const oldBlock = previous.chain.at(-1);
-        const newBlock = test.chain.at(-1);
-        const parameterized =
-          Boolean(previous.parameterized || test.parameterized) ||
-          [...previous.chain, ...test.chain].some((block) => block.each !== null);
-        const oldIdentity = identity(previous);
-        const newIdentity = identity(test);
-        if (
-          oldBlock?.proofRegistration &&
-          oldBlock.proofRegistration === newBlock?.proofRegistration &&
-          (!previous.virtual || previous.parameterized) &&
-          (!test.virtual || test.parameterized) &&
-          (parameterized
-            ? uniqueRegistration(base, oldBlock) && uniqueRegistration(head, newBlock)
-            : oldIdentity !== null &&
-              oldIdentity === newIdentity &&
-              base.tests.filter((item) => identity(item) === oldIdentity).length === 1 &&
-              head.tests.filter((item) => identity(item) === newIdentity).length === 1)
-        ) {
-          const proof: AssertionLossProof = parameterized
-            ? {
-                baseFile: basePath,
-                file: path,
-                language: "js",
-                identity: "",
-                parameterized: true,
-                baseRegistration: oldBlock.registration,
-                registration: newBlock.registration,
-              }
-            : { baseFile: basePath, file: path, language: "js", identity: oldIdentity as string };
-          provenLosses.set(JSON.stringify(proof), proof);
+        const proof = lossIdentity(previous, test, base, head, basePath, path);
+        if (proof) provenLosses.set(JSON.stringify(proof), proof);
+      }
+      if (
+        removal &&
+        !removalFailed &&
+        base &&
+        previous?.callback &&
+        test.callback &&
+        !previous.callback.generator &&
+        !test.callback.generator &&
+        base.tests.includes(previous) &&
+        !base.unknownRegistrations &&
+        !head.unknownRegistrations &&
+        !isDefinitelySkipped(previous) &&
+        !uncertainTest(previous, base, false, true) &&
+        !uncertainTest(test, head, false, true) &&
+        !uncertainBefore.has(test) &&
+        previous.chain.length === test.chain.length &&
+        test.chain.every((block, index) => blocks.get(block) === previous.chain[index])
+      ) {
+        try {
+          const found = removalsIn(path, basePath, sides)?.get(test.callback.body);
+          const proof =
+            found?.baseBody === previous.callback.body
+              ? lossIdentity(previous, test, base, head, basePath, path)
+              : null;
+          if (found && proof && sides) {
+            const entry: AssertionRemovalProof = {
+              ...proof,
+              removed: found.removed,
+              runners: found.runners,
+              lines: found.statements.map(({ line, start, end }) => {
+                const text = sides.source.slice(start, end).replace(/\s+/g, " ");
+                return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };
+              }),
+            };
+            const key = JSON.stringify(entry);
+            if (!removal.proofs.some((item) => JSON.stringify(item) === key))
+              removal.proofs.push(entry);
+          }
+        } catch {
+          removalFailed = true;
+          removal.proofs.length = 0;
         }
       }
       if (then && now.unverified.size === 0 && now.assertions < then.assertions) {

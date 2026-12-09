@@ -17,7 +17,7 @@ import {
   type Verdict,
   type VerdictInput,
 } from "./verdict.js";
-import type { AssertionLossProof } from "./weakening/assertion-loss.js";
+import type { AssertionLossProof, AssertionRemovalProof } from "./weakening/assertion-loss.js";
 import { jsWeakening } from "./weakening/js.js";
 import {
   discover,
@@ -63,8 +63,9 @@ const budget = { deadline, check() { if (process.hrtime.bigint() >= deadline) th
 const classifications = new Map(input.classifications);
 try {
   const losses = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity);
-  process.stdout.write(JSON.stringify({ findings, losses }));
+  const removals = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
+  process.stdout.write(JSON.stringify({ findings, losses, removals }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -78,19 +79,35 @@ function javascriptWeakening(
   workingTree: boolean,
   budget?: RunBudget,
   runnerIdentity?: CensusResult["runnerIdentity"],
-): { findings: ReturnType<typeof jsWeakening>; losses: AssertionLossProof[] } {
+): {
+  findings: ReturnType<typeof jsWeakening>;
+  losses: AssertionLossProof[];
+  removals: AssertionRemovalProof[];
+} {
   const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
   const git = new URL("../dist/diff.js", import.meta.url);
   const losses: AssertionLossProof[] = [];
-  if (!budget)
-    return {
-      findings: jsWeakening(diff, classify, workingTree, budget, undefined, losses, runnerIdentity),
+  const removals: AssertionRemovalProof[] = [];
+  const inline = () => ({
+    findings: jsWeakening(
+      diff,
+      classify,
+      workingTree,
+      budget,
+      undefined,
       losses,
-    };
+      runnerIdentity,
+      removals,
+    ),
+    losses,
+    removals,
+  });
+  if (!budget) return inline();
   let compiled = true;
   try {
     const dependencies = [
       ["./weakening/js.ts", "../dist/weakening/js.js"],
+      ["./weakening/js-removal.ts", "../dist/weakening/js-removal.js"],
       ["./diff.ts", "../dist/diff.js"],
       ["./budget.ts", "../dist/budget.js"],
     ];
@@ -106,11 +123,7 @@ function javascriptWeakening(
   } catch {
     compiled = false;
   }
-  if (!compiled)
-    return {
-      findings: jsWeakening(diff, classify, workingTree, budget, undefined, losses, runnerIdentity),
-      losses,
-    };
+  if (!compiled) return inline();
   const paths = diff.files.flatMap((file) =>
     file.oldPath === undefined ? [file.path] : [file.oldPath, file.path],
   );
@@ -139,6 +152,7 @@ function javascriptWeakening(
   const result = JSON.parse(run.stdout) as {
     findings?: ReturnType<typeof jsWeakening>;
     losses?: AssertionLossProof[];
+    removals?: AssertionRemovalProof[];
     gitError?: string;
     budgetError?: string;
   };
@@ -146,7 +160,11 @@ function javascriptWeakening(
   if (result.gitError) throw new GitError(result.gitError);
   if (!result.findings || !Array.isArray(result.losses))
     throw new Error("JavaScript analyzer returned invalid output");
-  return { findings: result.findings, losses: result.losses };
+  return {
+    findings: result.findings,
+    losses: result.losses,
+    removals: Array.isArray(result.removals) ? result.removals : [],
+  };
 }
 
 export function runCheck(options: CheckOptions): Verdict {
@@ -201,6 +219,7 @@ export function runCheck(options: CheckOptions): Verdict {
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
   let jsFindings: ReturnType<typeof jsWeakening> = [];
   let jsLosses: AssertionLossProof[] = [];
+  let jsRemovals: AssertionRemovalProof[] = [];
   const pyLosses: AssertionLossProof[] = [];
   let budgetError: Verdict["error"] | undefined;
   let analyzerError: Verdict["error"] | undefined;
@@ -374,6 +393,7 @@ export function runCheck(options: CheckOptions): Verdict {
       );
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;
+      jsRemovals = javascript.removals;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError =
@@ -422,6 +442,7 @@ export function runCheck(options: CheckOptions): Verdict {
             diff.files,
             [...jsLosses, ...pyLosses],
             census.matches,
+            jsRemovals,
           ).filter((finding) => finding.rule === "assertions_removed"),
         ]
       : censusFindings;

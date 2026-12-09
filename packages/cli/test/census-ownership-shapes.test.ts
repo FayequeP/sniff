@@ -14,6 +14,9 @@ import { runCheck } from "../src/check.js";
 import type { Verdict } from "../src/verdict.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
+const REMOVAL_WARNING = expect.stringMatching(
+  /^\d+ assertions? removed from a test that passed before and after \(base line .* This is a warning and doesn't fail the check\.$/,
+);
 type Runner = "vitest" | "jest";
 type Mode = "working" | "fixed";
 type Shape =
@@ -284,8 +287,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
             rule: "assertions_removed",
             severity: "warning",
             test: "supported",
-            detail:
-              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+            detail: REMOVAL_WARNING,
           }),
         );
         expectUnobservableWarning(verdict, "external", true);
@@ -327,8 +329,7 @@ describe.each<Runner>(["vitest", "jest"])("%s real ownership shapes", (runner) =
             rule: "assertions_removed",
             severity: "warning",
             test: "subject",
-            detail:
-              "The test's static assertion loss was not corroborated by an observable runtime count drop.",
+            detail: REMOVAL_WARNING,
           }),
         );
         expect(verdict.weakening).not.toContainEqual(
