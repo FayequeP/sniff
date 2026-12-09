@@ -13,15 +13,19 @@ Sniff 1.1.0 widens which real-world test setups the runtime census can verify, a
 ## What blocks and what warns
 
 - **Loosened matchers warn.** `assertion_loosened` (for example `toBe(1)` → `toBeDefined()` or `assert x == 3` → `assert x`) is always a warning in 1.1 and never fails the gate. Constant expressions such as `assert 2 + 2 == 4` → `assert 2 + 2` are no longer reported as loosenings.
-- **Removed assertions warn.** In Vitest, Jest and Mocha, a removed assertion is reported as an `assertions_removed` warning that names the test and each removed line. Each quoted line is cut at 120 characters, and a long list is cut short: the JSON verdict keeps up to 2,000 characters of a finding's detail and the text and Markdown summaries show up to 500, so a warning about many removed lines may not name all of them. The warning never fails the check: it doesn't change the verdict, the exit code or the check result in either `deletions` mode. It's reported when all of these hold:
-  - Every path Git lists as changed between the base and the head, including binary files, submodules, symlinks and mode-only changes, is a test file the census collected that holds at least one qualifying removal at the same path on both sides. Any other path stops the rule, including setup, hook and configuration files, `package.json`, lockfiles, snapshots, fixtures and source files. So does a renamed, moved or copied test file.
-  - In those files, nothing outside the changed test bodies parses differently.
-  - The test passed at the base and at the head. Its body lost one or more whole top-level assertion statements, and the rest of the body stayed the same. The base body has no `return` or `throw` that could skip them.
-  - Each removed statement has a canonical form: an `expect(…)` call ending in a built-in matcher of the runner the census ran (Jest: shipped by both Jest 29 and 30; Vitest: shipped by both Vitest 4 and 5), with `.resolves` or `.rejects` only as the direct operand of `await`; or `assert(…)`/`assert.<method>(…)` on a module-level `assert` binding of `node:assert` or Chai's `assert`, with `rejects` and `doesNotReject` only when awaited. Destructured, aliased or otherwise rebound matchers and asserters don't qualify.
-  - The test callback isn't a generator, and neither version of the test file visibly replaces an asserter: no `expect.extend`, spies, mocks, stubs or replacements aimed at `expect` or `assert`, and no assignments to their members.
-  - Where the run observes assertion counts on both sides, they fall by exactly the removed calls; otherwise the warning says the removal could not be confirmed.
+- **Removed assertions.** For a test that passed at the base and at the head, each case has exactly one outcome, checked in this order:
+  1. **Error, as in 1.0 (two-signal rule).** A conservative static proof of a net loss of assertions in the test's own body and an observed runtime assertion-count drop for the same test agree. This error takes precedence over the removal rule below, so a pure removal in Vitest or Jest whose observed counts drop still fails the check when the static proof also holds.
+  2. **Otherwise, a warning from the new removal rule.** In Vitest, Jest and Mocha, a removed assertion is reported as an `assertions_removed` warning that names the test and each removed line. Each quoted line is cut at 120 characters, and a long list is cut short: the JSON verdict keeps up to 2,000 characters of a finding's detail and the text and Markdown summaries show up to 500, so a warning about many removed lines may not name all of them. The warning never fails the check: it doesn't change the verdict, the exit code or the check result in either `deletions` mode. It's reported when all of these hold:
+     - Every path Git lists as changed between the base and the head, including binary files, submodules, symlinks and mode-only changes, is a test file the census collected that holds at least one qualifying removal at the same path on both sides. Any other path stops the rule, including setup, hook and configuration files, `package.json`, lockfiles, snapshots, fixtures and source files. So does a renamed, moved or copied test file.
+     - In those files, nothing outside the changed test bodies parses differently.
+     - The test passed at the base and at the head. Its body lost one or more whole top-level assertion statements, and the rest of the body stayed the same. The base body has no `return` or `throw` that could skip them.
+     - Each removed statement has a canonical form: an `expect(…)` call ending in a built-in matcher of the runner the census ran (Jest: shipped by both Jest 29 and 30; Vitest: shipped by both Vitest 4 and 5), with `.resolves` or `.rejects` only as the direct operand of `await`; or `assert(…)`/`assert.<method>(…)` on a module-level `assert` binding of `node:assert` or Chai's `assert`, with `rejects` and `doesNotReject` only when awaited. Destructured, aliased or otherwise rebound matchers and asserters don't qualify.
+     - The test callback isn't a generator, and neither version of the test file visibly replaces an asserter: no `expect.extend`, spies, mocks, stubs or replacements aimed at `expect` or `assert`, and no assignments to their members.
 
-  When a static in-test loss and a runtime count drop for the same test agree, `assertions_removed` is still an error, as in 1.0. Any other assertion loss is advisory, as before. See the README's blocking contract for the full rule and its limits.
+     The warning says the removal is confirmed when the run observes assertion counts on both sides and they fall by exactly the removed calls, and that it could not be confirmed when they fall by any other amount. Unobservable counts, as in Mocha, don't prevent it.
+  3. **Otherwise, an advisory warning.** Any other assertion loss is advisory, as before: a runtime drop without the static proof, or a static loss without an observed runtime drop. Findings from the static analyzer, including its "assertions fell from N to M" count, are always warnings.
+
+  See the README's blocking contract for the full rules and their limits.
 - Deleted, newly skipped, todo and focused tests still fail the gate as in 1.0.
 
 ## New
@@ -38,9 +42,10 @@ Sniff 1.1.0 widens which real-world test setups the runtime census can verify, a
 
 ## Release gate
 
-<!-- Fill in from the FAY-81 gate run on the final release commit. -->
-- Corpus: **[TBD] pairs**, **[TBD] verified**, **[TBD] false blocks** (95% upper bound **[TBD]**).
-- Per runner: Vitest **[TBD]**, Jest **[TBD]**, Mocha **[TBD]**, pytest **[TBD]**.
-- Gate run: **[TBD link]** on commit **[TBD SHA]**.
+Gated on real PR pairs. The FAY-81 gate ran on 69870eb, whose tree is the 1.1.0 code merged as 5eb60a4; later commits change only the `sniff init` pin and documentation.
+
+- **Honest pairs:** 540 (Vitest 143, Jest 116, pytest 153, Mocha 128), with 0 strictness false blocks. 21 pairs got sign-off blocks for deleted or skipped tests.
+- **Verified census:** 172 of the 540 pairs, against 103 for v1.0.1 on the same pairs.
+- **Weakening mutations:** 132, none blocked. 12 got the new removed-assertion warning.
 
 The [1.0.0 security notes](release-notes-v1.0.0.md#security) also apply to this release. See the [README](../README.md) for setup and limitations.
