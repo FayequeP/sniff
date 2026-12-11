@@ -1552,6 +1552,7 @@ Input: @sniffci/cli@1.1.0/src/verdict.ts
 Input: @sniffci/cli@1.1.0/src/version.ts
 Input: @sniffci/cli@1.1.0/src/weakening/js-removal.ts
 Input: @sniffci/cli@1.1.0/src/weakening/js.ts
+Input: @sniffci/cli@1.1.0/src/weakening/loosening.ts
 Input: @sniffci/cli@1.1.0/src/weakening/py.ts
 Input: @sniffci/cli@1.1.0/src/workspace.ts
 

@@ -6,6 +6,7 @@ import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import { type ChangedFile, computeDiff, type FileStatus, GitError, git } from "../diff.js";
 import type { VerdictError, WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof } from "./assertion-loss.js";
+import { type LooseningFact, looseningPatterns } from "./loosening.js";
 
 const SCANNER = fileURLToPath(new URL("../../py/sniff_pyscan.py", import.meta.url));
 
@@ -107,6 +108,7 @@ interface PyTest {
   assertions: number;
   strict: number;
   loose: number;
+  patterns?: LooseningFact[];
   matchers: {
     context: string;
     facts: MatcherFact[];
@@ -570,6 +572,18 @@ function testFindings(
               ? "an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified"
               : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`,
       });
+    } else {
+      const patterns = looseningPatterns(before.test.patterns ?? [], test.patterns ?? []);
+      if (patterns.length > 0) {
+        findings.push({
+          rule: "assertion_loosened",
+          severity: "warning",
+          file,
+          line: test.line,
+          test: id,
+          detail: patterns.join("; "),
+        });
+      }
     }
     if (test.hash !== before.test.hash && test.assertions === 0) {
       findings.push(noAssertions(file, test));
