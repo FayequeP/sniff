@@ -113,11 +113,19 @@ function inspectionEnvironment(mode: string): NodeJS.ProcessEnv {
     `const fs = require('node:fs');
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
-let deadline;
-if (['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
+let deadline, now;
+const clock = /^startup-expiry-/.test(${JSON.stringify(mode)}) ? Number(${JSON.stringify(mode)}.slice(15)) : undefined;
+const darwin = clock !== undefined || ['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)});
+if (darwin) Object.defineProperty(process, 'platform', { value: 'darwin' });
 cp.spawnSync = function(command, ...args) {
   if (command === '/bin/ps') {
-    if (!['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (!darwin) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (clock !== undefined) {
+      const timeout = args[1] && args[1].timeout;
+      fs.appendFileSync(${JSON.stringify(`${marker}.calls`)}, timeout + '\n');
+      now += BigInt(timeout) * 1000000n;
+      return { status: null, signal: 'SIGKILL', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+    }
     if (${JSON.stringify(mode)} === 'hung-ps' && args[0].includes('-A')) {
       fs.appendFileSync(${JSON.stringify(`${marker}.calls`)}, 'ps\\n');
       if (deadline !== undefined) {
@@ -166,9 +174,13 @@ process.kill = function(pid, signal) {
   return kill.call(this, pid, signal);
 };
 fs.readFileSync = function(path, ...args) {
-  if (path === 0 && ['hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)})) {
+  if (path === 0 && (clock !== undefined || ['hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)}))) {
     const data = read.call(this, path, ...args);
     deadline = BigInt(JSON.parse(data).deadline);
+    if (clock !== undefined) {
+      now = deadline - BigInt(Math.round(clock * 1000000));
+      process.hrtime.bigint = () => now;
+    }
     return data;
   }
   if (path === '/proc/self/stat' && ${JSON.stringify(mode)} === 'inaccessible') {
@@ -441,6 +453,37 @@ describe.skipIf(!posix)("run budgets", () => {
     expect(late.timeout).toBeGreaterThan(0);
     expect(late.timeout).toBeLessThanOrEqual(late.remaining + 50);
   }, 15_000);
+
+  it.each([0.5, 200, 3000])(
+    "reports budget expiry without a cleanup listing or a child when startup inspection runs out with %s ms left",
+    (left) => {
+      const env = inspectionEnvironment(`startup-expiry-${left}`);
+      const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`;
+      expect(() =>
+        spawnWithBudget(
+          process.execPath,
+          ["-e", script],
+          { encoding: "utf8", env },
+          new RunBudget(1),
+        ),
+      ).toThrow(new BudgetExceeded().message);
+      const owned = existsSync(`${marker}.calls`) ? readFileSync(`${marker}.calls`, "utf8") : "";
+      rmSync(`${marker}.calls`, { force: true });
+      const shared = runSharedSupervisor(script, env);
+      expect(shared.error).toBeUndefined();
+      expect(JSON.parse(shared.stdout)).toEqual({
+        budget: true,
+        message: new BudgetExceeded().message,
+      });
+      const sharedCalls = existsSync(`${marker}.calls`)
+        ? readFileSync(`${marker}.calls`, "utf8")
+        : "";
+      const expected = left < 1 ? "" : `${left}\n`;
+      expect({ owned, shared: sharedCalls }).toEqual({ owned: expected, shared: expected });
+      expect(existsSync(marker)).toBe(false);
+    },
+    15_000,
+  );
 
   it("does not retry a failed ps listing once the deadline has passed", () => {
     const result = spawnWithBudget(

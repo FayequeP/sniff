@@ -88,16 +88,17 @@ function inspectProcesses(shared) {
   const attempt = () => {
     const time = expired ? 3000 : left();
     if (time <= 0) expired = true;
-    if (expired) return list(3000);
+    if (expired) return child ? list(3000) : null;
     const ps = list(Math.min(3000, time));
-    if (ps.error && ps.error.code === 'ETIMEDOUT' && time < 3000 && left() <= 0) {
+    if (ps.error && ps.error.code === 'ETIMEDOUT' && left() <= 0) {
       expired = true;
-      return list(3000);
+      return child ? list(3000) : null;
     }
     return ps;
   };
   let ps = attempt();
-  if (ps.status !== 0 && !expired && left() > 0) ps = attempt();
+  if (ps && ps.status !== 0 && !expired && left() > 0) ps = attempt();
+  if (!ps) throw new Error('The run budget expired before the command started.');
   if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps (' + (ps.error ? ps.error.code : ps.signal ? 'signal ' + ps.signal : 'exit status ' + ps.status) + '). Install a working /bin/ps and rerun.');
   const entries = ps.stdout.split('\n').filter((line) => line.trim()).map((line) => {
     const match = shared
@@ -160,8 +161,8 @@ if (process.hrtime.bigint() >= deadline) {
 } else {
   try { inspectProcesses(false); }
   catch (err) { error = { code: 'ESUPERVISOR', message: err.message }; }
-  if (error) finish();
-  else if (process.hrtime.bigint() >= deadline) { expired = true; finish(); }
+  if (error && !expired) finish();
+  else if (expired || process.hrtime.bigint() >= deadline) { expired = true; error = null; finish(); }
   else {
   child = spawn(config.command, config.args, {
     detached: true,
@@ -321,8 +322,8 @@ if (process.hrtime.bigint() >= deadline) {
 } else {
   try { inspectGroup(); }
   catch (err) { error = { code: 'ESUPERVISOR', message: err.message }; }
-  if (error) finish();
-  else if (process.hrtime.bigint() >= deadline) { expired = true; finish(); }
+  if (error && !expired) finish();
+  else if (expired || process.hrtime.bigint() >= deadline) { expired = true; error = null; finish(); }
   else {
   child = spawn(config.command, config.args, {
     stdio: [config.ignoreInput ? 'ignore' : 'pipe', config.captureOut ? 'pipe' : 'inherit', config.captureErr ? 'pipe' : 'inherit'],

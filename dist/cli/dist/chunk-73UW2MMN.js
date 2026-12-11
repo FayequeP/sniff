@@ -10,7 +10,7 @@ import {
   setOutput,
   summary,
   warning
-} from "./chunk-LWWZTNCG.js";
+} from "./chunk-LWWVZXED.js";
 
 // src/gate.ts
 import { spawnSync } from "node:child_process";
