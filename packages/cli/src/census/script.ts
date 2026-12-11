@@ -480,7 +480,11 @@ export function tokenizeScript(script: string): string[] {
   };
   for (let index = 0; index < script.length; index++) {
     const char = script[index] as string;
-    if (char === "'" || char === '"') {
+    if (char === "#" && !started) {
+      const end = script.indexOf("\n", index);
+      if (end < 0) break;
+      index = end - 1;
+    } else if (char === "'" || char === '"') {
       const end = script.indexOf(char, index + 1);
       if (end < 0) refuse("has an unterminated quote");
       const quoted = script.slice(index + 1, end);

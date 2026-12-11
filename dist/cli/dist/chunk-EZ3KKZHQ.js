@@ -28406,10 +28406,10 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         append: change.append
       })) : [];
       suite.generated.push({
-        signature: JSON.stringify(
-          [generated, node, input, inputImport, changes],
-          (key, value) => key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? void 0 : value
-        ),
+        signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) => {
+          if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return void 0;
+          return typeof value === "bigint" ? ["<bigint>", value.toString()] : value;
+        }),
         rows,
         title: !api.suite && title.type === "StringLiteral" ? title.value : null,
         scope: chain2.map((item) => item.id).join(" \u203A "),

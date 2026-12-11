@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveTestScript } from "../src/census/script.js";
+import { resolveTestScript, tokenizeScript } from "../src/census/script.js";
 
 const resolve = (test: string, scripts: Record<string, string> = {}) =>
   resolveTestScript({ ...scripts, test });
@@ -157,6 +157,19 @@ describe("test script classifier", () => {
         resolveTestScript({ test: "npm run unit", unit: "LABEL=x* mocha test/*.js" }, "auto"),
       ),
     ).toContain(glob);
+  });
+
+  it("treats an unquoted # that starts a word as a POSIX comment", () => {
+    expect(resolve("vitest run # smoke")).toEqual({ runner: "vitest", projects: [] });
+    expect(resolve("jest # x && rm -rf dist")).toEqual({ runner: "jest", projects: [] });
+    expect(tokenizeScript("vitest run #")).toEqual(["vitest", "run"]);
+    expect(tokenizeScript("mocha '#x' \"#y\"")).toEqual(["mocha", "#x", "#y"]);
+    expect(tokenizeScript("mocha a#b 'c'#d")).toEqual(["mocha", "a#b", "c#d"]);
+    expect(resolve("mocha test/a#b.js")).toEqual({
+      runner: "mocha",
+      projects: [],
+      args: ["test/a#b.js"],
+    });
   });
 
   it("tracks quote state per command, not per text", () => {

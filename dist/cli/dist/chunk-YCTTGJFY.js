@@ -31,7 +31,7 @@ import {
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-SECSHAPS.js";
+} from "./chunk-EZ3KKZHQ.js";
 import {
   parse,
   parseExpression
@@ -1774,7 +1774,11 @@ function tokenizeScript(script) {
   };
   for (let index = 0; index < script.length; index++) {
     const char = script[index];
-    if (char === "'" || char === '"') {
+    if (char === "#" && !started) {
+      const end = script.indexOf("\n", index);
+      if (end < 0) break;
+      index = end - 1;
+    } else if (char === "'" || char === '"') {
       const end = script.indexOf(char, index + 1);
       if (end < 0) refuse("has an unterminated quote");
       const quoted = script.slice(index + 1, end);

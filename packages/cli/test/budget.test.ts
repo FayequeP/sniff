@@ -114,16 +114,26 @@ function inspectionEnvironment(mode: string): NodeJS.ProcessEnv {
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
 let deadline;
-if (['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
+if (['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
 cp.spawnSync = function(command, ...args) {
   if (command === '/bin/ps') {
-    if (!['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (!['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
     if (${JSON.stringify(mode)} === 'hung-ps' && args[0].includes('-A')) {
       fs.appendFileSync(${JSON.stringify(`${marker}.calls`)}, 'ps\\n');
       if (deadline !== undefined) {
         while (process.hrtime.bigint() < deadline + 200000000n) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
       }
       return { status: null, signal: 'SIGKILL', stdout: '', stderr: '' };
+    }
+    if (${JSON.stringify(mode)} === 'backoff-ps' && args[0].includes('-A') && deadline !== undefined &&
+        fs.existsSync(${JSON.stringify(marker)}) && !fs.existsSync(${JSON.stringify(`${marker}.backoff`)})) {
+      const remaining = deadline - process.hrtime.bigint();
+      if (remaining > 0n && remaining < 1000000000n) {
+        fs.mkdirSync(${JSON.stringify(`${marker}.backoff`)});
+        const timeout = args[1] && args[1].timeout;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(timeout || 1100, 1100));
+        if (timeout && timeout < 1100) return { status: null, signal: 'SIGKILL', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+      }
     }
     if (${JSON.stringify(mode)} === 'transient-failure' && args[0].includes('-A') && fs.existsSync(${JSON.stringify(marker)})) {
       try {
@@ -145,7 +155,7 @@ process.kill = function(pid, signal) {
   return kill.call(this, pid, signal);
 };
 fs.readFileSync = function(path, ...args) {
-  if (path === 0 && ${JSON.stringify(mode)} === 'hung-ps') {
+  if (path === 0 && ['hung-ps', 'backoff-ps'].includes(${JSON.stringify(mode)})) {
     const data = read.call(this, path, ...args);
     deadline = BigInt(JSON.parse(data).deadline);
     return data;
@@ -381,6 +391,19 @@ describe.skipIf(!posix)("run budgets", () => {
       ),
     ).toThrow(BudgetExceeded);
     expect(existsSync(`${marker}.failed`)).toBe(true);
+    expectDead(processes());
+  }, 15_000);
+
+  it("waits out one ps sysctl backoff in a listing that starts near the deadline", () => {
+    expect(() =>
+      spawnWithBudget(
+        process.execPath,
+        ["-e", sleeper(marker)],
+        { encoding: "utf8", env: inspectionEnvironment("backoff-ps") },
+        new RunBudget(0.03),
+      ),
+    ).toThrow(BudgetExceeded);
+    expect(existsSync(`${marker}.backoff`)).toBe(true);
     expectDead(processes());
   }, 15_000);
 
