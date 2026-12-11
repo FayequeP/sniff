@@ -49,7 +49,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-6JAO2M43.js");
+      const { runHook } = await import("./chunk-WOZLR3YU.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -62,7 +62,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-N2MUG234.js");
+      const { serveMcp } = await import("./chunk-4FFXT255.js");
       await serveMcp();
       return 0;
     } catch {
@@ -136,7 +136,7 @@ async function init(argv) {
     process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
     return 2;
   }
-  const { defaultInitIO, runInit } = await import("./chunk-SHWHFHFG.js");
+  const { defaultInitIO, runInit } = await import("./chunk-IQK3HCIL.js");
   return runInit(
     {
       cwd: process.cwd(),
@@ -217,7 +217,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-UDRKATD6.js"),
+    import("./chunk-IYABXK4F.js"),
     import("./chunk-FQGCMAHB.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-VPUJPLQO.js"),

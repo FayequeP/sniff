@@ -14,6 +14,7 @@ import fnmatch
 import hashlib
 import importlib.machinery
 import json
+import math
 import os
 import re
 import shlex
@@ -265,6 +266,193 @@ def assertion_counts(fn):
 
 def constant_expression(node):
     return not any(isinstance(child, ast.Name) for child in ast.walk(node))
+
+
+EQUAL_METHODS = {
+    "assertEqual",
+    "assertEquals",
+    "assertListEqual",
+    "assertTupleEqual",
+    "assertDictEqual",
+    "assertSetEqual",
+    "assertSequenceEqual",
+    "assertMultiLineEqual",
+}
+BOUND_METHODS = {
+    "assertGreater": ">",
+    "assertGreaterEqual": ">=",
+    "assertLess": "<",
+    "assertLessEqual": "<=",
+    "assertNotEqual": "!=",
+}
+BOUND_OPS = {ast.Gt: ">", ast.GtE: ">=", ast.Lt: "<", ast.LtE: "<=", ast.NotEq: "!="}
+FLIPPED = {">": "<", ">=": "<=", "<": ">", "<=": ">=", "!=": "!="}
+SWALLOWED_ERRORS = {"AssertionError", "Exception", "BaseException"}
+
+
+def pattern_key(node):
+    return hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
+
+
+def pattern_subject(node):
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "len"
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return "len:" + pattern_key(node.args[0])
+    return pattern_key(node)
+
+
+def pattern_number(node):
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = pattern_number(node.operand)
+        return None if value is None else -value
+    if isinstance(node, ast.Constant) and type(node.value) is float and math.isfinite(node.value):
+        return node.value
+    if isinstance(node, ast.Constant) and type(node.value) is int and abs(node.value) <= 2 ** 53:
+        return node.value
+    return None
+
+
+def pattern_literal(node):
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and not any(isinstance(item, ast.Starred) for item in node.elts):
+        return {"elems": [pattern_key(item) for item in node.elts]}
+    if isinstance(node, ast.Constant) and type(node.value) is str:
+        return {"text": node.value}
+    return None
+
+
+def member_fact(container, item):
+    fact = {"kind": "member", "a": pattern_key(container), "b": pattern_key(item), "mode": "element"}
+    for side, node in (("aLit", container), ("bLit", item)):
+        found = pattern_literal(node)
+        if found:
+            fact[side] = found
+    return fact
+
+
+def approx_tolerance(node):
+    if not (isinstance(node, ast.Call) and dotted(node) in ("approx", "pytest.approx") and len(node.args) == 1):
+        return None
+    tolerance = {}
+    for keyword in node.keywords:
+        value = pattern_number(keyword.value)
+        if keyword.arg not in ("rel", "abs") or value is None:
+            return None
+        tolerance[keyword.arg] = value
+    return node.args[0], tolerance
+
+
+def swallowing(handler):
+    names = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    if handler.type is not None and not any(dotted(name) in SWALLOWED_ERRORS for name in names if name is not None):
+        return False
+    return not any(
+        isinstance(node, ast.Raise)
+        or (isinstance(node, ast.Call) and dotted(node).rsplit(".", 1)[-1] == "fail")
+        for statement in handler.body
+        for node in ast.walk(statement)
+    )
+
+
+def loosening_patterns(fn):
+    facts = []
+
+    def equal(first, second):
+        fact = {
+            "kind": "eq",
+            "a": pattern_key(first), "b": pattern_key(second),
+            "aConst": constant_expression(first), "bConst": constant_expression(second),
+        }
+        for side, node in (("aLit", first), ("bLit", second)):
+            found = pattern_literal(node)
+            if found:
+                fact[side] = found
+        facts.append(fact)
+        for subject, expected in ((first, second), (second, first)):
+            number = pattern_number(expected)
+            if number is not None:
+                facts.append({"kind": "num", "a": pattern_subject(subject), "op": "==", "n": number})
+
+    def bound(subject, op, expected, flipped=False):
+        number = pattern_number(expected)
+        if number is not None:
+            facts.append({"kind": "num", "a": pattern_subject(subject), "op": FLIPPED[op] if flipped else op, "n": number})
+
+    def compare(test):
+        left, op, right = test.left, test.ops[0], test.comparators[0]
+        if isinstance(op, ast.Eq):
+            approx = approx_tolerance(right)
+            if approx:
+                facts.append({"kind": "approx", "a": pattern_subject(left), "b": pattern_key(approx[0]), "tol": approx[1]})
+            else:
+                equal(left, right)
+        elif isinstance(op, ast.In):
+            facts.append(member_fact(right, left))
+        elif type(op) in BOUND_OPS:
+            if pattern_number(right) is not None:
+                bound(left, BOUND_OPS[type(op)], right)
+            else:
+                bound(right, BOUND_OPS[type(op)], left, flipped=True)
+
+    def method(call):
+        name = call.func.attr
+        args = call.args
+        if any(isinstance(arg, ast.Starred) for arg in args):
+            return
+        if name in EQUAL_METHODS and len(args) >= 2:
+            equal(args[0], args[1])
+        elif name == "assertIn" and len(args) >= 2:
+            facts.append(member_fact(args[1], args[0]))
+        elif name in BOUND_METHODS and len(args) >= 2:
+            bound(args[0], BOUND_METHODS[name], args[1])
+        elif name == "assertTrue" and args:
+            facts.append({"kind": "truthy", "a": pattern_subject(args[0])})
+        elif name == "assertAlmostEqual" and len(args) >= 2:
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords if keyword.arg in ("places", "delta")}
+            if len(args) >= 3:
+                keywords.setdefault("places", args[2])
+            tolerance = {key: pattern_number(value) for key, value in keywords.items()}
+            if len(tolerance) <= 1 and all(value is not None for value in tolerance.values()):
+                facts.append({"kind": "approx", "a": pattern_subject(args[0]), "b": pattern_key(args[1]), "tol": tolerance or {"places": 7}})
+
+    def visit(node, swallowed):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)) and node is not fn:
+            return
+        if isinstance(node, ast.Try) or (hasattr(ast, "TryStar") and isinstance(node, ast.TryStar)):
+            inner = swallowed or any(swallowing(handler) for handler in node.handlers)
+            for statement in node.body:
+                visit(statement, inner)
+            for statement in node.handlers + node.orelse + node.finalbody:
+                visit(statement, swallowed)
+            return
+        call = node.value if isinstance(node, ast.Expr) else None
+        is_method = (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "self"
+            and call.func.attr.startswith("assert")
+        )
+        if isinstance(node, ast.Assert) or is_method:
+            facts.append({"kind": "swallowed" if swallowed else "asserted", "a": pattern_key(node)})
+        if isinstance(node, ast.Assert) and not constant_expression(node.test):
+            test = node.test
+            if isinstance(test, ast.Compare) and len(test.ops) == 1:
+                compare(test)
+            elif not boolean_expression(test):
+                facts.append({"kind": "truthy", "a": pattern_subject(test)})
+        elif is_method:
+            method(call)
+        for child in ast.iter_child_nodes(node):
+            visit(child, swallowed)
+
+    for statement in fn.body:
+        visit(statement, False)
+    return facts
 
 
 def loosening_fact(fact):
@@ -1126,6 +1314,7 @@ def collect(body, prefix, inherited, params, tests, cases, names, scope, discove
                 "assertions": total,
                 "strict": strict,
                 "loose": loose,
+                "patterns": loosening_patterns(stmt),
                 "_node": stmt,
                 "skips": sorted(inherited + skip_marks(stmt.decorator_list) + skip_calls(stmt.body)),
                 "params": params + param_groups(stmt.decorator_list, names),
