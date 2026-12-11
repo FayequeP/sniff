@@ -165,6 +165,9 @@ describe("test script classifier", () => {
     expect(tokenizeScript("vitest run #")).toEqual(["vitest", "run"]);
     expect(tokenizeScript("mocha '#x' \"#y\"")).toEqual(["mocha", "#x", "#y"]);
     expect(tokenizeScript("mocha a#b 'c'#d")).toEqual(["mocha", "a#b", "c#d"]);
+    expect(reasonOf(resolve("vitest run\u00a0# smoke"))).toContain("word boundary");
+    expect(reasonOf(resolve("vitest run # smoke\nrm -rf dist"))).toContain("another line");
+    expect(tokenizeScript("vitest run # smoke\n")).toEqual(["vitest", "run"]);
     expect(resolve("mocha test/a#b.js")).toEqual({
       runner: "mocha",
       projects: [],

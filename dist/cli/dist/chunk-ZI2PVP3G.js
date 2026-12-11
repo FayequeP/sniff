@@ -5,7 +5,7 @@ import {
 import {
   BudgetExceeded,
   spawnWithBudget
-} from "./chunk-NCHBOZME.js";
+} from "./chunk-BVLPLTCN.js";
 
 // ../cli/src/census/js-attribution.ts
 import { lstatSync, readFileSync, realpathSync } from "node:fs";

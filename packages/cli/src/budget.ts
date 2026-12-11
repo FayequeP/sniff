@@ -84,9 +84,20 @@ function inspectProcesses(shared) {
     ? ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=']
     : ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='];
   const list = (timeout) => spawnSync('/bin/ps', args, { encoding: 'utf8', maxBuffer: 16777216, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C' } });
-  let ps = list(3000);
-  const remaining = Number((deadline - process.hrtime.bigint()) / 1000000n);
-  if (ps.status !== 0 && remaining > 0) ps = list(Math.min(3000, remaining));
+  const left = () => Number((deadline - process.hrtime.bigint()) / 1000000n);
+  const attempt = () => {
+    const time = expired ? 3000 : left();
+    if (time <= 0) expired = true;
+    if (expired) return list(3000);
+    const ps = list(Math.min(3000, time));
+    if (ps.error && ps.error.code === 'ETIMEDOUT' && time < 3000 && left() <= 0) {
+      expired = true;
+      return list(3000);
+    }
+    return ps;
+  };
+  let ps = attempt();
+  if (ps.status !== 0 && !expired && left() > 0) ps = attempt();
   if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps (' + (ps.error ? ps.error.code : ps.signal ? 'signal ' + ps.signal : 'exit status ' + ps.status) + '). Install a working /bin/ps and rerun.');
   const entries = ps.stdout.split('\n').filter((line) => line.trim()).map((line) => {
     const match = shared
