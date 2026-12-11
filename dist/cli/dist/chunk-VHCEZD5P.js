@@ -2,11 +2,11 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 
 // ../cli/src/weakening/loosening.ts
 var PATTERNS = {
-  member: "an exact equality became a membership or containment check on the same subject",
-  count: "an exact count became a lower bound or non-empty check on the same subject",
-  range: "an exact numeric equality became a range check on the same subject",
-  tolerance: "the tolerance of an approximate equality on the same subject was widened",
-  swallow: "an assertion moved into a try block whose handler swallows its failure"
+  member: "possible loosening: an exact equality became a membership or containment check on the same subject",
+  count: "possible loosening: an exact count became a lower bound or non-empty check on the same subject",
+  range: "possible loosening: an exact numeric equality became a range check on the same subject",
+  tolerance: "possible loosening: the stated tolerance of an approximate equality on the same subject grew",
+  swallow: "possible loosening: an assertion moved into a try block whose handler may swallow its failure"
 };
 var WIDER_WHEN_LARGER = /* @__PURE__ */ new Set(["rel", "abs", "delta"]);
 var COUNT_BOUNDS = /* @__PURE__ */ new Set([">", ">=", "!="]);

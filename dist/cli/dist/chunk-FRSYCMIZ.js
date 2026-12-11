@@ -4,7 +4,7 @@ import {
 } from "./chunk-PDPN23NM.js";
 import {
   looseningPatterns
-} from "./chunk-OA3GXYOJ.js";
+} from "./chunk-VHCEZD5P.js";
 import {
   GitError,
   computeDiff,

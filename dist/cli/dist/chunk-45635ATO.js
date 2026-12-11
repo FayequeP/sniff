@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import {
   jsLooseningFacts,
   looseningPatterns
-} from "./chunk-OA3GXYOJ.js";
+} from "./chunk-VHCEZD5P.js";
 import {
   parse
 } from "./chunk-L7PAYJ54.js";

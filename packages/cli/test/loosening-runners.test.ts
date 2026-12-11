@@ -20,7 +20,8 @@ const require = createRequire(import.meta.url);
 const bin = fileURLToPath(new URL("../dist/main.js", import.meta.url));
 const vitest = process.env.SNIFF_TEST_VITEST ?? dirname(require.resolve("vitest/package.json"));
 const HAS_PYTEST = spawnSync("python3", ["-c", "import pytest"]).status === 0;
-const COUNT = "an exact count became a lower bound or non-empty check on the same subject";
+const COUNT =
+  "possible loosening: an exact count became a lower bound or non-empty check on the same subject";
 const repos: Repo[] = [];
 
 afterEach(() => {

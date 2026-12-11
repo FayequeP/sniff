@@ -2,7 +2,7 @@
 
 ## More loosened assertions
 
-`assertion_loosened` gains five same-subject patterns in Python (pytest and unittest) and JavaScript/TypeScript (Vitest, Jest, Chai and `node:assert`). Like every `assertion_loosened` finding in 1.1, they are warnings: they never change the verdict, the exit code or the two-signal error. Each fires only when a test drops a strong assertion and adds a strictly weaker one on the same subject expression, and the old exact value still satisfies the new check.
+`assertion_loosened` gains five same-subject patterns in Python (pytest and unittest) and JavaScript/TypeScript (Vitest, Jest, Chai and `node:assert`). Like every `assertion_loosened` finding in 1.1, they are warnings: they never change the verdict, the exit code or the two-signal error. Each is a _potential_ loosening inferred from assertion syntax alone: a test drops an exact assertion and adds a check on the same subject expression that, read syntactically, admits more values. Sniff does not run either assertion, so a finding is not proof that the new check is weaker. For example, `toContain` compares by identity, so an object literal that `toEqual` matched can fail it; pytest's effective tolerance can be the same on both sides when the expected value is zero or an absolute tolerance dominates; and a handler that fails the test in another way still fails it.
 
 | Pattern                                | Python                                                                                                                                                                                   | JavaScript / TypeScript                                                                                                                                                                                                                                     |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -12,11 +12,11 @@
 | Wider tolerance                        | `pytest.approx` `rel` or `abs` grows; `assertAlmostEqual` `places` shrinks (default 7) or `delta` grows                                                                                  | `toBeCloseTo` digits shrink (default 2); Chai `closeTo`/`approximately` delta grows                                                                                                                                                                         |
 | Swallowed assertion                    | an assertion moves into `try` whose `except` is bare or catches `AssertionError`, `Exception` or `BaseException` and neither raises nor calls `fail`                                     | an `expect`/`assert` statement moves into `try` whose `catch` neither throws nor calls `fail`                                                                                                                                                               |
 
-Not reported:
+The new patterns do not report the following (an existing `assertion_loosened` matcher finding on the same test may still appear):
 
 - Equal-strength rewrites: `toEqual` → `toStrictEqual`, `==` → `is`, singleton membership (`x in (3,)`, `expect([3]).toContain(x)`), a bound pair that still pins the value (`>= 3` and `<= 3`), and an upper bound on a length (`len(x) <= 0`).
 - Regular-expression matches (`toMatch(/re/)`, `match`): proving that a pattern accepts the old string would mean running repository-supplied regular expressions.
 - An exact check that stays, a weaker check that already existed, containment on a different subject, or content the old value didn't contain.
-- Numeric literals that JSON can't carry faithfully (`1e400`, integers beyond 2⁵³) record no numeric fact.
+- Numeric literals that JSON can't carry faithfully record no numeric fact: in Python, non-finite values such as `1e400` and integers beyond 2⁵³; in JavaScript and TypeScript, non-finite values such as `1e400` (larger finite numbers are still compared).
 
 When the existing matcher rule already reports the test, that single finding is kept.

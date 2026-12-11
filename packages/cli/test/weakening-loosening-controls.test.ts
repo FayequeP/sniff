@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import { analyzeJsTests } from "../src/weakening/js.js";
 import { analyzePython } from "../src/weakening/py.js";
 
-const MEMBER = "an exact equality became a membership or containment check on the same subject";
-const COUNT = "an exact count became a lower bound or non-empty check on the same subject";
-const RANGE = "an exact numeric equality became a range check on the same subject";
-const TOLERANCE = "the tolerance of an approximate equality on the same subject was widened";
-const SWALLOW = "an assertion moved into a try block whose handler swallows its failure";
+const MEMBER =
+  "possible loosening: an exact equality became a membership or containment check on the same subject";
+const COUNT =
+  "possible loosening: an exact count became a lower bound or non-empty check on the same subject";
+const RANGE =
+  "possible loosening: an exact numeric equality became a range check on the same subject";
+const TOLERANCE =
+  "possible loosening: the stated tolerance of an approximate equality on the same subject grew";
+const SWALLOW =
+  "possible loosening: an assertion moved into a try block whose handler may swallow its failure";
 const PATTERNS = [MEMBER, COUNT, RANGE, TOLERANCE, SWALLOW];
 
 const jsFile = (body: string) => `it('cart', () => { ${body} });\n`;

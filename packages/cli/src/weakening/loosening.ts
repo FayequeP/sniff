@@ -32,11 +32,15 @@ export type LooseningFact =
 type Bound = "==" | "!=" | ">" | ">=" | "<" | "<=";
 
 const PATTERNS = {
-  member: "an exact equality became a membership or containment check on the same subject",
-  count: "an exact count became a lower bound or non-empty check on the same subject",
-  range: "an exact numeric equality became a range check on the same subject",
-  tolerance: "the tolerance of an approximate equality on the same subject was widened",
-  swallow: "an assertion moved into a try block whose handler swallows its failure",
+  member:
+    "possible loosening: an exact equality became a membership or containment check on the same subject",
+  count:
+    "possible loosening: an exact count became a lower bound or non-empty check on the same subject",
+  range: "possible loosening: an exact numeric equality became a range check on the same subject",
+  tolerance:
+    "possible loosening: the stated tolerance of an approximate equality on the same subject grew",
+  swallow:
+    "possible loosening: an assertion moved into a try block whose handler may swallow its failure",
 } as const;
 
 const WIDER_WHEN_LARGER = new Set(["rel", "abs", "delta"]);
