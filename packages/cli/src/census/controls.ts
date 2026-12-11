@@ -82,14 +82,6 @@ export interface CalibrationTarget {
   files: string[];
 }
 
-export interface CalibrationResult {
-  runner: CensusRunner;
-  project: string;
-  held: boolean | null;
-  detail: string | null;
-  durationMs: number;
-}
-
 export function evaluateControls(
   run: AnyCensusRun,
   planted: readonly PlantedControl[],

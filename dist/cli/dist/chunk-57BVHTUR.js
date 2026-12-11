@@ -25086,6 +25086,11 @@ var CalibrationResult = external_exports.object({
   detail: external_exports.string().nullable(),
   durationMs: count
 });
+var Calibration = external_exports.object({
+  mode: external_exports.literal("shadow"),
+  base: external_exports.array(CalibrationResult),
+  head: external_exports.array(CalibrationResult)
+});
 var Census = external_exports.object({
   assertionContract: external_exports.object({
     vitest: external_exports.literal(ASSERTION_CONTRACT.vitest),
@@ -25099,11 +25104,7 @@ var Census = external_exports.object({
   }),
   base: CensusRun,
   head: CensusRun,
-  calibration: external_exports.object({
-    mode: external_exports.literal("shadow"),
-    base: external_exports.array(CalibrationResult),
-    head: external_exports.array(CalibrationResult)
-  }).optional().describe("Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. held is null when calibration did not run to completion.")
+  calibration: external_exports.unknown().optional().describe('Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. Sniff writes { mode: "shadow", base, head } with one { runner, project, held, detail, durationMs } entry per runner invocation; held is null when calibration did not run to completion. Consumers must not reject a verdict because of this field.')
 });
 var GateTamperEvidence = external_exports.object({
   version: external_exports.literal(1),

@@ -109,13 +109,21 @@ export const ASSERTION_CONTRACT = {
   comparison: "positive_base_only",
 } as const;
 
-const CalibrationResult = z.object({
+export const CalibrationResult = z.object({
   runner: z.enum(["vitest", "jest", "mocha", "pytest"]),
   project: z.string(),
   held: z.boolean().nullable(),
   detail: z.string().nullable(),
   durationMs: count,
 });
+
+export type CalibrationResult = z.infer<typeof CalibrationResult>;
+export const Calibration = z.object({
+  mode: z.literal("shadow"),
+  base: z.array(CalibrationResult),
+  head: z.array(CalibrationResult),
+});
+export type Calibration = z.infer<typeof Calibration>;
 
 export const Census = z.object({
   assertionContract: z.object({
@@ -149,14 +157,10 @@ export const Census = z.object({
   base: CensusRun,
   head: CensusRun,
   calibration: z
-    .object({
-      mode: z.literal("shadow"),
-      base: z.array(CalibrationResult),
-      head: z.array(CalibrationResult),
-    })
+    .unknown()
     .optional()
     .describe(
-      "Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. held is null when calibration did not run to completion.",
+      'Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. Sniff writes { mode: "shadow", base, head } with one { runner, project, held, detail, durationMs } entry per runner invocation; held is null when calibration did not run to completion. Consumers must not reject a verdict because of this field.',
     ),
 });
 

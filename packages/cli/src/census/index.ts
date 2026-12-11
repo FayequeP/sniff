@@ -19,6 +19,8 @@ import { type ChangedFile, git } from "../diff.js";
 import { strykerTargetPath } from "../engines/stryker.js";
 import {
   ASSERTION_CONTRACT,
+  type Calibration,
+  type CalibrationResult,
   type Census,
   type VerdictError,
   type WeakeningFinding,
@@ -27,7 +29,6 @@ import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
 import { type Workspace, withCensusWorkspace } from "../workspace.js";
 import { assertionCountWarnings, compareCensus, matchCensus } from "./compare.js";
 import {
-  type CalibrationResult,
   type CalibrationTarget,
   evaluateControls,
   plantControls,
@@ -480,7 +481,9 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
 }
 
 const CALIBRATION_MS = 120_000;
+const CALIBRATION_SHARE = 0.1;
 const CALIBRATION_MARGIN_MS = 15_000;
+const CALIBRATION_MIN_MS = 5_000;
 
 export function calibrateCensus(options: {
   root: string;
@@ -491,26 +494,28 @@ export function calibrateCensus(options: {
   equivalence?: Equivalence;
   targets: CensusResult["calibrationTargets"];
   deadline: bigint;
-}): NonNullable<Census["calibration"]> {
+}): Calibration {
+  const remaining = Number((options.deadline - process.hrtime.bigint()) / 1_000_000n);
+  const available = Math.min(
+    remaining * CALIBRATION_SHARE,
+    CALIBRATION_MS,
+    remaining - CALIBRATION_MARGIN_MS,
+  );
+  const budget = available >= CALIBRATION_MIN_MS ? new RunBudget(available / 60_000) : undefined;
   const side = (revision: string, workingTree: boolean, targets: CalibrationTarget[]) => {
     const results: CalibrationResult[] = [];
-    const notEvaluated = (detail: string) => {
-      for (const target of targets.slice(results.length))
-        results.push({
-          runner: target.runner,
-          project: target.project,
-          held: null,
-          detail,
-          durationMs: 0,
-        });
-      return results;
-    };
+    const notEvaluated = (detail: string) =>
+      targets.map((target, index) => ({
+        runner: target.runner,
+        project: target.project,
+        held: null,
+        detail,
+        durationMs: results[index]?.durationMs ?? 0,
+      }));
     if (!targets.length) return results;
-    const available =
-      Number((options.deadline - process.hrtime.bigint()) / 1_000_000n) - CALIBRATION_MARGIN_MS;
-    if (available < 5_000) return notEvaluated("not enough of the run budget remained");
-    const budget = new RunBudget(Math.min(available, CALIBRATION_MS) / 60_000);
+    if (!budget) return notEvaluated("not enough of the run budget remained");
     try {
+      budget.check();
       withCensusWorkspace(
         options.root,
         options.cwd,
@@ -555,7 +560,7 @@ export function calibrateCensus(options: {
       return notEvaluated(
         error instanceof BudgetExceeded
           ? "the calibration time slice ran out"
-          : "calibration could not run",
+          : "calibration did not complete, or its snapshot could not be cleaned up",
       );
     }
     return results;

@@ -1,10 +1,11 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.js";
 import type { CensusRequest, CensusRun } from "../src/census/types.js";
 import { runCheck } from "../src/check.js";
+import { type Calibration, Verdict } from "../src/verdict.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
 const runners = vi.hoisted(() => ({ js: vi.fn(), python: vi.fn() }));
@@ -407,12 +408,82 @@ describe("census orchestration", () => {
     );
 
     it.skipIf(process.platform === "win32")(
+      "gives both sides one shared calibration budget of at most a tenth of what remains",
+      () => {
+        repo.write("test/a.test.js", "1\n");
+        const head = repo.commit("head");
+        runCheck({ cwd: repo.dir, base, head, mutation: false, maxMinutes: 10 });
+        const budgets = runners.js.mock.calls
+          .filter(([request]) => request.files.some(isControl))
+          .map(([request]) => request.budget);
+        expect(budgets).toHaveLength(2);
+        expect(budgets[1]).toBe(budgets[0]);
+        const left = Number((budgets[0].deadline - process.hrtime.bigint()) / 1_000_000n);
+        expect(left).toBeLessThanOrEqual(60_000);
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "records held: null when a held sample's snapshot cannot be cleaned up",
+      () => {
+        repo.write("test/a.test.js", "1\n");
+        const head = repo.commit("head");
+        runners.js.mockImplementation((request: CensusRequest) => {
+          if (!request.files.some(isControl)) return fileRun(request);
+          const control = request.files[0] as string;
+          const source = readFileSync(join(request.root, control), "utf8");
+          const [pass, fail] = [...source.matchAll(/test_[0-9a-f]{12}/g)].map((match) => match[0]);
+          rmSync(join(request.root, control));
+          mkdirSync(join(request.root, control));
+          writeFileSync(join(request.root, control, "keep"), "");
+          return {
+            tests: [
+              { file: control, name: pass, status: "passed", assertions: null, line: 1 },
+              { file: control, name: fail, status: "failed", assertions: null, line: 2 },
+            ],
+            focused: [],
+            state: "failed",
+            reason: "control failed",
+          };
+        });
+        const shadow = runCheck({ cwd: repo.dir, base, head, mutation: false });
+        const entry = expect.objectContaining({
+          held: null,
+          detail: "calibration did not complete, or its snapshot could not be cleaned up",
+        });
+        expect(shadow.census?.calibration).toEqual({
+          mode: "shadow",
+          base: [entry],
+          head: [entry],
+        });
+        expect(shadow.status).toBe("pass");
+      },
+    );
+
+    it("accepts a verdict whose calibration field holds a foreign value", () => {
+      repo.write("test/a.test.js", "1\n");
+      const head = repo.commit("head");
+      const verdict = runCheck({ cwd: repo.dir, base, head, mutation: false, calibrate: false });
+      const schema = JSON.parse(
+        readFileSync(new URL("../../../schema/verdict.v1.json", import.meta.url), "utf8"),
+      );
+      const validate = new Ajv2020().compile(schema);
+      for (const calibration of ["legacy", 3, { mode: "other", runs: [] }, null]) {
+        const foreign = JSON.parse(
+          JSON.stringify({ ...verdict, census: { ...verdict.census, calibration } }),
+        );
+        expect(validate(foreign), JSON.stringify(validate.errors)).toBe(true);
+        expect(Verdict.safeParse(foreign).success).toBe(true);
+      }
+    });
+
+    it.skipIf(process.platform === "win32")(
       "skips calibration when too little of the budget remains",
       () => {
         repo.write("test/a.test.js", "1\n");
         const head = repo.commit("head");
         const shadow = runCheck({ cwd: repo.dir, base, head, mutation: false, maxMinutes: 0.2 });
-        expect(shadow.census?.calibration?.head).toEqual([
+        expect((shadow.census?.calibration as Calibration | undefined)?.head).toEqual([
           {
             runner: "vitest",
             project: ".",

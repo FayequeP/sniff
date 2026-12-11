@@ -21,7 +21,7 @@ import {
 import {
   ASSERTION_CONTRACT,
   buildVerdict
-} from "./chunk-5EZO6GC7.js";
+} from "./chunk-WDSIMRHP.js";
 import {
   rememberSourceTitles
 } from "./chunk-N66VKODG.js";
@@ -4179,26 +4179,30 @@ function runCensus(options2) {
   );
 }
 var CALIBRATION_MS = 12e4;
+var CALIBRATION_SHARE = 0.1;
 var CALIBRATION_MARGIN_MS = 15e3;
+var CALIBRATION_MIN_MS = 5e3;
 function calibrateCensus(options2) {
+  const remaining = Number((options2.deadline - process.hrtime.bigint()) / 1000000n);
+  const available = Math.min(
+    remaining * CALIBRATION_SHARE,
+    CALIBRATION_MS,
+    remaining - CALIBRATION_MARGIN_MS
+  );
+  const budget = available >= CALIBRATION_MIN_MS ? new RunBudget(available / 6e4) : void 0;
   const side = (revision, workingTree, targets) => {
     const results = [];
-    const notEvaluated = (detail) => {
-      for (const target of targets.slice(results.length))
-        results.push({
-          runner: target.runner,
-          project: target.project,
-          held: null,
-          detail,
-          durationMs: 0
-        });
-      return results;
-    };
+    const notEvaluated = (detail) => targets.map((target, index) => ({
+      runner: target.runner,
+      project: target.project,
+      held: null,
+      detail,
+      durationMs: results[index]?.durationMs ?? 0
+    }));
     if (!targets.length) return results;
-    const available = Number((options2.deadline - process.hrtime.bigint()) / 1000000n) - CALIBRATION_MARGIN_MS;
-    if (available < 5e3) return notEvaluated("not enough of the run budget remained");
-    const budget = new RunBudget(Math.min(available, CALIBRATION_MS) / 6e4);
+    if (!budget) return notEvaluated("not enough of the run budget remained");
     try {
+      budget.check();
       withCensusWorkspace(
         options2.root,
         options2.cwd,
@@ -4236,7 +4240,7 @@ function calibrateCensus(options2) {
       );
     } catch (error) {
       return notEvaluated(
-        error instanceof BudgetExceeded ? "the calibration time slice ran out" : "calibration could not run"
+        error instanceof BudgetExceeded ? "the calibration time slice ran out" : "calibration did not complete, or its snapshot could not be cleaned up"
       );
     }
     return results;
