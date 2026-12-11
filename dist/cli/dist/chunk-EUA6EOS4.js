@@ -12,26 +12,26 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-NHKOKP65.js";
+} from "./chunk-UMYRJYFJ.js";
 import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-PDAQLWWA.js";
+} from "./chunk-LF3LQ5V5.js";
 import {
   ASSERTION_CONTRACT,
   buildVerdict
 } from "./chunk-SEENHJGH.js";
 import {
   rememberSourceTitles
-} from "./chunk-5WJLVNPO.js";
+} from "./chunk-RH75AT6U.js";
 import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-EZ3KKZHQ.js";
+} from "./chunk-WLXE3EZL.js";
 import {
   parse,
   parseExpression
@@ -40,13 +40,13 @@ import {
   GitError,
   computeDiff,
   git
-} from "./chunk-WNRHLLVE.js";
+} from "./chunk-WIYMGIUZ.js";
 import {
   BudgetExceeded,
   DEFAULT_MAX_MINUTES,
   RunBudget,
   spawnWithBudget
-} from "./chunk-EOQEXHLG.js";
+} from "./chunk-NCHBOZME.js";
 
 // ../cli/src/check.ts
 import { readFileSync as readFileSync10, statSync as statSync4 } from "node:fs";

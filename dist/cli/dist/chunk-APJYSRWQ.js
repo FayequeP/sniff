@@ -24608,10 +24608,10 @@ function inspectProcesses(shared) {
     ? ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=']
     : ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='];
   const list = (timeout) => spawnSync('/bin/ps', args, { encoding: 'utf8', maxBuffer: 16777216, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C' } });
-  let ps = list(1000);
+  let ps = list(3000);
   const remaining = Number((deadline - process.hrtime.bigint()) / 1000000n);
-  if (ps.status !== 0 && remaining > 0) ps = list(Math.min(1000, remaining));
-  if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps. Install a working /bin/ps and rerun.');
+  if (ps.status !== 0 && remaining > 0) ps = list(Math.min(3000, remaining));
+  if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps (' + (ps.error ? ps.error.code : ps.signal ? 'signal ' + ps.signal : 'exit status ' + ps.status) + '). Install a working /bin/ps and rerun.');
   const entries = ps.stdout.split('\n').filter((line) => line.trim()).map((line) => {
     const match = shared
       ? /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line)

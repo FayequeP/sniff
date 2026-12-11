@@ -40,7 +40,7 @@ async function runHook(argv) {
   if (mode !== void 0 && mode !== "fast" && mode !== "full") {
     throw new Error("Invalid hook mode");
   }
-  const { runCheck } = await import("./chunk-UKTAYZS3.js");
+  const { runCheck } = await import("./chunk-65UO7R5J.js");
   const verdict = runCheck({
     cwd: process.cwd(),
     base: values.base,
@@ -50,7 +50,7 @@ async function runHook(argv) {
     quietEngineOutput: true
   });
   if (verdict.status === "fail") {
-    const { renderFixPrompt } = await import("./chunk-SYF3MWOC.js");
+    const { renderFixPrompt } = await import("./chunk-WTQB7CWP.js");
     process.stdout.write(
       `${JSON.stringify({ decision: "block", reason: renderFixPrompt(verdict) })}
 `

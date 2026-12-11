@@ -3,10 +3,10 @@ import {
   analyzeJsTests,
   jsWeakening,
   scanCensusFacts
-} from "../../cli/dist/chunk-EZ3KKZHQ.js";
+} from "../../cli/dist/chunk-WLXE3EZL.js";
 import "../../cli/dist/chunk-L7PAYJ54.js";
-import "../../cli/dist/chunk-WNRHLLVE.js";
-import "../../cli/dist/chunk-EOQEXHLG.js";
+import "../../cli/dist/chunk-WIYMGIUZ.js";
+import "../../cli/dist/chunk-NCHBOZME.js";
 import "../../cli/dist/chunk-WX5NAWU6.js";
 export {
   analyzeJsTests,
