@@ -122,7 +122,7 @@ cp.spawnSync = function(command, ...args) {
     if (!darwin) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
     if (clock !== undefined) {
       const timeout = args[1] && args[1].timeout;
-      fs.appendFileSync(${JSON.stringify(`${marker}.calls`)}, timeout + '\n');
+      fs.appendFileSync(${JSON.stringify(`${marker}.calls`)}, timeout + '\\n');
       now += BigInt(timeout) * 1000000n;
       return { status: null, signal: 'SIGKILL', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
     }
