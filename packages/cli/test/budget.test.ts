@@ -114,10 +114,10 @@ function inspectionEnvironment(mode: string): NodeJS.ProcessEnv {
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
 let deadline;
-if (['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
+if (['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)})) Object.defineProperty(process, 'platform', { value: 'darwin' });
 cp.spawnSync = function(command, ...args) {
   if (command === '/bin/ps') {
-    if (!['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
+    if (!['legacy-ps', 'legacy-failure', 'transient-failure', 'hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)})) throw Object.assign(new Error('ps is unavailable'), { code: 'ENOENT' });
     if (${JSON.stringify(mode)} === 'hung-ps' && args[0].includes('-A')) {
       fs.appendFileSync(${JSON.stringify(`${marker}.calls`)}, 'ps\\n');
       if (deadline !== undefined) {
@@ -135,10 +135,11 @@ cp.spawnSync = function(command, ...args) {
         if (timeout && timeout < 1100) return { status: null, signal: 'SIGKILL', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
       }
     }
-    if (${JSON.stringify(mode)} === 'late-ps' && args[0].includes('-A') && deadline !== undefined &&
-        fs.existsSync(${JSON.stringify(marker)}) && !fs.existsSync(${JSON.stringify(`${marker}.late`)})) {
+    if (['late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)}) && args[0].includes('-A') && deadline !== undefined &&
+        (${JSON.stringify(mode)} === 'late-start-ps' || fs.existsSync(${JSON.stringify(marker)})) &&
+        !fs.existsSync(${JSON.stringify(`${marker}.late`)})) {
       const remaining = deadline - process.hrtime.bigint();
-      if (remaining > 0n && remaining < 300000000n) {
+      if (remaining > 0n && remaining < 1000000000n * (${JSON.stringify(mode)} === 'late-start-ps' ? 2n : 1n)) {
         const timeout = args[1] && args[1].timeout;
         fs.writeFileSync(${JSON.stringify(`${marker}.late`)}, JSON.stringify({ timeout, remaining: Number(remaining / 1000000n) }));
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(timeout || 2000, 2000));
@@ -165,7 +166,7 @@ process.kill = function(pid, signal) {
   return kill.call(this, pid, signal);
 };
 fs.readFileSync = function(path, ...args) {
-  if (path === 0 && ['hung-ps', 'backoff-ps', 'late-ps'].includes(${JSON.stringify(mode)})) {
+  if (path === 0 && ['hung-ps', 'backoff-ps', 'late-ps', 'late-start-ps'].includes(${JSON.stringify(mode)})) {
     const data = read.call(this, path, ...args);
     deadline = BigInt(JSON.parse(data).deadline);
     return data;
@@ -417,7 +418,7 @@ describe.skipIf(!posix)("run budgets", () => {
     expectDead(processes());
   }, 15_000);
 
-  it("bounds a ps listing that starts just before the deadline by the time left", () => {
+  it("bounds a ps listing that starts under a second before the deadline by the time left", () => {
     expect(() =>
       spawnWithBudget(
         process.execPath,
@@ -432,8 +433,8 @@ describe.skipIf(!posix)("run budgets", () => {
     expectDead(processes());
   }, 15_000);
 
-  it("bounds a shared-group ps listing that starts just before the deadline by the time left", () => {
-    const result = runSharedSupervisor(sleeper(marker), inspectionEnvironment("late-ps"));
+  it("bounds a shared-group startup ps listing by the time left", () => {
+    const result = runSharedSupervisor(sleeper(marker), inspectionEnvironment("late-start-ps"));
     expect(result.error).toBeUndefined();
     expect(JSON.parse(result.stdout)).toMatchObject({ budget: true });
     const late = JSON.parse(readFileSync(`${marker}.late`, "utf8"));
