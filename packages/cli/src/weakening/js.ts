@@ -4708,9 +4708,10 @@ function scan(
             }))
           : [];
       suite.generated.push({
-        signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) =>
-          key === "start" || key === "end" || SKIPPED_KEYS.has(key) ? undefined : value,
-        ),
+        signature: JSON.stringify([generated, node, input, inputImport, changes], (key, value) => {
+          if (key === "start" || key === "end" || SKIPPED_KEYS.has(key)) return undefined;
+          return typeof value === "bigint" ? ["<bigint>", value.toString()] : value;
+        }),
         rows,
         title: !api.suite && title.type === "StringLiteral" ? title.value : null,
         scope: chain.map((item) => item.id).join(" › "),

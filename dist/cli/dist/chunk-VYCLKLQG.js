@@ -76,10 +76,22 @@ function inspectProcesses(shared) {
     ? ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=']
     : ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='];
   const list = (timeout) => spawnSync('/bin/ps', args, { encoding: 'utf8', maxBuffer: 16777216, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C' } });
-  let ps = list(1000);
-  const remaining = Number((deadline - process.hrtime.bigint()) / 1000000n);
-  if (ps.status !== 0 && remaining > 0) ps = list(Math.min(1000, remaining));
-  if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps. Install a working /bin/ps and rerun.');
+  const left = () => Number((deadline - process.hrtime.bigint()) / 1000000n);
+  const attempt = () => {
+    const time = expired ? 3000 : left();
+    if (time <= 0) expired = true;
+    if (expired) return child ? list(3000) : null;
+    const ps = list(Math.min(3000, time));
+    if (ps.error && ps.error.code === 'ETIMEDOUT' && left() <= 0) {
+      expired = true;
+      return child ? list(3000) : null;
+    }
+    return ps;
+  };
+  let ps = attempt();
+  if (ps && ps.status !== 0 && !expired && left() > 0) ps = attempt();
+  if (!ps) throw new Error('The run budget expired before the command started.');
+  if (ps.status !== 0) throw new Error('Cannot inspect the process tree with /bin/ps (' + (ps.error ? ps.error.code : ps.signal ? 'signal ' + ps.signal : 'exit status ' + ps.status) + '). Install a working /bin/ps and rerun.');
   const entries = ps.stdout.split('\n').filter((line) => line.trim()).map((line) => {
     const match = shared
       ? /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line)
@@ -140,8 +152,8 @@ if (process.hrtime.bigint() >= deadline) {
 } else {
   try { inspectProcesses(false); }
   catch (err) { error = { code: 'ESUPERVISOR', message: err.message }; }
-  if (error) finish();
-  else if (process.hrtime.bigint() >= deadline) { expired = true; finish(); }
+  if (error && !expired) finish();
+  else if (expired || process.hrtime.bigint() >= deadline) { expired = true; error = null; finish(); }
   else {
   child = spawn(config.command, config.args, {
     detached: true,
@@ -300,8 +312,8 @@ if (process.hrtime.bigint() >= deadline) {
 } else {
   try { inspectGroup(); }
   catch (err) { error = { code: 'ESUPERVISOR', message: err.message }; }
-  if (error) finish();
-  else if (process.hrtime.bigint() >= deadline) { expired = true; finish(); }
+  if (error && !expired) finish();
+  else if (expired || process.hrtime.bigint() >= deadline) { expired = true; error = null; finish(); }
   else {
   child = spawn(config.command, config.args, {
     stdio: [config.ignoreInput ? 'ignore' : 'pipe', config.captureOut ? 'pipe' : 'inherit', config.captureErr ? 'pipe' : 'inherit'],

@@ -12,26 +12,26 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-FRSYCMIZ.js";
+} from "./chunk-5IPH7DGB.js";
 import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-PDAQLWWA.js";
+} from "./chunk-Y7MXIO4A.js";
 import {
   ASSERTION_CONTRACT,
   buildVerdict
 } from "./chunk-SEENHJGH.js";
 import {
   rememberSourceTitles
-} from "./chunk-5WJLVNPO.js";
+} from "./chunk-N66VKODG.js";
 import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-45635ATO.js";
+} from "./chunk-RVURPMSY.js";
 import {
   parse,
   parseExpression
@@ -40,13 +40,13 @@ import {
   GitError,
   computeDiff,
   git
-} from "./chunk-WNRHLLVE.js";
+} from "./chunk-YFQ2RSSE.js";
 import {
   BudgetExceeded,
   DEFAULT_MAX_MINUTES,
   RunBudget,
   spawnWithBudget
-} from "./chunk-EOQEXHLG.js";
+} from "./chunk-VYCLKLQG.js";
 
 // ../cli/src/check.ts
 import { readFileSync as readFileSync10, statSync as statSync4 } from "node:fs";
@@ -1774,7 +1774,14 @@ function tokenizeScript(script) {
   };
   for (let index = 0; index < script.length; index++) {
     const char = script[index];
-    if (char === "'" || char === '"') {
+    if (char === "#" && !started) {
+      if (index > 0 && !/[ \t\n&]/.test(script[index - 1]))
+        refuse("uses `#` after whitespace that the shell does not treat as a word boundary");
+      const end = script.indexOf("\n", index);
+      if (end >= 0 && script.slice(end).trim())
+        refuse("continues on another line after a `#` comment");
+      break;
+    } else if (char === "'" || char === '"') {
       const end = script.indexOf(char, index + 1);
       if (end < 0) refuse("has an unterminated quote");
       const quoted = script.slice(index + 1, end);
