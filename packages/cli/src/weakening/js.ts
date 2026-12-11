@@ -23,6 +23,7 @@ import { type ChangedFile, type Diff, git } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "./assertion-loss.js";
 import { type Removal, type RemovalSide, removedAssertions } from "./js-removal.js";
+import { jsLooseningFacts, looseningPatterns } from "./loosening.js";
 
 export interface TestFileVersions {
   path: string;
@@ -2001,6 +2002,24 @@ export function analyzeJsTests(
                 ? "a strict matcher changed to a looser matcher on the same subject"
                 : "a strict matcher may have changed to a looser matcher on the same subject",
           );
+        }
+      }
+      if (then && previous?.callback && test.callback) {
+        const group = test.parameterized?.group;
+        const key = `assertion_loosened:${group}`;
+        const reported =
+          group === undefined
+            ? findings.some(
+                (finding) =>
+                  finding.rule === "assertion_loosened" && finding.test === `${path} › ${test.id}`,
+              )
+            : reportedTestGroups.has(key);
+        const patterns = reported
+          ? []
+          : looseningPatterns(jsLooseningFacts(previous.callback), jsLooseningFacts(test.callback));
+        if (patterns.length > 0) {
+          if (group !== undefined) reportedTestGroups.add(key);
+          report(path, "assertion_loosened", "warning", test.line, test.id, patterns.join("; "));
         }
       }
     }

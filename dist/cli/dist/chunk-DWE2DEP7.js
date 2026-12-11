@@ -1,5 +1,9 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  jsLooseningFacts,
+  looseningPatterns
+} from "./chunk-5ZQLCJ2D.js";
+import {
   parse
 } from "./chunk-L7PAYJ54.js";
 import {
@@ -26705,6 +26709,18 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
             test.id,
             aggregateLoosening ? `strict matchers fell from ${then.strict} to ${now.strict} while loose ones rose from ${then.loose} to ${now.loose}` : loosening === "proven" ? "a strict matcher changed to a looser matcher on the same subject" : "a strict matcher may have changed to a looser matcher on the same subject"
           );
+        }
+      }
+      if (then && previous?.callback && test.callback) {
+        const group = test.parameterized?.group;
+        const key = `assertion_loosened:${group}`;
+        const reported = group === void 0 ? findings.some(
+          (finding) => finding.rule === "assertion_loosened" && finding.test === `${path} \u203A ${test.id}`
+        ) : reportedTestGroups.has(key);
+        const patterns = reported ? [] : looseningPatterns(jsLooseningFacts(previous.callback), jsLooseningFacts(test.callback));
+        if (patterns.length > 0) {
+          if (group !== void 0) reportedTestGroups.add(key);
+          report(path, "assertion_loosened", "warning", test.line, test.id, patterns.join("; "));
         }
       }
     }

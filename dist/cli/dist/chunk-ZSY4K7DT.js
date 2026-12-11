@@ -3,6 +3,9 @@ import {
   require_picomatch
 } from "./chunk-PDPN23NM.js";
 import {
+  looseningPatterns
+} from "./chunk-5ZQLCJ2D.js";
+import {
   GitError,
   computeDiff,
   git
@@ -418,6 +421,18 @@ function testFindings(sources, scanned, losses) {
         test: id,
         detail: directLoosening === "proven" ? "an equality assertion was replaced by a weaker direct check of the same expression; this assumes unchanged pytest setup and may miss changed plugins loaded through test modules, environment or options, dynamic or non-literal declarations, transitive registrations, or entry-point aliases" : directLoosening === "possible" ? "an equality assertion may have been replaced by a weaker check, but its context or dependencies could not be verified" : `strict assertions fell from ${before.test.strict} to ${test.strict} while loose ones rose from ${before.test.loose} to ${test.loose}`
       });
+    } else {
+      const patterns = looseningPatterns(before.test.patterns ?? [], test.patterns ?? []);
+      if (patterns.length > 0) {
+        findings.push({
+          rule: "assertion_loosened",
+          severity: "warning",
+          file,
+          line: test.line,
+          test: id,
+          detail: patterns.join("; ")
+        });
+      }
     }
     if (test.hash !== before.test.hash && test.assertions === 0) {
       findings.push(noAssertions(file, test));
