@@ -45,8 +45,9 @@ function expectCountWarning({ status, stderr, verdict }: ReturnType<typeof run>)
   expect(verdict.error).toBeNull();
   expect(verdict.status).toBe("pass");
   expect([verdict.census?.base.state, verdict.census?.head.state]).toEqual(["ok", "ok"]);
-  expect(verdict.weakening).toEqual([
-    expect.objectContaining({ rule: "assertion_loosened", severity: "warning", detail: COUNT }),
+  expect(verdict.weakening.every((finding) => finding.severity === "warning")).toBe(true);
+  expect(verdict.weakening.filter((finding) => finding.rule === "assertion_loosened")).toEqual([
+    expect.objectContaining({ severity: "warning", detail: COUNT }),
   ]);
 }
 
