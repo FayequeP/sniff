@@ -4,7 +4,7 @@ import {
   createTestMatcher,
   isDefaultJsTest,
   isTestRunnerConfig
-} from "./chunk-F6WMYLKU.js";
+} from "./chunk-7YUSURJ2.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -12,30 +12,30 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-E4Z7YTSU.js";
+} from "./chunk-4CBIAYY3.js";
 import {
   matchCensusFacts,
   readCensusModule,
   resolveVitestRunnerIdentities
-} from "./chunk-3AV4QY47.js";
+} from "./chunk-Y7MXIO4A.js";
 import {
   ASSERTION_CONTRACT,
   buildVerdict
-} from "./chunk-LZ5XTTHQ.js";
+} from "./chunk-5EZO6GC7.js";
 import {
   rememberSourceTitles
 } from "./chunk-N66VKODG.js";
 import {
   external_exports
-} from "./chunk-STCS5XEY.js";
+} from "./chunk-EBUMQO4B.js";
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-VMX3WHQL.js";
+} from "./chunk-AEP4NTWL.js";
 import {
   parse,
   parseExpression
-} from "./chunk-MLCBTJEL.js";
+} from "./chunk-L7PAYJ54.js";
 import {
   GitError,
   computeDiff,
@@ -5700,16 +5700,19 @@ function runCheck(options2) {
     }
   }
   if (census && verdict.census && budget && !budgetError && options2.calibrate !== false) {
-    verdict.census.calibration = calibrateCensus({
-      root: diff.root,
-      cwd: options2.cwd,
-      base: diff.base,
-      head: diff.head,
-      workingTree: !options2.head,
-      equivalence: options2.equivalence,
-      targets: census.calibrationTargets,
-      deadline: budget.deadline
-    });
+    try {
+      verdict.census.calibration = calibrateCensus({
+        root: diff.root,
+        cwd: options2.cwd,
+        base: diff.base,
+        head: diff.head,
+        workingTree: !options2.head,
+        equivalence: options2.equivalence,
+        targets: census.calibrationTargets,
+        deadline: budget.deadline
+      });
+    } catch {
+    }
   }
   return verdict;
 }

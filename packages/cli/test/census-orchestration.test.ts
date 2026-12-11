@@ -75,7 +75,7 @@ describe("census orchestration", () => {
       { rule: "test_file_deleted", severity: "warning" },
       { rule: "test_deleted", severity: "error" },
     ]);
-    expect(runners.js).toHaveBeenCalledTimes(1);
+    expect(censusCalls()).toHaveLength(1);
   });
 
   it("selects both sides of a renamed test using each revision's test globs", () => {

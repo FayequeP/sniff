@@ -486,16 +486,18 @@ export function runCheck(options: CheckOptions): Verdict {
     }
   }
   if (census && verdict.census && budget && !budgetError && options.calibrate !== false) {
-    verdict.census.calibration = calibrateCensus({
-      root: diff.root,
-      cwd: options.cwd,
-      base: diff.base,
-      head: diff.head,
-      workingTree: !options.head,
-      equivalence: options.equivalence,
-      targets: census.calibrationTargets,
-      deadline: budget.deadline,
-    });
+    try {
+      verdict.census.calibration = calibrateCensus({
+        root: diff.root,
+        cwd: options.cwd,
+        base: diff.base,
+        head: diff.head,
+        workingTree: !options.head,
+        equivalence: options.equivalence,
+        targets: census.calibrationTargets,
+        deadline: budget.deadline,
+      });
+    } catch {}
   }
   return verdict;
 }
