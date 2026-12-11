@@ -6,8 +6,8 @@ import {
   parseNameStatus,
   parseNumstatBinaries,
   parsePatch
-} from "./chunk-WNRHLLVE.js";
-import "./chunk-EOQEXHLG.js";
+} from "./chunk-YFQ2RSSE.js";
+import "./chunk-VYCLKLQG.js";
 import "./chunk-WX5NAWU6.js";
 export {
   GitError,

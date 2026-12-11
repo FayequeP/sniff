@@ -496,6 +496,15 @@ describe("analyzeJsTests", () => {
     });
   });
 
+  it("serializes BigInt literals in generated test registrations", () => {
+    const generated = (factor: string) =>
+      `${BASE}const sizes = () => [1, 2];\nfor (const size of sizes()) {\n  it(\`scales \${size}\`, () => {\n    expect(BigInt(size) * ${factor}).toBeGreaterThan(0n);\n  });\n}\n`;
+    expect(check(generated("10n"), generated("20n"))).toEqual({
+      status: "pass",
+      findings: ["weakening_unverified:warning"],
+    });
+  });
+
   it("counts only completed expect chains as assertions", () => {
     const head = BASE.replace("expect(add(0, 0)).toEqual(0);", "expect(add(0, 0));");
     expect(check(BASE, head)).toEqual({ status: "pass", findings: ["assertions_removed:warning"] });

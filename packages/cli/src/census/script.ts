@@ -480,7 +480,14 @@ export function tokenizeScript(script: string): string[] {
   };
   for (let index = 0; index < script.length; index++) {
     const char = script[index] as string;
-    if (char === "'" || char === '"') {
+    if (char === "#" && !started) {
+      if (index > 0 && !/[ \t\n&]/.test(script[index - 1] as string))
+        refuse("uses `#` after whitespace that the shell does not treat as a word boundary");
+      const end = script.indexOf("\n", index);
+      if (end >= 0 && script.slice(end).trim())
+        refuse("continues on another line after a `#` comment");
+      break;
+    } else if (char === "'" || char === '"') {
       const end = script.indexOf(char, index + 1);
       if (end < 0) refuse("has an unterminated quote");
       const quoted = script.slice(index + 1, end);
