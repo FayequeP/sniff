@@ -12,7 +12,7 @@ import {
 } from "./chunk-EBUMQO4B.js";
 import {
   VERSION
-} from "./chunk-VWIODUGA.js";
+} from "./chunk-TDAHK6EC.js";
 
 // ../cli/src/verdict.ts
 var count = external_exports.int().nonnegative();
