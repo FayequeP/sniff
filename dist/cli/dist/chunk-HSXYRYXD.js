@@ -1,7 +1,7 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
   external_exports
-} from "./chunk-EBUMQO4B.js";
+} from "./chunk-STCS5XEY.js";
 import {
   BudgetExceeded,
   spawnWithBudget

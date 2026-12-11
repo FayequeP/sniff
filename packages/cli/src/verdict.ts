@@ -109,6 +109,14 @@ export const ASSERTION_CONTRACT = {
   comparison: "positive_base_only",
 } as const;
 
+const CalibrationResult = z.object({
+  runner: z.enum(["vitest", "jest", "mocha", "pytest"]),
+  project: z.string(),
+  held: z.boolean().nullable(),
+  detail: z.string().nullable(),
+  durationMs: count,
+});
+
 export const Census = z.object({
   assertionContract: z.object({
     vitest: z.literal(ASSERTION_CONTRACT.vitest),
@@ -140,6 +148,16 @@ export const Census = z.object({
   }),
   base: CensusRun,
   head: CensusRun,
+  calibration: z
+    .object({
+      mode: z.literal("shadow"),
+      base: z.array(CalibrationResult),
+      head: z.array(CalibrationResult),
+    })
+    .optional()
+    .describe(
+      "Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. held is null when calibration did not run to completion.",
+    ),
 });
 
 export const GateTamperEvidence = z.object({

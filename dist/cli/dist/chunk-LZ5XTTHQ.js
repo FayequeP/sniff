@@ -9,7 +9,7 @@ import {
 } from "./chunk-YXJWSRQE.js";
 import {
   external_exports
-} from "./chunk-EBUMQO4B.js";
+} from "./chunk-STCS5XEY.js";
 import {
   VERSION
 } from "./chunk-VWIODUGA.js";
@@ -111,6 +111,13 @@ var ASSERTION_CONTRACT = {
   attribution: "static_runtime_corroboration",
   comparison: "positive_base_only"
 };
+var CalibrationResult = external_exports.object({
+  runner: external_exports.enum(["vitest", "jest", "mocha", "pytest"]),
+  project: external_exports.string(),
+  held: external_exports.boolean().nullable(),
+  detail: external_exports.string().nullable(),
+  durationMs: count
+});
 var Census = external_exports.object({
   assertionContract: external_exports.object({
     vitest: external_exports.literal(ASSERTION_CONTRACT.vitest),
@@ -131,7 +138,14 @@ var Census = external_exports.object({
     )
   }),
   base: CensusRun,
-  head: CensusRun
+  head: CensusRun,
+  calibration: external_exports.object({
+    mode: external_exports.literal("shadow"),
+    base: external_exports.array(CalibrationResult),
+    head: external_exports.array(CalibrationResult)
+  }).optional().describe(
+    "Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. held is null when calibration did not run to completion."
+  )
 });
 var GateTamperEvidence = external_exports.object({
   version: external_exports.literal(1),

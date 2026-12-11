@@ -1519,6 +1519,7 @@ Input: @sniffci/cli@1.1.0/dist/verdict.js
 Input: @sniffci/cli@1.1.0/dist/version.js
 Input: @sniffci/cli@1.1.0/src/budget.ts
 Input: @sniffci/cli@1.1.0/src/census/compare.ts
+Input: @sniffci/cli@1.1.0/src/census/controls.ts
 Input: @sniffci/cli@1.1.0/src/census/equivalence.ts
 Input: @sniffci/cli@1.1.0/src/census/index.ts
 Input: @sniffci/cli@1.1.0/src/census/jest-transform.ts

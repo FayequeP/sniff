@@ -101,7 +101,13 @@ const jestObservation = z.object({
   file: z.string(),
   hasFocusedTests: z.boolean(),
   focused: z.array(z.object({ name: z.string(), identity: z.string() })),
-  cases: z.array(z.object({ identity: z.string(), failing: z.boolean() })),
+  cases: z.array(
+    z.object({
+      identity: z.string(),
+      failing: z.boolean(),
+      outcome: z.enum(["passed", "failed", "skipped", "todo"]).nullable(),
+    }),
+  ),
   concurrent: z.boolean(),
   beforeAll: z.boolean(),
   hookFailed: z.boolean(),
@@ -558,6 +564,14 @@ function runJest(
       )
     ) {
       return unverified("Jest Circus case evidence was incomplete");
+    }
+    if (
+      file.assertionResults.some((test, index) => {
+        const observed = observation.data.cases[index];
+        return test.status === "passed" && !observed?.failing && observed?.outcome !== "passed";
+      })
+    ) {
+      return unverified("Jest reported a test outcome that its runner did not produce");
     }
     if (observation.data.afterAllAssertionFailed) afterAllFailures++;
     suiteAssertionFailed ||= observation.data.suiteAssertionFailed;

@@ -4,7 +4,8 @@ const { join } = require("node:path");
 const input = JSON.parse(process.env.SNIFF_MOCHA_CENSUS);
 const Mocha = require(input.runner);
 const wanted = new Set(input.wanted);
-const files = new Set(input.files);
+const controls = new Set(input.controls ?? []);
+const files = new Set([...input.files, ...controls]);
 const cases = new Map();
 const focused = [];
 let loaded = [];
@@ -46,6 +47,9 @@ function write(state, reason) {
       tests: [...cases.values()]
         .filter((test) => wanted.has(test.file) && test.status !== null && test.ended)
         .map(({ ended, ...test }) => test),
+      controls: [...cases.values()]
+        .filter((test) => controls.has(test.file) && test.status !== null && test.ended)
+        .map(({ ended, ...test }) => test),
       focused,
       loaded,
       mutationSafe,
@@ -85,14 +89,14 @@ async function main() {
   }
   const mocha = new Mocha({ ...input.options, reporter: Reporter });
   mocha.cleanReferencesAfterRun(false);
-  for (const file of input.files) mocha.addFile(file);
+  for (const file of [...input.files, ...controls]) mocha.addFile(file);
   try {
     await mocha.loadFilesAsync();
   } catch {
     write("unverified", "Mocha could not load the selected files");
     return;
   }
-  loaded = [...mocha.files];
+  loaded = mocha.files.filter((file) => !controls.has(file));
   collect(mocha.suite);
   const seen = new Set();
   const fullTitles = new Set();
@@ -137,8 +141,11 @@ async function main() {
       write("unverified", "Mocha did not complete every registered test and hook");
       return;
     }
-    const failed = [...cases.values()].some((test) => test.status === "failed");
-    if (Boolean(failures) !== failed) {
+    const failed = [...cases.values()].some(
+      (test) => test.status === "failed" && !controls.has(test.file),
+    );
+    const anyFailed = [...cases.values()].some((test) => test.status === "failed");
+    if (Boolean(failures) !== anyFailed) {
       write("unverified", "Mocha returned inconsistent failure evidence");
       return;
     }

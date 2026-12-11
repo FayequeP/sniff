@@ -556,6 +556,109 @@
             "state",
             "reason"
           ]
+        },
+        "calibration": {
+          "description": "Diagnostic only: planted must-pass and must-fail controls run in a separate snapshot after the check. It never changes status, findings, or the exit code. held is null when calibration did not run to completion.",
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "shadow"
+            },
+            "base": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "mocha",
+                      "pytest"
+                    ]
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "held": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "detail": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "durationMs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "runner",
+                  "project",
+                  "held",
+                  "detail",
+                  "durationMs"
+                ]
+              }
+            },
+            "head": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "runner": {
+                    "type": "string",
+                    "enum": [
+                      "vitest",
+                      "jest",
+                      "mocha",
+                      "pytest"
+                    ]
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "held": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "detail": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "durationMs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "runner",
+                  "project",
+                  "held",
+                  "detail",
+                  "durationMs"
+                ]
+              }
+            }
+          },
+          "required": [
+            "mode",
+            "base",
+            "head"
+          ]
         }
       },
       "required": [
