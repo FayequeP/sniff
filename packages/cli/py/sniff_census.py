@@ -88,6 +88,7 @@ class Census:
         self.origin = origin
         self.cwd = cwd
         self.selected = set(selected)
+        self.raised = set()
         self.scratch = scratch
         self.support_dirs = {path.parent for path in selected if path.parent != cwd}
         self.collected_files = set()
@@ -411,6 +412,8 @@ class Census:
                     })
 
     def pytest_runtest_logreport(self, report):
+        if report.outcome == "passed" and (report.nodeid, report.when) in self.raised:
+            self.issue("pytest reported a passing phase that raised")
         phases = self.reports.setdefault(report.nodeid, {})
         if report.when in phases:
             self.issue("pytest reported a test phase more than once")
@@ -419,6 +422,8 @@ class Census:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):
         yield
+        if call.excinfo is not None:
+            self.raised.add((item.nodeid, call.when))
         if call.excinfo is not None and isinstance(call.excinfo.value, (ImportError, FileNotFoundError, PermissionError, pytest.FixtureLookupError)):
             self.issue("a required Python dependency or pytest fixture is unavailable")
 

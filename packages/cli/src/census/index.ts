@@ -13,12 +13,14 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
+import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
 import { type Classification, isDefaultJsTest, isTestRunnerConfig } from "../classify.js";
 import { type ChangedFile, git } from "../diff.js";
 import { strykerTargetPath } from "../engines/stryker.js";
 import {
   ASSERTION_CONTRACT,
+  type Calibration,
+  type CalibrationResult,
   type Census,
   type VerdictError,
   type WeakeningFinding,
@@ -26,6 +28,12 @@ import {
 import { hasPytestConfig, PYTEST_CONFIGS } from "../weakening/py.js";
 import { type Workspace, withCensusWorkspace } from "../workspace.js";
 import { assertionCountWarnings, compareCensus, matchCensus } from "./compare.js";
+import {
+  type CalibrationTarget,
+  evaluateControls,
+  plantControls,
+  removeControls,
+} from "./controls.js";
 import { compareNative } from "./equivalence.js";
 import { runJsCensus } from "./js.js";
 import { resolveVitestRunnerIdentities } from "./js-attribution.js";
@@ -88,6 +96,7 @@ export interface CensusResult {
   runs: { base: CensusRun; head: CensusRun };
   mochaFiles: Set<string>;
   matches?: ReturnType<typeof matchCensus>;
+  calibrationTargets: { base: CalibrationTarget[]; head: CalibrationTarget[] };
 }
 
 function wireRun(run: CensusRun): Census["base"] {
@@ -462,9 +471,105 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         runs: { base, head },
         mochaFiles: new Set([...baseMochaFiles, ...headMochaFiles]),
         matches,
+        calibrationTargets: {
+          base: baseSide.calibrationTargets,
+          head: headSide.calibrationTargets,
+        },
       };
     }),
   );
+}
+
+const CALIBRATION_MS = 120_000;
+const CALIBRATION_SHARE = 0.1;
+const CALIBRATION_MARGIN_MS = 15_000;
+const CALIBRATION_MIN_MS = 5_000;
+
+export function calibrateCensus(options: {
+  root: string;
+  cwd: string;
+  base: string;
+  head: string;
+  workingTree: boolean;
+  equivalence?: Equivalence;
+  targets: CensusResult["calibrationTargets"];
+  deadline: bigint;
+}): Calibration {
+  const remaining = Number((options.deadline - process.hrtime.bigint()) / 1_000_000n);
+  const available = Math.min(
+    remaining * CALIBRATION_SHARE,
+    CALIBRATION_MS,
+    remaining - CALIBRATION_MARGIN_MS,
+  );
+  const budget = available >= CALIBRATION_MIN_MS ? new RunBudget(available / 60_000) : undefined;
+  const side = (revision: string, workingTree: boolean, targets: CalibrationTarget[]) => {
+    const results: CalibrationResult[] = [];
+    const notEvaluated = (detail: string) =>
+      targets.map((target, index) => ({
+        runner: target.runner,
+        project: target.project,
+        held: null,
+        detail,
+        durationMs: results[index]?.durationMs ?? 0,
+      }));
+    if (!targets.length) return results;
+    if (!budget) return notEvaluated("not enough of the run budget remained");
+    try {
+      budget.check();
+      withCensusWorkspace(
+        options.root,
+        options.cwd,
+        revision,
+        workingTree,
+        (at) => {
+          for (const target of targets) {
+            const started = performance.now();
+            const planted = plantControls(at.root, target.runner, target.files);
+            try {
+              const controls = planted.map((control) => control.file);
+              const request = {
+                root: at.root,
+                cwd: join(at.root, target.project),
+                files: target.runner === "mocha" ? [] : controls,
+                originRoot: options.root,
+                budget,
+                equivalence: options.equivalence,
+                ...(target.runner === "mocha" ? { controls } : {}),
+              };
+              const run =
+                target.runner === "mocha"
+                  ? runMochaCensus(request)
+                  : target.runner === "pytest"
+                    ? runPytestCensus(request)
+                    : runJsCensus({ ...request, runner: target.runner });
+              budget.check();
+              results.push({
+                runner: target.runner,
+                project: target.project,
+                ...evaluateControls(run, planted),
+                durationMs: Math.round(performance.now() - started),
+              });
+            } finally {
+              removeControls(at.root, planted);
+            }
+          }
+        },
+        budget,
+      );
+    } catch (error) {
+      return notEvaluated(
+        error instanceof BudgetExceeded
+          ? "the calibration time slice ran out"
+          : "calibration did not complete, or its snapshot could not be cleaned up",
+      );
+    }
+    return results;
+  };
+  return {
+    mode: "shadow",
+    base: side(options.base, false, options.targets.base),
+    head: side(options.head, options.workingTree, options.targets.head),
+  };
 }
 
 function isEmbeddedMetadata(path: string): boolean {
@@ -692,12 +797,14 @@ function runSide(
   mochaFiles: Set<string>;
   mochaMutationGroups: MochaMutationGroup[];
   witnesses: Witness[];
+  calibrationTargets: CalibrationTarget[];
 } {
   const result: CensusRun = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = new Set<string>();
   const runnerIdentity: Record<string, boolean> = Object.create(null);
   const mochaFiles = new Set<string>();
   const witnesses: Witness[] = [];
+  const calibrationTargets: CalibrationTarget[] = [];
   const groups = new Map<string, { runner: Runner; cwd: string; files: string[] }>();
   const reasons: string[] = [];
   let discoveryUnverified = false;
@@ -955,6 +1062,12 @@ function runSide(
       mark("unverified", `${group.runner}: ${(error as Error).message}`);
       continue;
     }
+    if (run.state === "ok")
+      calibrationTargets.push({
+        runner: group.runner,
+        project: relative(at.root, group.cwd).split(sep).join("/") || ".",
+        files: group.files,
+      });
     result.tests.push(...run.tests.map((test) => ({ ...test, runner: group.runner })));
     result.focused.push(...run.focused.map((focus) => ({ ...focus, runner: group.runner })));
     if (run.state !== "ok") mark(run.state, `${group.runner}: ${run.reason ?? "incomplete run"}`);
@@ -970,6 +1083,7 @@ function runSide(
     mochaFiles,
     mochaMutationGroups: [...mochaMutationGroups.values()],
     witnesses,
+    calibrationTargets,
   };
 }
 

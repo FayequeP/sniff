@@ -94,7 +94,13 @@ module.exports = class CensusEnvironment extends Base {
       return teardown(...args);
     };
     let observation;
+    const outcomes = new WeakMap();
     this.handleTestEvent = (event, state) => {
+      const observed = event.test && outcomes.get(event.test);
+      if (observed && event.name === "test_done")
+        observed.outcome = event.test.errors.length ? "failed" : "passed";
+      if (observed && event.name === "test_skip") observed.outcome = "skipped";
+      if (observed && event.name === "test_todo") observed.outcome = "todo";
       if (event.name === "hook_start") activeHook = event.hook.type;
       if (event.name === "hook_success" || event.name === "hook_failure") activeHook = undefined;
       if (event.name === "test_start") {
@@ -121,8 +127,11 @@ module.exports = class CensusEnvironment extends Base {
               name: names.join(" "),
               identity: JSON.stringify([node.type === "test" ? "test" : "suite", names]),
             });
-          if (node.type === "test")
-            cases.push({ identity: JSON.stringify(names), failing: node.failing });
+          if (node.type === "test") {
+            const entry = { identity: JSON.stringify(names), failing: node.failing, outcome: null };
+            outcomes.set(node, entry);
+            cases.push(entry);
+          }
           if (
             node.type === "describeBlock" &&
             !skipped &&

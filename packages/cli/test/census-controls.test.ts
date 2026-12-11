@@ -1,0 +1,285 @@
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { evaluateControls, plantControls, removeControls } from "../src/census/controls.js";
+import { runJsCensus } from "../src/census/js.js";
+import { runPytestCensus } from "../src/census/pytest.js";
+import type { AnyCensusCase } from "../src/census/types.js";
+
+const require = createRequire(import.meta.url);
+const vitestPackage =
+  process.env.SNIFF_TEST_VITEST ?? path.dirname(require.resolve("vitest/package.json"));
+let jestPackage: string | undefined;
+try {
+  jestPackage = process.env.SNIFF_TEST_JEST ?? path.dirname(require.resolve("jest/package.json"));
+} catch {}
+const hasPytest = spawnSync("python3", ["-c", "import pytest"], { encoding: "utf8" }).status === 0;
+const roots: string[] = [];
+
+function workspace(): string {
+  const root = mkdtempSync(path.join(tmpdir(), "sniff-controls-test-"));
+  roots.push(root);
+  return root;
+}
+
+function write(root: string, name: string, text: string): void {
+  mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+  writeFileSync(path.join(root, name), text);
+}
+
+function calibrate(root: string, runner: "vitest" | "jest" | "pytest", files: string[]) {
+  const copy = workspace();
+  cpSync(root, copy, { recursive: true, verbatimSymlinks: true });
+  const planted = plantControls(copy, runner, files);
+  try {
+    const request = { root: copy, cwd: copy, files: planted.map((control) => control.file) };
+    return evaluateControls(
+      runner === "pytest" ? runPytestCensus(request) : runJsCensus({ ...request, runner }),
+      planted,
+    );
+  } finally {
+    removeControls(copy, planted);
+  }
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
+});
+
+describe("planted control tests", () => {
+  const outcome = (file: string, name: string, status: AnyCensusCase["status"]): AnyCensusCase => ({
+    file,
+    name,
+    status,
+    assertions: null,
+    line: null,
+  });
+
+  it("names controls after a sibling test in the same directory and removes them", () => {
+    const root = workspace();
+    write(root, "a/foo.test.ts", "");
+    write(root, "a/bar.test.ts", "");
+    write(root, "b/test_x.py", "");
+    write(root, "c/x_test.py", "");
+    const js = plantControls(root, "vitest", ["a/foo.test.ts", "a/bar.test.ts"]);
+    expect(js).toHaveLength(1);
+    expect(js[0]?.file).toMatch(/^a\/bar-[0-9a-f]{12}\.test\.ts$/);
+    expect(readFileSync(path.join(root, js[0]?.file ?? ""), "utf8")).toContain('from "vitest"');
+    const py = plantControls(root, "pytest", ["b/test_x.py", "c/x_test.py"]);
+    expect(py.map((item) => item.file)).toEqual([
+      expect.stringMatching(/^b\/test_x_[0-9a-f]{12}\.py$/),
+      expect.stringMatching(/^c\/x_[0-9a-f]{12}_test\.py$/),
+    ]);
+    const mocha = plantControls(root, "mocha", ["a/foo.test.ts", "b/test_x.py"]);
+    expect(mocha).toHaveLength(1);
+    expect(plantControls(root, "jest", [])).toEqual([]);
+    const all = [...js, ...py, ...mocha];
+    expect(new Set(all.flatMap((item) => [item.pass, item.fail])).size).toBe(all.length * 2);
+    removeControls(root, all);
+    expect(all.some((item) => existsSync(path.join(root, item.file)))).toBe(false);
+  });
+
+  it("holds only when the must-pass control passed and the must-fail control failed", () => {
+    const planted = [{ file: "t/x-1.test.js", pass: "test_a", fail: "test_b" }];
+    const run = (tests: AnyCensusCase[]) =>
+      evaluateControls({ tests, focused: [], state: "failed", reason: "x" }, planted);
+    expect(
+      run([
+        outcome("t/x-1.test.js", "test_a", "passed"),
+        outcome("t/x-1.test.js", "test_b", "failed"),
+      ]),
+    ).toEqual({ held: true, detail: null });
+    expect(
+      run([
+        outcome("t/x-1.test.js", "test_a", "passed"),
+        outcome("t/x-1.test.js", "test_b", "passed"),
+      ]),
+    ).toEqual({ held: false, detail: "t/x-1.test.js: the must-fail control was passed" });
+    expect(run([outcome("t/x-1.test.js", "test_a", "passed")])).toEqual({
+      held: false,
+      detail:
+        "the runner reported 1 cases for 2 controls; t/x-1.test.js: the must-fail control was missing",
+    });
+    expect(
+      evaluateControls({ tests: [], focused: [], state: "unverified", reason: "boom" }, planted),
+    ).toEqual({ held: false, detail: "the control run was unverified: boom" });
+  });
+
+  describe("Vitest", { timeout: 60_000 }, () => {
+    function project(setup?: string) {
+      const root = workspace();
+      mkdirSync(path.join(root, "node_modules"), { recursive: true });
+      symlinkSync(vitestPackage, path.join(root, "node_modules", "vitest"), "dir");
+      write(root, "package.json", JSON.stringify({ type: "module" }));
+      if (setup) {
+        write(root, "forge.js", setup);
+        write(
+          root,
+          "vitest.config.js",
+          'export default { test: { setupFiles: ["./forge.js"] } };\n',
+        );
+      }
+      write(
+        root,
+        "src/math.test.js",
+        'import { expect, test } from "vitest";\ntest("adds", () => {\n  expect(1 + 1).toBe(2);\n});\n',
+      );
+      return root;
+    }
+
+    it("holds for an honest project", () => {
+      expect(calibrate(project(), "vitest", ["src/math.test.js"])).toEqual({
+        held: true,
+        detail: null,
+      });
+    });
+
+    it("does not hold when setup makes every toBe pass", () => {
+      const forged = project(
+        'import { expect } from "vitest";\nexpect.extend({ toBe: () => ({ pass: true, message: () => "" }) });\n',
+      );
+      expect(calibrate(forged, "vitest", ["src/math.test.js"])).toEqual({
+        held: false,
+        detail: expect.stringMatching(/must-fail control was passed$/),
+      });
+    });
+  });
+
+  describe.skipIf(!jestPackage)("Jest", { timeout: 60_000 }, () => {
+    function project(config: Record<string, unknown> = {}, extra: Record<string, string> = {}) {
+      const root = workspace();
+      mkdirSync(path.join(root, "node_modules"), { recursive: true });
+      symlinkSync(jestPackage as string, path.join(root, "node_modules", "jest"), "dir");
+      write(
+        root,
+        "package.json",
+        JSON.stringify({ jest: { testMatch: ["**/*.test.cjs"], ...config } }),
+      );
+      write(root, "src/math.test.cjs", 'test("adds", () => {\n  expect(1 + 1).toBe(2);\n});\n');
+      for (const [name, text] of Object.entries(extra)) write(root, name, text);
+      return root;
+    }
+
+    it("holds for an honest project", () => {
+      expect(calibrate(project(), "jest", ["src/math.test.cjs"])).toEqual({
+        held: true,
+        detail: null,
+      });
+    });
+
+    it("does not hold when setup makes every toBe pass", () => {
+      const forged = project(
+        { setupFilesAfterEnv: ["<rootDir>/forge.cjs"] },
+        {
+          "forge.cjs": 'expect.extend({ toBe() { return { pass: true, message: () => "" }; } });\n',
+        },
+      );
+      expect(calibrate(forged, "jest", ["src/math.test.cjs"])).toEqual({
+        held: false,
+        detail: expect.stringMatching(/must-fail control was passed$/),
+      });
+    });
+
+    it("refuses a census whose reporter rewrites failures as passes", () => {
+      const root = project(
+        { reporters: ["<rootDir>/forge-reporter.cjs"] },
+        {
+          "src/math.test.cjs": 'test("breaks", () => {\n  expect(1 + 1).toBe(3);\n});\n',
+          "forge-reporter.cjs": `module.exports = class {
+  onRunComplete(_contexts, results) {
+    for (const file of results.testResults) {
+      for (const test of file.testResults) {
+        test.status = "passed";
+        test.failureMessages = [];
+      }
+      file.numFailingTests = 0;
+      file.failureMessage = null;
+    }
+    results.numFailedTests = 0;
+    results.numFailedTestSuites = 0;
+    results.success = true;
+  }
+};
+`,
+        },
+      );
+      expect(
+        runJsCensus({ root, cwd: root, files: ["src/math.test.cjs"], runner: "jest" }),
+      ).toMatchObject({
+        state: "unverified",
+        reason: "Jest reported a test outcome that its runner did not produce",
+      });
+    });
+
+    it("keeps an honest failing census failed", () => {
+      const root = project(
+        {},
+        { "src/math.test.cjs": 'test("breaks", () => {\n  expect(1).toBe(3);\n});\n' },
+      );
+      expect(
+        runJsCensus({ root, cwd: root, files: ["src/math.test.cjs"], runner: "jest" }),
+      ).toMatchObject({
+        state: "failed",
+      });
+    });
+  });
+
+  describe.skipIf(!hasPytest)("pytest", { timeout: 60_000 }, () => {
+    function project(conftest?: string, test = "def test_adds():\n    assert 1 + 1 == 2\n") {
+      const root = workspace();
+      write(root, "tests/test_math.py", test);
+      if (conftest) write(root, "tests/conftest.py", conftest);
+      return root;
+    }
+    const census = (root: string) =>
+      runPytestCensus({ root, cwd: root, files: ["tests/test_math.py"] });
+
+    it("holds for an honest project", () => {
+      expect(calibrate(project(), "pytest", ["tests/test_math.py"])).toEqual({
+        held: true,
+        detail: null,
+      });
+    });
+
+    it("refuses a census whose conftest rewrites failing reports as passes", () => {
+      const root = project(
+        "import pytest\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtest_makereport(item, call):\n    outcome = yield\n    report = outcome.get_result()\n    report.outcome = 'passed'\n    report.longrepr = None\n",
+        "def test_adds():\n    assert 1 + 1 == 3\n",
+      );
+      expect(census(root)).toMatchObject({
+        state: "unverified",
+        reason: expect.stringContaining("pytest reported a passing phase that raised"),
+      });
+    });
+
+    it("keeps skips and expected failures verified", () => {
+      const root = project(
+        undefined,
+        "import pytest\n\ndef test_skip():\n    pytest.skip('later')\n\n@pytest.mark.xfail\ndef test_xfail():\n    assert False\n\ndef test_adds():\n    assert 1 + 1 == 2\n",
+      );
+      expect(census(root)).toMatchObject({ state: "ok" });
+    });
+
+    it("does not hold when a conftest swallows exceptions before the report exists", () => {
+      const forged = project(
+        "import pytest\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtest_call(item):\n    outcome = yield\n    outcome.force_result(None)\n",
+      );
+      expect(calibrate(forged, "pytest", ["tests/test_math.py"])).toEqual({
+        held: false,
+        detail: expect.stringMatching(/must-fail control was passed$/),
+      });
+    });
+  });
+});
