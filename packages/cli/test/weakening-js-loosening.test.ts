@@ -40,9 +40,9 @@ describe("assertion_loosened patterns in JavaScript", () => {
       MEMBER,
     ],
     [
-      "toBe to toMatch",
+      "toBe to toMatch with a substring",
       'expect(total.label).toBe("3 items");',
-      "expect(total.label).toMatch(/items/);",
+      'expect(total.label).toMatch("items");',
       MEMBER,
     ],
     [
@@ -64,9 +64,9 @@ describe("assertion_loosened patterns in JavaScript", () => {
       MEMBER,
     ],
     [
-      "node strictEqual to match",
-      'assert.strictEqual(total.label, "3 items");',
-      "assert.match(total.label, /items/);",
+      "toEqual to stringContaining",
+      'expect(total.label).toEqual("3 items");',
+      'expect(total.label).toEqual(expect.stringContaining("items"));',
       MEMBER,
     ],
     [

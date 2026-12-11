@@ -9,6 +9,7 @@ var PATTERNS = {
   swallow: "an assertion moved into a try block whose handler swallows its failure"
 };
 var WIDER_WHEN_LARGER = /* @__PURE__ */ new Set(["rel", "abs", "delta"]);
+var COUNT_BOUNDS = /* @__PURE__ */ new Set([">", ">=", "!="]);
 function implied(n, op, k) {
   switch (op) {
     case ">":
@@ -25,6 +26,17 @@ function implied(n, op, k) {
       return false;
   }
 }
+function pinned(subject2, n, after) {
+  let lower = false;
+  let upper = false;
+  for (const fact of after) {
+    if (fact.kind !== "num" || fact.a !== subject2) continue;
+    if (fact.op === "==" && fact.n === n) return true;
+    if (fact.op === ">=" && fact.n === n) lower = true;
+    if (fact.op === "<=" && fact.n === n) upper = true;
+  }
+  return lower && upper;
+}
 function widened(before, after) {
   const keys = Object.keys(before);
   if (keys.length !== Object.keys(after).length || keys.some((key) => !(key in after)))
@@ -32,15 +44,33 @@ function widened(before, after) {
   const wider = (key) => WIDER_WHEN_LARGER.has(key) ? after[key] - before[key] : before[key] - after[key];
   return keys.every((key) => wider(key) >= 0) && keys.some((key) => wider(key) > 0);
 }
-function pattern(before, after) {
+var within = (items, pool) => Boolean(items?.length && pool && items.every((item) => pool.includes(item)));
+function contains(subject2, expected, check) {
+  if (check.kind !== "member" || check.a !== subject2 || !expected) return false;
+  if (check.mode === "subset")
+    return within(check.bLit?.elems, expected.elems) || within(check.bLit?.props, expected.props);
+  return Boolean(expected.elems?.includes(check.b)) || expected.text !== void 0 && check.bLit?.text !== void 0 && expected.text.includes(check.bLit.text);
+}
+function memberOf(subject2, expected, check) {
+  if (check.kind !== "member" || check.mode !== "element" || check.b !== subject2) return false;
+  const elems = check.aLit?.elems;
+  return Boolean(elems?.includes(expected) && elems.some((item) => item !== expected));
+}
+function pattern(before, after, facts) {
   if (before.kind === "eq" && after.kind === "member") {
-    const operands = [after.a, after.b];
-    return !before.aConst && operands.includes(before.a) || !before.bConst && operands.includes(before.b) ? "member" : null;
+    const sides = [
+      [before.a, before.aConst, before.b, before.bLit],
+      [before.b, before.bConst, before.a, before.aLit]
+    ];
+    return sides.some(
+      ([subject2, fixed, expected, literal2]) => !fixed && (contains(subject2, literal2, after) || memberOf(subject2, expected, after))
+    ) ? "member" : null;
   }
   if (before.kind === "num" && before.op === "==") {
+    if (pinned(before.a, before.n, facts)) return null;
     const counted = before.a.startsWith("len:") || before.a.startsWith("calls:");
     if (after.kind === "num" && after.a === before.a && implied(before.n, after.op, after.n))
-      return counted ? "count" : "range";
+      return !counted ? "range" : COUNT_BOUNDS.has(after.op) ? "count" : null;
     if (after.kind === "truthy" && before.a.startsWith("len:") && before.n > 0 && (after.a === before.a || `len:${after.a}` === before.a))
       return "count";
     return null;
@@ -60,7 +90,7 @@ function looseningPatterns(before, after) {
   const found = /* @__PURE__ */ new Set();
   for (const old of dropped) {
     for (const next of added) {
-      const match = pattern(old, next);
+      const match = pattern(old, next, after);
       if (match) found.add(match);
     }
   }
@@ -98,6 +128,21 @@ function constant(node) {
     return false;
   return children(node).every(constant);
 }
+function literal(node) {
+  if (node.type === "ArrayExpression") {
+    if (node.elements.some((item) => !item || item.type === "SpreadElement")) return void 0;
+    return { elems: node.elements.map((item) => shape(item)) };
+  }
+  if (node.type === "ObjectExpression") {
+    if (node.properties.some((item) => item.type !== "ObjectProperty" || item.computed))
+      return void 0;
+    return { props: node.properties.map(shape) };
+  }
+  if (node.type === "StringLiteral") return { text: node.value };
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0)
+    return { text: node.quasis.map((quasi) => quasi.value.cooked ?? "").join("") };
+  return void 0;
+}
 function subject(node) {
   if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier" && node.property.name === "length")
     return `len:${shape(node.object)}`;
@@ -105,7 +150,7 @@ function subject(node) {
 }
 function number(node) {
   if (!node) return null;
-  if (node.type === "NumericLiteral") return node.value;
+  if (node.type === "NumericLiteral") return Number.isFinite(node.value) ? node.value : null;
   if (node.type === "UnaryExpression" && node.operator === "-") {
     const value = number(node.argument);
     return value === null ? null : -value;
@@ -116,23 +161,13 @@ function name(node) {
   return node.type === "Identifier" ? node.name : node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier" ? node.property.name : null;
 }
 var EQUAL = /* @__PURE__ */ new Set(["toBe", "toEqual", "toStrictEqual", "equal", "equals", "eq", "eql"]);
-var MEMBER = /* @__PURE__ */ new Set([
+var ELEMENT = /* @__PURE__ */ new Set([
   "toContain",
   "toContainEqual",
-  "toMatch",
-  "toMatchObject",
   "include",
   "includes",
   "contain",
-  "contains",
-  "match",
-  "matches"
-]);
-var CONTAINING = /* @__PURE__ */ new Set([
-  "arrayContaining",
-  "objectContaining",
-  "stringContaining",
-  "stringMatching"
+  "contains"
 ]);
 var BOUNDS = {
   toBeGreaterThan: ">",
@@ -164,12 +199,16 @@ var ASSERT_BOUNDS = {
 function jsLooseningFacts(callback) {
   const facts = [];
   const equal = (first, second) => {
+    const aLit = literal(first);
+    const bLit = literal(second);
     facts.push({
       kind: "eq",
       a: shape(first),
       b: shape(second),
       aConst: constant(first),
-      bConst: constant(second)
+      bConst: constant(second),
+      ...aLit ? { aLit } : {},
+      ...bLit ? { bLit } : {}
     });
     for (const [actual, expected] of [
       [first, second],
@@ -178,6 +217,18 @@ function jsLooseningFacts(callback) {
       const value = number(expected);
       if (value !== null) facts.push({ kind: "num", a: subject(actual), op: "==", n: value });
     }
+  };
+  const member = (container, item, mode, target = shape(container)) => {
+    const aLit = literal(container);
+    const bLit = literal(item);
+    facts.push({
+      kind: "member",
+      a: target,
+      b: shape(item),
+      mode,
+      ...aLit ? { aLit } : {},
+      ...bLit ? { bLit } : {}
+    });
   };
   const bound = (actual, op, expected) => {
     const value = number(expected);
@@ -213,25 +264,19 @@ function jsLooseningFacts(callback) {
       if (matcher === "ok") facts.push({ kind: "truthy", a: target });
       return;
     }
-    if (prefix) {
-      if (only && EQUAL.has(matcher))
-        facts.push({
-          kind: "eq",
-          a: target,
-          b: shape(only),
-          aConst: false,
-          bConst: constant(only)
-        });
-      else if (only && MEMBER.has(matcher))
-        facts.push({ kind: "member", a: target, b: shape(only) });
-      return;
-    }
+    if (prefix) return;
     if (only && EQUAL.has(matcher)) {
-      const containing = only.type === "CallExpression" && only.callee.type === "MemberExpression" && name(only.callee.object) === "expect" && CONTAINING.has(name(only.callee) ?? "") && only.arguments.length === 1 ? only.arguments[0] : null;
-      if (containing) facts.push({ kind: "member", a: shape(actual), b: shape(containing) });
-      else equal(actual, only);
-    } else if (only && MEMBER.has(matcher)) {
-      facts.push({ kind: "member", a: shape(actual), b: shape(only) });
+      const helper = only.type === "CallExpression" && only.callee.type === "MemberExpression" && name(only.callee.object) === "expect" && only.arguments.length === 1 && only.arguments[0]?.type !== "SpreadElement" ? { name: name(only.callee), argument: only.arguments[0] } : null;
+      if (helper?.name === "arrayContaining" || helper?.name === "objectContaining")
+        member(actual, helper.argument, "subset");
+      else if (helper?.name === "stringContaining") member(actual, helper.argument, "element");
+      else if (!helper) equal(actual, only);
+    } else if (only && ELEMENT.has(matcher)) {
+      member(actual, only, "element");
+    } else if (only && matcher === "toMatch" && only.type === "StringLiteral") {
+      member(actual, only, "element");
+    } else if (only && matcher === "toMatchObject") {
+      member(actual, only, "subset");
     } else if (matcher === "toHaveLength" || matcher === "lengthOf" || matcher === "length") {
       bound(`len:${shape(actual)}`, "==", only ?? void 0);
     } else if (matcher === "toHaveBeenCalledTimes" || matcher === "toBeCalledTimes") {
@@ -262,8 +307,7 @@ function jsLooseningFacts(callback) {
     const method = name(node.callee);
     if (!method || !first) return;
     if (ASSERT_EQUAL.has(method) && second) equal(first, second);
-    else if ((method === "include" || method === "match") && second)
-      facts.push({ kind: "member", a: shape(first), b: shape(second) });
+    else if (method === "include" && second) member(first, second, "element");
     else if (method === "ok" || method === "isOk")
       facts.push({ kind: "truthy", a: subject(first) });
     else if (method === "lengthOf") bound(`len:${shape(first)}`, "==", second);

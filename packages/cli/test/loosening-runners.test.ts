@@ -108,5 +108,27 @@ describe.skipIf(!existsSync(bin) || process.platform === "win32")(
         expectCountWarning(run(repo, base, repo.commit("head")));
       },
     );
+
+    it.runIf(HAS_PYTEST)(
+      "keeps a valid verdict and exit code 0 when a pytest bound uses a literal beyond the float range",
+      () => {
+        const repo = createRepo();
+        repos.push(repo);
+        repo.write("pytest.ini", "[pytest]\ntestpaths = tests\n");
+        const spec = (assertion: string) =>
+          `def test_reading():\n    reading = 3.5\n    ${assertion}\n`;
+        repo.write("tests/test_reading.py", spec("assert reading < 1e400"));
+        const base = repo.commit("base");
+        repo.write("tests/test_reading.py", spec("assert reading <= 1e400"));
+        const { status, stderr, verdict } = run(repo, base, repo.commit("head"));
+        expect(status, stderr).toBe(0);
+        expect(verdict.error).toBeNull();
+        expect(verdict.status).toBe("pass");
+        expect([verdict.census?.base.state, verdict.census?.head.state]).toEqual(["ok", "ok"]);
+        expect(
+          verdict.weakening.filter((finding) => finding.rule === "assertion_loosened"),
+        ).toEqual([]);
+      },
+    );
   },
 );

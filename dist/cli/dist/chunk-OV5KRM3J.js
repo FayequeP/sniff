@@ -12,7 +12,7 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-ZSY4K7DT.js";
+} from "./chunk-ZZ7EWI5Y.js";
 import {
   matchCensusFacts,
   readCensusModule,
@@ -31,7 +31,7 @@ import {
 import {
   jsWeakening,
   scanCensusFacts
-} from "./chunk-DWE2DEP7.js";
+} from "./chunk-BL2QJHDZ.js";
 import {
   parse,
   parseExpression

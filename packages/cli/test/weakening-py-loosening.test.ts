@@ -36,12 +36,13 @@ const PATTERNS = [MEMBER, COUNT, RANGE, TOLERANCE, SWALLOW];
 
 describe("assertion_loosened patterns in Python", () => {
   it.each([
-    ["== to a in b", "assert items == expected", "assert expected in items"],
+    ["== to a substring in", 'assert total.name == "cart"', 'assert "car" in total.name'],
+    ["== to an element in", "assert items == [1, 2]", "assert 1 in items"],
     ["== to b in a", 'assert total.state == "ok"', 'assert total.state in ("ok", "pending")'],
     [
       "assertEqual to assertIn",
-      "self.assertEqual(items, expected)",
-      "self.assertIn(expected, items)",
+      'self.assertEqual(total.name, "cart")',
+      'self.assertIn("cart", total.name)',
     ],
     [
       "assertListEqual to assertIn",
@@ -191,8 +192,8 @@ describe("assertion_loosened patterns in Python", () => {
   it("lists every matched pattern in one warning", () => {
     expect(
       check(
-        "assert len(items) == 3\nassert total.tags == expected",
-        "assert len(items) > 0\nassert expected in total.tags",
+        'assert len(items) == 3\nassert total.tags == ["a", "b"]',
+        'assert len(items) > 0\nassert "a" in total.tags',
       ),
     ).toEqual({ status: "pass", loosened: [`warning: ${MEMBER}; ${COUNT}`] });
   });

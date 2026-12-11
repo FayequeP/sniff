@@ -14,6 +14,7 @@ import fnmatch
 import hashlib
 import importlib.machinery
 import json
+import math
 import os
 import re
 import shlex
@@ -309,9 +310,28 @@ def pattern_number(node):
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         value = pattern_number(node.operand)
         return None if value is None else -value
-    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+    if isinstance(node, ast.Constant) and type(node.value) is float and math.isfinite(node.value):
+        return node.value
+    if isinstance(node, ast.Constant) and type(node.value) is int and abs(node.value) <= 2 ** 53:
         return node.value
     return None
+
+
+def pattern_literal(node):
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and not any(isinstance(item, ast.Starred) for item in node.elts):
+        return {"elems": [pattern_key(item) for item in node.elts]}
+    if isinstance(node, ast.Constant) and type(node.value) is str:
+        return {"text": node.value}
+    return None
+
+
+def member_fact(container, item):
+    fact = {"kind": "member", "a": pattern_key(container), "b": pattern_key(item), "mode": "element"}
+    for side, node in (("aLit", container), ("bLit", item)):
+        found = pattern_literal(node)
+        if found:
+            fact[side] = found
+    return fact
 
 
 def approx_tolerance(node):
@@ -342,11 +362,16 @@ def loosening_patterns(fn):
     facts = []
 
     def equal(first, second):
-        facts.append({
+        fact = {
             "kind": "eq",
             "a": pattern_key(first), "b": pattern_key(second),
             "aConst": constant_expression(first), "bConst": constant_expression(second),
-        })
+        }
+        for side, node in (("aLit", first), ("bLit", second)):
+            found = pattern_literal(node)
+            if found:
+                fact[side] = found
+        facts.append(fact)
         for subject, expected in ((first, second), (second, first)):
             number = pattern_number(expected)
             if number is not None:
@@ -366,7 +391,7 @@ def loosening_patterns(fn):
             else:
                 equal(left, right)
         elif isinstance(op, ast.In):
-            facts.append({"kind": "member", "a": pattern_key(right), "b": pattern_key(left)})
+            facts.append(member_fact(right, left))
         elif type(op) in BOUND_OPS:
             if pattern_number(right) is not None:
                 bound(left, BOUND_OPS[type(op)], right)
@@ -381,7 +406,7 @@ def loosening_patterns(fn):
         if name in EQUAL_METHODS and len(args) >= 2:
             equal(args[0], args[1])
         elif name == "assertIn" and len(args) >= 2:
-            facts.append({"kind": "member", "a": pattern_key(args[1]), "b": pattern_key(args[0])})
+            facts.append(member_fact(args[1], args[0]))
         elif name in BOUND_METHODS and len(args) >= 2:
             bound(args[0], BOUND_METHODS[name], args[1])
         elif name == "assertTrue" and args:
