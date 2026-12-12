@@ -35,9 +35,11 @@ Releases now publish to npm through trusted publishing (OIDC) with staged approv
 
 ## Release gate
 
-<!-- Fill in from the FAY-81 gate run on the final release commit. -->
-- Corpus: **[TBD] pairs**, **[TBD] verified**, **[TBD] false blocks** (95% upper bound **[TBD]**).
-- Per runner: Vitest **[TBD]**, Jest **[TBD]**, Mocha **[TBD]**, pytest **[TBD]**.
-- Gate run: **[TBD link]** on commit **[TBD SHA]**.
+Gated on real PR pairs. The FAY-81 gate ran on 53e81db, which has the same code as the 1.1.1 release commit 9d0de0c; later commits change only documentation and the `sniff init` pin.
+
+- **Honest pairs:** 540 (Vitest 143, Jest 116, pytest 153, Mocha 128), with 0 strictness false blocks. 21 pairs got sign-off blocks for deleted or skipped tests.
+- **Verified census:** 172 of the 540 pairs.
+- **Weakening mutations:** 132, none blocked. 12 got the removed-assertion warning.
+- **New "possible loosening" warnings:** none on honest pairs. Across all 709 pairs, one appeared, on a natural weakening (`toEqual` → `toMatchObject`), and a hand check confirmed it is a true positive. The weakening cohort does not contain the shapes these patterns look for, so their recall is not measured.
 
 The [1.0.0 security notes](release-notes-v1.0.0.md#security) also apply to this release. See the [README](../README.md) for setup and limitations.
