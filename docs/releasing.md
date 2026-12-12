@@ -1,6 +1,6 @@
 # Releasing @sniffci/cli
 
-Releases publish through npm trusted publishing (OIDC) and staged publishing. CI never holds an npm token, and nothing reaches the registry until a maintainer approves it with 2FA.
+Releases publish through npm trusted publishing (OIDC) and staged publishing. CI uses short-lived OIDC credentials instead of a stored, long-lived npm token. The tarball reaches npm staging before approval and becomes public only after a maintainer approves it with 2FA.
 
 1. Merge the release commit to `main` with `packages/cli/package.json` at the new version.
 2. Push the exact tag `vX.Y.Z` on that commit.

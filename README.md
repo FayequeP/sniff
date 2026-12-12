@@ -35,7 +35,7 @@ Ensure `python3` resolves to that environment and configure mutmut's source and 
 Run the published CLI from the project directory with an available base ref (replace `origin/main` if needed):
 
 ```sh
-npx -y @sniffci/cli@1.1.0 check --base origin/main
+npx -y @sniffci/cli@1.1.1 check --base origin/main
 ```
 
 This checks the working tree, including uncommitted changes, against the merge base and prints JSON. Use `--head <ref>` to check a committed head instead. Run `git fetch` first if the chosen base is not available locally. The [local build smoke test](docs/agents.md#local-build-smoke-test) uses a checkout instead of the registry.
@@ -45,7 +45,7 @@ This checks the working tree, including uncommitted changes, against the merge b
 Bun can install dependencies for a Node-hosted Sniff project using a supported Vitest or Jest runner. For example, in a project already using Vitest:
 
 ```sh
-bun add --dev @sniffci/cli@1.1.0 @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
+bun add --dev @sniffci/cli@1.1.1 @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
 node ./node_modules/@sniffci/cli/dist/main.js check --base origin/main
 ```
 

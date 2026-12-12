@@ -1,8 +1,10 @@
 # Sniff 1.1.1
 
+Sniff 1.1.1 adds five advisory `assertion_loosened` patterns and fixes three bugs: a JavaScript analyzer crash on BigInt literals, unquoted shell comments in test scripts, and process supervision near the run deadline on macOS. Verdicts stay `sniff.verdict/v1` with no schema change, and the new findings are warnings: they cannot fail the check, change its exit code or add a two-signal error.
+
 ## More loosened assertions
 
-`assertion_loosened` gains five same-subject patterns in Python (pytest and unittest) and JavaScript/TypeScript (Vitest, Jest, Chai and `node:assert`). Like every `assertion_loosened` finding in 1.1, they are warnings: they never change the verdict, the exit code or the two-signal error. Each is a _potential_ loosening inferred from assertion syntax alone: a test drops an exact assertion and adds a check on the same subject expression that, read syntactically, admits more values. Sniff does not run either assertion, so a finding is not proof that the new check is weaker. For example, `toContain` compares by identity, so an object literal that `toEqual` matched can fail it; pytest's effective tolerance can be the same on both sides when the expected value is zero or an absolute tolerance dominates; and a handler that fails the test in another way still fails it.
+`assertion_loosened` gains five same-subject patterns in Python (pytest and unittest) and JavaScript/TypeScript (Vitest, Jest, Chai and `node:assert`). Like every `assertion_loosened` finding in 1.1, they are warnings: they cannot fail the check, change its exit code or add a two-signal error. Each is a _potential_ loosening inferred from assertion syntax alone: a test drops an exact assertion and adds a check on the same subject expression that, read syntactically, admits more values. Sniff does not run either assertion, so a finding is not proof that the new check is weaker. For example, `toContain` compares by identity, so an object literal that `toEqual` matched can fail it; pytest's effective tolerance can be the same on both sides when the expected value is zero or an absolute tolerance dominates; and a handler that fails the test in another way still fails it.
 
 | Pattern                                | Python                                                                                                                                                                                   | JavaScript / TypeScript                                                                                                                                                                                                                                     |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -20,3 +22,22 @@ The new patterns do not report the following (an existing `assertion_loosened` m
 - Numeric literals that JSON can't carry faithfully record no numeric fact: in Python, non-finite values such as `1e400` and integers beyond 2⁵³; in JavaScript and TypeScript, non-finite values such as `1e400` (larger finite numbers are still compared).
 
 When the existing matcher rule already reports the test, that single finding is kept.
+
+## Fixes
+
+- **BigInt literals in generated tests.** A JavaScript or TypeScript test registered in a loop whose body contains a BigInt literal (such as `10n`) no longer crashes analysis with exit code 2. The generated-test signature now encodes BigInt values like other literals.
+- **Shell comments in test scripts.** An unquoted `#` that starts a word in a `package.json` test script is read as a POSIX comment, so `vitest run # smoke` is trusted as the bare runner script `vitest run`. Quoted and mid-word hashes (`'#x'`, `test/a#b.js`) stay literal. A `#` after whitespace the shell does not treat as a word boundary (such as a non-breaking space), or a comment followed by more lines, leaves the census unverified with a specific reason.
+- **Process supervision on macOS.** The supervisor used to give up on each `ps` listing after one second, so a run near its deadline could fail with a supervisor error instead of finishing or reporting budget expiry. The observed failure was consistent with Apple's `ps` backing off for one second after a transient error; the run did not record the `ps` exit status, so that cause is inferred. Each listing now gets up to three seconds, never more than the time left in the run budget. When the budget runs out before the command starts, the run reports budget expiry straight away without starting it. Once a command is running, cleanup listings stay separately bounded. A `ps` failure now names its cause (timeout, signal or exit status).
+
+## Release process (maintainers)
+
+Releases now publish to npm through trusted publishing (OIDC) with staged approval, and CI uses short-lived OIDC credentials instead of a stored, long-lived npm token. A `vX.Y.Z` tag on `main` builds and checks the tarball on Namespace. A GitHub-hosted job, the only job with `id-token: write`, then stages it with provenance, because npm accepts trusted publishing only from GitHub-hosted runners. The tarball reaches npm staging before approval; it becomes public only after a maintainer approves the staged version on npmjs.com with 2FA. See [Releasing](releasing.md).
+
+## Release gate
+
+<!-- Fill in from the FAY-81 gate run on the final release commit. -->
+- Corpus: **[TBD] pairs**, **[TBD] verified**, **[TBD] false blocks** (95% upper bound **[TBD]**).
+- Per runner: Vitest **[TBD]**, Jest **[TBD]**, Mocha **[TBD]**, pytest **[TBD]**.
+- Gate run: **[TBD link]** on commit **[TBD SHA]**.
+
+The [1.0.0 security notes](release-notes-v1.0.0.md#security) also apply to this release. See the [README](../README.md) for setup and limitations.
