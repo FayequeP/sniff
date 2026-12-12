@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { hasPytestConfig, PYTEST_CONFIGS } from "./weakening/py.js";
 
-export const SNIFF_ACTION_SHA = "5eb60a4076a08e9ee76dc9b346765051ade53b87";
+export const SNIFF_ACTION_SHA = "9d0de0c9209d8866927d98ca8c1758dece19699e";
 export const STRYKER_VERSION = "10.1.1";
 export const MUTMUT_VERSION = "3.8.1";
 const SNIFF_NODE = "^22.18.0 || >=24.11.0";
