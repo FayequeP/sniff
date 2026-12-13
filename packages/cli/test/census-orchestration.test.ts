@@ -460,6 +460,54 @@ describe("census orchestration", () => {
       },
     );
 
+    it.skipIf(process.platform === "win32")(
+      "plants pytest controls only where the real run's discovery reached",
+      () => {
+        repo.write(
+          "pyproject.toml",
+          '[tool.pytest.ini_options]\ntestpaths = ["lfs"]\npython_files = ["tests.py", "test_*.py"]\n',
+        );
+        repo.write("lfs/cart/tests/test_cart.py", "def test_cart():\n    assert True\n");
+        repo.write("tests/test_settings.py", "def test_settings():\n    assert True\n");
+        const pyBase = repo.commit("python base");
+        repo.write("lfs/cart/tests/test_cart.py", "def test_cart():\n    assert 1\n");
+        repo.write("tests/test_settings.py", "def test_settings():\n    assert 1\n");
+        const head = repo.commit("python head");
+        runners.python.mockImplementation((request: CensusRequest) => {
+          const discovered = request.files.filter((file) => file.startsWith("lfs/"));
+          const tests = discovered.flatMap((file) => {
+            const names = [
+              ...readFileSync(join(request.root, file), "utf8").matchAll(/def (test_\w+)/g),
+            ].map((match) => match[1] as string);
+            return names.map((name) => ({
+              file,
+              name,
+              status: name === names[1] ? ("failed" as const) : ("passed" as const),
+              assertions: null,
+              line: 1,
+            }));
+          });
+          const failed = tests.some((test) => test.status === "failed");
+          return {
+            tests,
+            focused: [],
+            state: failed ? "failed" : "ok",
+            reason: failed ? "pytest reported a test failure" : null,
+            consideredFiles: discovered,
+          };
+        });
+        const verdict = runCheck({ cwd: repo.dir, base: pyBase, head, mutation: false });
+        const calibrations = runners.python.mock.calls.filter(([request]) =>
+          request.files.some((file: string) => /_[0-9a-f]{12}\.py$/.test(file)),
+        );
+        expect(calibrations).toHaveLength(2);
+        for (const [request] of calibrations)
+          expect(request.files).toEqual([expect.stringMatching(/^lfs\/cart\/tests\//)]);
+        const held = expect.objectContaining({ runner: "pytest", held: true, detail: null });
+        expect(verdict.census?.calibration).toEqual({ mode: "shadow", base: [held], head: [held] });
+      },
+    );
+
     it("accepts a verdict whose calibration field holds a foreign value", () => {
       repo.write("test/a.test.js", "1\n");
       const head = repo.commit("head");
