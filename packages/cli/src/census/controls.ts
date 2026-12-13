@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { parse } from "@babel/parser";
 import type { AnyCensusCase, AnyCensusRun, CensusRunner } from "./types.js";
 
 export interface PlantedControl {
@@ -48,7 +49,40 @@ function controlSource(runner: CensusRunner, module: boolean, pass: string, fail
 function esModuleSibling(root: string, sibling: string): boolean {
   if (!/\.[cm]?tsx?$/.test(sibling)) return false;
   try {
-    return /^\s*(?:import\s*[\w{*"']|export\s)/m.test(readFileSync(join(root, sibling), "utf8"));
+    const parsed = parse(readFileSync(join(root, sibling), "utf8"), {
+      sourceType: "module",
+      errorRecovery: true,
+      plugins: sibling.endsWith("x")
+        ? ["typescript", "jsx", "decorators"]
+        : ["typescript", "decorators"],
+    });
+    if (parsed.errors?.length) return false;
+    return parsed.program.body.some((node) => {
+      if (node.type === "ImportDeclaration")
+        return (
+          node.importKind !== "type" &&
+          (node.specifiers.length === 0 ||
+            node.specifiers.some(
+              (specifier) =>
+                specifier.type !== "ImportSpecifier" || specifier.importKind !== "type",
+            ))
+        );
+      if (node.type === "ExportAllDeclaration") return node.exportKind !== "type";
+      if (node.type === "ExportDefaultDeclaration")
+        return node.declaration.type !== "TSInterfaceDeclaration";
+      if (node.type !== "ExportNamedDeclaration" || node.exportKind === "type") return false;
+      if (node.declaration)
+        return (
+          !["TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(node.declaration.type) &&
+          !("declare" in node.declaration && node.declaration.declare)
+        );
+      return (
+        node.specifiers.length === 0 ||
+        node.specifiers.some(
+          (specifier) => specifier.type !== "ExportSpecifier" || specifier.exportKind !== "type",
+        )
+      );
+    });
   } catch {
     return false;
   }

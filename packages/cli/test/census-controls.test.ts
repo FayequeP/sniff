@@ -101,6 +101,38 @@ describe("planted control tests", () => {
     expect(all.some((item) => existsSync(path.join(root, item.file)))).toBe(false);
   });
 
+  it.each([
+    ["a value import", 'import { add } from "./add";\n', true],
+    ["a side-effect import", 'import "./setup";\n', true],
+    ["a mixed type and value import", 'import { type A, add } from "./add";\n', true],
+    ["an empty export", "export {};\n", true],
+    ["a compact same-line export", 'test("a", () => {});export{}\n', true],
+    ["an exported value", "export const a = 1;\n", true],
+    ["a default export", "export default 1;\n", true],
+    ["a re-export", 'export * from "./add";\n', true],
+    ["a commented import", '// import { add } from "./add";\ntest("a", () => {});\n', false],
+    ["import text in a template", 'const text = `\nimport { add } from "./add";\n`;\n', false],
+    ["a type-only import", 'import type { A } from "./add";\n', false],
+    ["an import of only type specifiers", 'import { type A, type B } from "./add";\n', false],
+    ["an exported type", "export type T = 1;\nexport interface I {}\n", false],
+    [
+      "a type-only re-export",
+      'export type { A } from "./add";\nexport type * from "./b";\n',
+      false,
+    ],
+    ["an ambient export", "export declare const a: number;\n", false],
+    ["export assignment", "const a = 1;\nexport = a;\n", false],
+    ["compact export assignment", "const a = 1;\nexport=a;\n", false],
+    ["import equals", 'import add = require("./add");\n', false],
+    ["unparseable source", "export {\n", false],
+  ])("mirrors a TypeScript sibling's module form for %s", (_, sibling, module) => {
+    const root = workspace();
+    write(root, "m/x.test.ts", sibling);
+    const [planted] = plantControls(root, "jest", ["m/x.test.ts"]);
+    const source = readFileSync(path.join(root, planted?.file ?? ""), "utf8");
+    expect(source.startsWith("export {};\n")).toBe(module);
+  });
+
   it("holds only when the must-pass control passed and the must-fail control failed", () => {
     const planted = [{ file: "t/x-1.test.js", pass: "test_a", fail: "test_b" }];
     const run = (tests: AnyCensusCase[]) =>
