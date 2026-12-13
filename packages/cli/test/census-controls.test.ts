@@ -82,10 +82,15 @@ describe("planted control tests", () => {
       expect.stringMatching(/^b\/test_x_[0-9a-f]{12}\.py$/),
       expect.stringMatching(/^c\/x_[0-9a-f]{12}_test\.py$/),
     ]);
+    write(root, "d/conftest.py", "");
+    const fallback = plantControls(root, "pytest", ["d/conftest.py", "d/test_y.py"]);
+    expect(fallback[0]?.file).toMatch(/^d\/test_[0-9a-f]{12}\.py$/);
+    const jest = plantControls(root, "jest", ["a/foo.test.ts"]);
+    expect(readFileSync(path.join(root, jest[0]?.file ?? ""), "utf8")).toMatch(/^export \{\};\n/);
     const mocha = plantControls(root, "mocha", ["a/foo.test.ts", "b/test_x.py"]);
     expect(mocha).toHaveLength(1);
     expect(plantControls(root, "jest", [])).toEqual([]);
-    const all = [...js, ...py, ...mocha];
+    const all = [...js, ...py, ...fallback, ...jest, ...mocha];
     expect(new Set(all.flatMap((item) => [item.pass, item.fail])).size).toBe(all.length * 2);
     removeControls(root, all);
     expect(all.some((item) => existsSync(path.join(root, item.file)))).toBe(false);
@@ -179,6 +184,28 @@ describe("planted control tests", () => {
       });
     });
 
+    it("holds for a TypeScript project whose transform rejects global scripts", () => {
+      const root = project(
+        {
+          testMatch: ["**/*.test.ts"],
+          transform: { "\\.ts$": "<rootDir>/isolated-transform.cjs" },
+        },
+        {
+          "src/math.test.ts": 'export {};\ntest("adds", () => {\n  expect(1 + 1).toBe(2);\n});\n',
+          "isolated-transform.cjs": `const { basename } = require("node:path");
+module.exports = {
+  process(source, file) {
+    if (!/^\\s*(?:import|export)\\b/m.test(source))
+      throw new Error(\`error TS1208: '\${basename(file)}' cannot be compiled under '--isolatedModules' because it is considered a global script file.\`);
+    return { code: source.replace(/^\\s*export \\{\\};\\s*$/m, "") };
+  },
+};
+`,
+        },
+      );
+      expect(calibrate(root, "jest", ["src/math.test.ts"])).toEqual({ held: true, detail: null });
+    });
+
     it("does not hold when setup makes every toBe pass", () => {
       const forged = project(
         { setupFilesAfterEnv: ["<rootDir>/forge.cjs"] },
@@ -251,6 +278,14 @@ describe("planted control tests", () => {
         held: true,
         detail: null,
       });
+    });
+
+    it("holds when the first selected file in a directory is not collected by default", () => {
+      const root = project("import pytest\n");
+      write(root, "tests/settings.py", "VALUE = 1\n");
+      expect(
+        calibrate(root, "pytest", ["tests/conftest.py", "tests/settings.py", "tests/test_math.py"]),
+      ).toEqual({ held: true, detail: null });
     });
 
     it("refuses a census whose conftest rewrites failing reports as passes", () => {
