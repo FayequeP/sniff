@@ -49,7 +49,7 @@ import {
 } from "./chunk-VYCLKLQG.js";
 
 // ../cli/src/check.ts
-import { readFileSync as readFileSync10, statSync as statSync4 } from "node:fs";
+import { readFileSync as readFileSync11, statSync as statSync4 } from "node:fs";
 import { join as join10, posix as posix3 } from "node:path";
 
 // ../cli/src/census/compare.ts
@@ -319,7 +319,7 @@ import {
   mkdirSync as mkdirSync3,
   mkdtempSync as mkdtempSync7,
   readdirSync as readdirSync6,
-  readFileSync as readFileSync9,
+  readFileSync as readFileSync10,
   realpathSync as realpathSync7,
   rmSync as rmSync8,
   writeFileSync as writeFileSync4
@@ -921,7 +921,7 @@ function workspaceTarget(root, live) {
 
 // ../cli/src/census/controls.ts
 import { randomBytes } from "node:crypto";
-import { rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join3, posix } from "node:path";
 var hex = (bytes) => randomBytes(bytes).toString("hex");
 function controlName(file, nonce) {
@@ -935,7 +935,7 @@ function controlName(file, nonce) {
   const dot = name.indexOf(".", 1);
   return dot < 0 ? `${nonce}-${name}` : `${name.slice(0, dot)}-${nonce}${name.slice(dot)}`;
 }
-function controlSource(runner, file, pass, fail) {
+function controlSource(runner, module, pass, fail) {
   const value = Number.parseInt(hex(4), 16);
   const other = value + 1 + Number.parseInt(hex(2), 16);
   if (runner === "pytest") {
@@ -960,7 +960,7 @@ ${run2}("${fail}", async () => {
   const local = `c${hex(6)}`;
   const [testName, expectName] = runner === "vitest" ? [`${local}t`, `${local}e`] : ["test", "expect"];
   const header = runner === "vitest" ? `import { test as ${testName}, expect as ${expectName} } from "vitest";
-` : /\.[cm]?tsx?$/.test(file) ? "export {};\n" : "";
+` : module ? "export {};\n" : "";
   return `${header}${testName}("${pass}", async () => {
   ${expectName}(${value}).toBe(${value});
 });
@@ -968,6 +968,14 @@ ${testName}("${fail}", async () => {
   ${expectName}(${value}).toBe(${other});
 });
 `;
+}
+function esModuleSibling(root, sibling) {
+  if (!/\.[cm]?tsx?$/.test(sibling)) return false;
+  try {
+    return /^\s*(?:import\s*[\w{*"']|export\s)/m.test(readFileSync3(join3(root, sibling), "utf8"));
+  } catch {
+    return false;
+  }
 }
 function plantControls(root, runner, files) {
   const siblings = /* @__PURE__ */ new Map();
@@ -985,7 +993,7 @@ function plantControls(root, runner, files) {
       };
       writeFileSync2(
         join3(root, control.file),
-        controlSource(runner, control.file, control.pass, control.fail),
+        controlSource(runner, esModuleSibling(root, sibling), control.pass, control.fail),
         {
           flag: "wx"
         }
@@ -1107,7 +1115,7 @@ import {
   existsSync as existsSync4,
   lstatSync as lstatSync2,
   mkdtempSync as mkdtempSync3,
-  readFileSync as readFileSync5,
+  readFileSync as readFileSync6,
   realpathSync as realpathSync3,
   rmSync as rmSync4,
   statSync as statSync2
@@ -1119,7 +1127,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 
 // ../cli/src/census/jest-transform.ts
-import { existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync3, realpathSync as realpathSync2, statSync } from "node:fs";
+import { existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync } from "node:fs";
 import { createRequire as createRequire2 } from "node:module";
 import path from "node:path";
 var regexLiteral = /* @__PURE__ */ Symbol("babel-regex-literal");
@@ -1165,7 +1173,7 @@ function literal(node, allowRegex = true) {
   return result;
 }
 function readConfig(file) {
-  const source = readFileSync3(file, "utf8");
+  const source = readFileSync4(file, "utf8");
   if (file.endsWith(".json") || path.basename(file) === ".babelrc") {
     return literal(parseExpression(source), false);
   }
@@ -1290,7 +1298,7 @@ function safeBabelFiles(cwd) {
       } else if (babelConfigNames.has(entry.name)) {
         if (!safeBabelConfig(readConfig(file))) return false;
       } else if (entry.name === "package.json") {
-        const manifest = JSON.parse(readFileSync3(file, "utf8"));
+        const manifest = JSON.parse(readFileSync4(file, "utf8"));
         if (!object(manifest)) return false;
         if (manifest.babel !== void 0 && !safeBabelConfig(manifest.babel)) return false;
       }
@@ -1341,12 +1349,12 @@ function safeBrowserslist(cwd, env) {
   let directory = cwd;
   while (true) {
     const configs = ["browserslist", ".browserslistrc"].map((name) => path.join(directory, name)).filter((file) => existsSync2(file) && statSync(file).isFile());
-    if (configs.length > 1 || configs.some((file) => !safeBrowserRc(readFileSync3(file, "utf8"))))
+    if (configs.length > 1 || configs.some((file) => !safeBrowserRc(readFileSync4(file, "utf8"))))
       return false;
     const manifest = path.join(directory, "package.json");
     let hasManifestConfig = false;
     if (existsSync2(manifest)) {
-      const data = JSON.parse(readFileSync3(manifest, "utf8"));
+      const data = JSON.parse(readFileSync4(manifest, "utf8"));
       if (!object(data) || data.browserlist !== void 0 && data.browserslist === void 0 || data.browserslist !== void 0 && (configs.length > 0 || !safeBrowserConfig(data.browserslist)))
         return false;
       hasManifestConfig = data.browserslist !== void 0;
@@ -1392,7 +1400,7 @@ function safeJestTransform({
     const relative7 = path.relative(cwd, realpathSync2(file));
     if (relative7 === ".." || relative7.startsWith(`..${path.sep}`) || path.isAbsolute(relative7))
       return false;
-    const manifest = JSON.parse(readFileSync3(path.join(cwd, "package.json"), "utf8"));
+    const manifest = JSON.parse(readFileSync4(path.join(cwd, "package.json"), "utf8"));
     if (!object(manifest)) return false;
     const configs = jestConfigNames.map((name) => path.join(cwd, name)).filter(existsSync2);
     if (configs.length > 1 || configs.length && manifest.jest !== void 0) return false;
@@ -1448,7 +1456,7 @@ function safeJestTransform({
 }
 
 // ../cli/src/census/script.ts
-import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync5 } from "node:fs";
 import { dirname as dirname3, join as join4 } from "node:path";
 var LAUNCHERS = /* @__PURE__ */ new Set([
   "npm",
@@ -2191,13 +2199,13 @@ function pinnedYarnOne(cwd) {
       if (existsSync3(join4(dir, ".yarnrc.yml"))) return false;
       const lock = join4(dir, "yarn.lock");
       if (existsSync3(lock)) {
-        const text = readFileSync4(lock, "utf8");
+        const text = readFileSync5(lock, "utf8");
         if (/^__metadata:/m.test(text)) return false;
         if (/^# yarn lockfile v1$/m.test(text)) one = true;
       }
       const manifest = join4(dir, "package.json");
       if (existsSync3(manifest)) {
-        const pinned = JSON.parse(readFileSync4(manifest, "utf8"))?.packageManager;
+        const pinned = JSON.parse(readFileSync5(manifest, "utf8"))?.packageManager;
         if (pinned !== void 0) {
           if (typeof pinned !== "string" || !/^yarn@1\./.test(pinned)) return false;
           one = true;
@@ -2292,7 +2300,7 @@ function isPlainScript(script) {
 function projectTestScript(cwd, runner, equivalence = "off") {
   const packagePath = join4(cwd, "package.json");
   if (!existsSync3(packagePath)) return { runner, projects: [] };
-  const parsed = external_exports.object({ scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional() }).safeParse(JSON.parse(readFileSync4(packagePath, "utf8")));
+  const parsed = external_exports.object({ scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional() }).safeParse(JSON.parse(readFileSync5(packagePath, "utf8")));
   if (!parsed.success) throw new Error("Cannot read the runner's package configuration");
   const script = resolveTestScript(parsed.data.scripts, equivalence, cwd);
   if (!script) return { runner, projects: [] };
@@ -2451,7 +2459,7 @@ function removeScratch2(directory, expired) {
   }
 }
 function readJson(file) {
-  return JSON.parse(readFileSync5(file, "utf8"));
+  return JSON.parse(readFileSync6(file, "utf8"));
 }
 function run(command, args, cwd, budget, env = process.env) {
   return spawnWithBudget(
@@ -2474,7 +2482,7 @@ function within(root, file) {
 }
 function sourceUnchanged(file, source) {
   try {
-    return readFileSync5(file, "utf8") === source;
+    return readFileSync6(file, "utf8") === source;
   } catch {
     return false;
   }
@@ -2547,7 +2555,7 @@ function scanFacts(source, file, cwd, budget) {
   return parsed.success ? parsed.data : null;
 }
 function sourceEvidence(file, cwd, budget) {
-  const source = readFileSync5(file, "utf8");
+  const source = readFileSync6(file, "utf8");
   const fallback = scanFacts(source, file, cwd, budget);
   let writes = !fallback || fallback.sourceWrites === null ? null : [];
   for (const target of fallback?.sourceWrites ?? []) {
@@ -2900,7 +2908,7 @@ import {
   lstatSync as lstatSync3,
   mkdtempSync as mkdtempSync4,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync6,
+  readFileSync as readFileSync7,
   realpathSync as realpathSync4,
   rmSync as rmSync5
 } from "node:fs";
@@ -3021,7 +3029,7 @@ function selection(request) {
   const manifest = external_exports.object({
     mocha: external_exports.unknown().optional(),
     scripts: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-  }).parse(JSON.parse(readFileSync6(manifestPath, "utf8")));
+  }).parse(JSON.parse(readFileSync7(manifestPath, "utf8")));
   const script = resolveTestScript(manifest.scripts, request.equivalence, cwd);
   if (!(script && "witness" in script && script.witness) && (manifest.scripts?.pretest !== void 0 || manifest.scripts?.posttest !== void 0)) {
     throw new Error("Mocha pretest or posttest scripts cannot be verified");
@@ -3041,7 +3049,7 @@ function selection(request) {
   }
   const require2 = createRequire4(manifestPath);
   const metadataPath = require2.resolve("mocha/package.json");
-  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(metadataPath, "utf8")));
+  const metadata = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(metadataPath, "utf8")));
   if (!/^1[01]\./.test(metadata.version))
     throw new Error("Unsupported Mocha version; Mocha 10 or 11 is required");
   const runner = require2.resolve("mocha");
@@ -3075,7 +3083,7 @@ function selection(request) {
     if (result.error || result.status !== 0 || !existsSync5(output)) {
       throw new Error("Mocha could not resolve its test selection");
     }
-    const report = selectionReport.parse(JSON.parse(readFileSync6(output, "utf8")));
+    const report = selectionReport.parse(JSON.parse(readFileSync7(output, "utf8")));
     if ("reason" in report)
       throw new Error(`The Mocha configuration ${report.reason}, which Sniff cannot verify`);
     const files = report.files.map((file) => {
@@ -3133,7 +3141,7 @@ function verifyMochaMutationSelection(request, { checkNested = true } = {}) {
     } catch {
       continue;
     }
-    const version = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync6(metadata, "utf8")));
+    const version = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync7(metadata, "utf8")));
     if (version.version !== "10.1.1") {
       throw new Error("Unsupported Stryker or Mocha runner version for verified selection");
     }
@@ -3233,7 +3241,7 @@ function runMochaCensus(request) {
     if (result.error || result.status !== 0 || !existsSync5(output)) {
       return unverified3("Mocha census did not complete");
     }
-    const report = mochaReport.safeParse(JSON.parse(readFileSync6(output, "utf8")));
+    const report = mochaReport.safeParse(JSON.parse(readFileSync7(output, "utf8")));
     if (!report.success) return unverified3("Mocha returned invalid census evidence");
     const allFiles = new Set(selected.files);
     if (report.data.tests.some((test) => !wanted.has(test.file)) || report.data.controls.some((test) => !controls.has(test.file)) || report.data.focused.some((focus) => !allFiles.has(focus.file))) {
@@ -3277,7 +3285,7 @@ import {
   mkdtempSync as mkdtempSync5,
   openSync,
   readdirSync as readdirSync4,
-  readFileSync as readFileSync7,
+  readFileSync as readFileSync8,
   readSync,
   realpathSync as realpathSync5,
   rmSync as rmSync6,
@@ -3358,7 +3366,7 @@ function yarnClassicPnp(root, cwd) {
   for (let dir = cwd; ; dir = path3.dirname(dir)) {
     if ([".pnp.cjs", ".pnp.js"].some((name) => existsSync6(path3.join(dir, name)))) return true;
     try {
-      const manifest = JSON.parse(readFileSync7(path3.join(dir, "package.json"), "utf8"));
+      const manifest = JSON.parse(readFileSync8(path3.join(dir, "package.json"), "utf8"));
       if (manifest?.installConfig?.pnp === true)
         return true;
     } catch {
@@ -3384,7 +3392,7 @@ function packageManager(root, cwd) {
     );
     let manifest = {};
     try {
-      const value = JSON.parse(readFileSync7(path3.join(dir, "package.json"), "utf8"));
+      const value = JSON.parse(readFileSync8(path3.join(dir, "package.json"), "utf8"));
       if (value && typeof value === "object") manifest = value;
     } catch {
     }
@@ -3428,7 +3436,7 @@ function relativeFile(roots, file) {
   return void 0;
 }
 function readReport(file) {
-  const text = readFileSync7(file);
+  const text = readFileSync8(file);
   if (text.length > REPORT_LIMIT) throw new Error("report too large");
   return JSON.parse(text.toString("utf8"));
 }
@@ -3494,7 +3502,7 @@ function fileRuns(runner, report) {
 }
 function collect(request, directory, exit) {
   const logPath = path3.join(directory, "witness.log");
-  const lines = existsSync6(logPath) ? readFileSync7(logPath, "utf8").split("\n").filter(Boolean) : [];
+  const lines = existsSync6(logPath) ? readFileSync8(logPath, "utf8").split("\n").filter(Boolean) : [];
   const starts = /* @__PURE__ */ new Map();
   const exits = /* @__PURE__ */ new Map();
   const loads = /* @__PURE__ */ new Map();
@@ -3707,7 +3715,7 @@ import {
   existsSync as existsSync7,
   lstatSync as lstatSync5,
   mkdtempSync as mkdtempSync6,
-  readFileSync as readFileSync8,
+  readFileSync as readFileSync9,
   realpathSync as realpathSync6,
   rmSync as rmSync7,
   statSync as statSync3
@@ -3820,7 +3828,7 @@ function runPytestCensus(request) {
         "pytest could not start or complete; check the project's Python environment"
       );
     }
-    const parsed = reportSchema.safeParse(JSON.parse(readFileSync8(output, "utf8")));
+    const parsed = reportSchema.safeParse(JSON.parse(readFileSync9(output, "utf8")));
     request.budget?.check();
     if (!parsed.success) return unverified2("pytest returned an invalid census report");
     const report = parsed.data;
@@ -4269,7 +4277,7 @@ function embeddedRunnerConfigChanged(options2, file) {
   }
   try {
     const before = file.status === "A" ? "" : git(options2.root, ["show", `${options2.base}:${beforePath}`], options2.budget);
-    const after = file.status === "D" ? "" : options2.workingTree ? readFileSync9(join8(options2.root, file.path), "utf8") : git(options2.root, ["show", `${options2.head}:${file.path}`], options2.budget);
+    const after = file.status === "D" ? "" : options2.workingTree ? readFileSync10(join8(options2.root, file.path), "utf8") : git(options2.root, ["show", `${options2.head}:${file.path}`], options2.budget);
     if (beforeName === "package.json" || afterName === "package.json") {
       const select = (text) => {
         if (!text) return { jest: null, mocha: null, scripts: {} };
@@ -4391,7 +4399,7 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
           if (names.includes("package.json")) {
             try {
               const packagePath = posix2.join(dir, "package.json");
-              const text = workingTree ? readFileSync9(join8(root, packagePath), "utf8") : git(root, ["show", `${revision}:${packagePath}`], budget);
+              const text = workingTree ? readFileSync10(join8(root, packagePath), "utf8") : git(root, ["show", `${revision}:${packagePath}`], budget);
               const pkg = external_exports.object({
                 jest: external_exports.unknown().optional(),
                 mocha: external_exports.unknown().optional(),
@@ -4837,7 +4845,7 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot, equivalence
       dependencyDir = dirname6(dependencyDir);
     }
     const packageFile = require2.resolve(`${runner}/package.json`);
-    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync9(packageFile, "utf8")));
+    const pkg = external_exports.object({ version: external_exports.string() }).parse(JSON.parse(readFileSync10(packageFile, "utf8")));
     if (!(runner === "vitest" ? /^[45]\./ : /^(?:29|30)\./).test(pkg.version)) {
       throw new Error(`Unsupported ${runner} version for discovery`);
     }
@@ -4869,7 +4877,7 @@ function discoverJsFiles(at, cwd, runner, files, budget, originRoot, equivalence
         if (processResult.error || processResult.status !== 0 || !existsSync8(output)) {
           throw new Error("Vitest configuration or file discovery could not be verified");
         }
-        const discovered = JSON.parse(readFileSync9(output, "utf8"));
+        const discovered = JSON.parse(readFileSync10(output, "utf8"));
         const refused = external_exports.object({ error: external_exports.string() }).safeParse(discovered);
         if (refused.success) throw new Error(refused.data.error);
         return discovered;
@@ -4965,7 +4973,7 @@ function findProject(at, file) {
       const configs = Object.fromEntries(
         PYTEST_CONFIGS.flatMap((name) => {
           const path4 = join8(dir, name);
-          return existsSync8(path4) ? [[name, readFileSync9(path4, "utf8")]] : [];
+          return existsSync8(path4) ? [[name, readFileSync10(path4, "utf8")]] : [];
         })
       );
       if (hasPytestConfig(configs)) {
@@ -4976,7 +4984,7 @@ function findProject(at, file) {
       let pkg = {};
       if (existsSync8(packagePath)) {
         try {
-          const value = JSON.parse(readFileSync9(packagePath, "utf8"));
+          const value = JSON.parse(readFileSync10(packagePath, "utf8"));
           if (!value || typeof value !== "object" || Array.isArray(value))
             throw new Error("not an object");
           pkg = value;
@@ -5728,7 +5736,7 @@ function runCheck(options2) {
 function readTestGlobs(root, head, budget) {
   let raw;
   try {
-    const text = head ? git(root, ["show", `${head}:package.json`], budget) : readFileSync10(join10(root, "package.json"), "utf8");
+    const text = head ? git(root, ["show", `${head}:package.json`], budget) : readFileSync11(join10(root, "package.json"), "utf8");
     raw = JSON.parse(text);
   } catch (error) {
     if (error instanceof BudgetExceeded) throw error;
@@ -5749,7 +5757,7 @@ function withPytestFiles(root, head, classify2, budget) {
         for (const name of PYTEST_CONFIGS) {
           const file = posix3.join(dir, name);
           try {
-            configs[name] = head ? git(root, ["show", `${head}:${file}`], budget) : readFileSync10(join10(root, file), "utf8");
+            configs[name] = head ? git(root, ["show", `${head}:${file}`], budget) : readFileSync11(join10(root, file), "utf8");
           } catch (error) {
             if (error instanceof BudgetExceeded) throw error;
           }

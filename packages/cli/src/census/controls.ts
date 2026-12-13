@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { AnyCensusCase, AnyCensusRun, CensusRunner } from "./types.js";
 
@@ -23,7 +23,7 @@ function controlName(file: string, nonce: string): string {
   return dot < 0 ? `${nonce}-${name}` : `${name.slice(0, dot)}-${nonce}${name.slice(dot)}`;
 }
 
-function controlSource(runner: CensusRunner, file: string, pass: string, fail: string): string {
+function controlSource(runner: CensusRunner, module: boolean, pass: string, fail: string): string {
   const value = Number.parseInt(hex(4), 16);
   const other = value + 1 + Number.parseInt(hex(2), 16);
   if (runner === "pytest") {
@@ -39,10 +39,19 @@ function controlSource(runner: CensusRunner, file: string, pass: string, fail: s
   const header =
     runner === "vitest"
       ? `import { test as ${testName}, expect as ${expectName} } from "vitest";\n`
-      : /\.[cm]?tsx?$/.test(file)
+      : module
         ? "export {};\n"
         : "";
   return `${header}${testName}("${pass}", async () => {\n  ${expectName}(${value}).toBe(${value});\n});\n${testName}("${fail}", async () => {\n  ${expectName}(${value}).toBe(${other});\n});\n`;
+}
+
+function esModuleSibling(root: string, sibling: string): boolean {
+  if (!/\.[cm]?tsx?$/.test(sibling)) return false;
+  try {
+    return /^\s*(?:import\s*[\w{*"']|export\s)/m.test(readFileSync(join(root, sibling), "utf8"));
+  } catch {
+    return false;
+  }
 }
 
 export function plantControls(
@@ -65,7 +74,7 @@ export function plantControls(
       };
       writeFileSync(
         join(root, control.file),
-        controlSource(runner, control.file, control.pass, control.fail),
+        controlSource(runner, esModuleSibling(root, sibling), control.pass, control.fail),
         {
           flag: "wx",
         },

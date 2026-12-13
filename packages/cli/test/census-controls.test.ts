@@ -85,8 +85,13 @@ describe("planted control tests", () => {
     write(root, "d/conftest.py", "");
     const fallback = plantControls(root, "pytest", ["d/conftest.py", "d/test_y.py"]);
     expect(fallback[0]?.file).toMatch(/^d\/test_[0-9a-f]{12}\.py$/);
-    const jest = plantControls(root, "jest", ["a/foo.test.ts"]);
-    expect(readFileSync(path.join(root, jest[0]?.file ?? ""), "utf8")).toMatch(/^export \{\};\n/);
+    write(root, "e/esm.test.ts", 'import { add } from "./add";\n');
+    write(root, "f/script.test.ts", 'test("adds", () => {});\n');
+    const jest = plantControls(root, "jest", ["e/esm.test.ts", "f/script.test.ts"]);
+    const source = (index: number) =>
+      readFileSync(path.join(root, jest[index]?.file ?? ""), "utf8");
+    expect(source(0)).toMatch(/^export \{\};\n/);
+    expect(source(1)).not.toContain("export");
     const mocha = plantControls(root, "mocha", ["a/foo.test.ts", "b/test_x.py"]);
     expect(mocha).toHaveLength(1);
     expect(plantControls(root, "jest", [])).toEqual([]);
@@ -201,6 +206,20 @@ module.exports = {
   },
 };
 `,
+        },
+      );
+      expect(calibrate(root, "jest", ["src/math.test.ts"])).toEqual({ held: true, detail: null });
+    });
+
+    it("holds for script-style TypeScript under a CommonJS transform", () => {
+      const root = project(
+        {
+          testMatch: ["**/*.test.ts"],
+          transform: { "\\.ts$": "<rootDir>/script-transform.cjs" },
+        },
+        {
+          "src/math.test.ts": 'test("adds", () => {\n  expect(1 + 1).toBe(2);\n});\n',
+          "script-transform.cjs": "module.exports = { process: (code) => ({ code }) };\n",
         },
       );
       expect(calibrate(root, "jest", ["src/math.test.ts"])).toEqual({ held: true, detail: null });
