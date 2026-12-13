@@ -1062,11 +1062,15 @@ function runSide(
       mark("unverified", `${group.runner}: ${(error as Error).message}`);
       continue;
     }
-    if (run.state === "ok")
+    const calibrationFiles =
+      group.runner === "pytest"
+        ? ((run as CensusRun & { consideredFiles?: string[] }).consideredFiles ?? [])
+        : group.files;
+    if (run.state === "ok" && calibrationFiles.length)
       calibrationTargets.push({
         runner: group.runner,
         project: relative(at.root, group.cwd).split(sep).join("/") || ".",
-        files: group.files,
+        files: calibrationFiles,
       });
     result.tests.push(...run.tests.map((test) => ({ ...test, runner: group.runner })));
     result.focused.push(...run.focused.map((focus) => ({ ...focus, runner: group.runner })));

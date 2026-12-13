@@ -4693,11 +4693,12 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
       mark("unverified", `${group.runner}: ${error.message}`);
       continue;
     }
-    if (run2.state === "ok")
+    const calibrationFiles = group.runner === "pytest" ? run2.consideredFiles ?? [] : group.files;
+    if (run2.state === "ok" && calibrationFiles.length)
       calibrationTargets.push({
         runner: group.runner,
         project: relative5(at.root, group.cwd).split(sep5).join("/") || ".",
-        files: group.files
+        files: calibrationFiles
       });
     result.tests.push(...run2.tests.map((test) => ({ ...test, runner: group.runner })));
     result.focused.push(...run2.focused.map((focus) => ({ ...focus, runner: group.runner })));
