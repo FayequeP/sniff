@@ -14,6 +14,7 @@ const hex = (bytes: number) => randomBytes(bytes).toString("hex");
 function controlName(file: string, nonce: string): string {
   const name = posix.basename(file);
   if (name.endsWith(".py")) {
+    if (!/^(?:test_.*|.*_test)\.py$/.test(name)) return `test_${nonce}.py`;
     const stem = name.slice(0, -3);
     const suffix = /_tests?$/.exec(stem)?.[0] ?? "";
     return `${stem.slice(0, stem.length - suffix.length)}_${nonce}${suffix}.py`;
@@ -22,7 +23,7 @@ function controlName(file: string, nonce: string): string {
   return dot < 0 ? `${nonce}-${name}` : `${name.slice(0, dot)}-${nonce}${name.slice(dot)}`;
 }
 
-function controlSource(runner: CensusRunner, pass: string, fail: string): string {
+function controlSource(runner: CensusRunner, file: string, pass: string, fail: string): string {
   const value = Number.parseInt(hex(4), 16);
   const other = value + 1 + Number.parseInt(hex(2), 16);
   if (runner === "pytest") {
@@ -38,7 +39,9 @@ function controlSource(runner: CensusRunner, pass: string, fail: string): string
   const header =
     runner === "vitest"
       ? `import { test as ${testName}, expect as ${expectName} } from "vitest";\n`
-      : "";
+      : /\.[cm]?tsx?$/.test(file)
+        ? "export {};\n"
+        : "";
   return `${header}${testName}("${pass}", async () => {\n  ${expectName}(${value}).toBe(${value});\n});\n${testName}("${fail}", async () => {\n  ${expectName}(${value}).toBe(${other});\n});\n`;
 }
 
@@ -60,9 +63,13 @@ export function plantControls(
         pass: `test_${hex(6)}`,
         fail: `test_${hex(6)}`,
       };
-      writeFileSync(join(root, control.file), controlSource(runner, control.pass, control.fail), {
-        flag: "wx",
-      });
+      writeFileSync(
+        join(root, control.file),
+        controlSource(runner, control.file, control.pass, control.fail),
+        {
+          flag: "wx",
+        },
+      );
       planted.push(control);
     }
   } catch (error) {
