@@ -627,6 +627,34 @@ describe("round-1 false-block regressions", () => {
     expect(advisories(...files)).toEqual([removal({ advisory: true })]);
   });
 
+  it.each(["29.x", "~29.4.0 || ^30", ">=29.0.0 <30", "29.0.0 - 29.4.15", "v29.4.0-rc.1"])(
+    "keeps blocking with a declared ts-jest range %s",
+    (range) => {
+      const before = setupRepo(
+        { jest: { preset: "ts-jest" }, devDependencies: { "ts-jest": range } },
+        { [spec]: jestFile(two) },
+      );
+      expect(removals(before, { [spec]: jestFile(one) })).toEqual([removal()]);
+    },
+  );
+
+  it.each([
+    ["null", "null"],
+    ["an array", "[]"],
+    ["a number", "42"],
+    ["a string", '"fixtures"'],
+    ["invalid JSON", "{ not json"],
+  ])("warns instead of failing when another package.json holds %s", (_name, manifest) => {
+    for (const pkg of [
+      {},
+      { jest: { preset: "ts-jest" }, devDependencies: { "ts-jest": "^29.4.0" } },
+    ]) {
+      const before = setupRepo(pkg, { "fixtures/package.json": manifest, [spec]: jestFile(two) });
+      expect(removals(before, { [spec]: jestFile(one) })).toEqual([]);
+      expect(advisories(before, { [spec]: jestFile(one) })).toEqual([removal({ advisory: true })]);
+    }
+  });
+
   it.each(["ts-jest", "ts-jest/presets/js-with-babel-esm", "ts-jest/presets/default-legacy"])(
     "keeps blocking with the %s preset",
     (preset) => {
@@ -651,6 +679,15 @@ describe("round-1 false-block regressions", () => {
       "a workspace package named ts-jest",
       { devDependencies: { "ts-jest": "^29.4.0" } },
       { "tools/ts-jest/package.json": JSON.stringify({ name: "ts-jest", version: "29.4.0" }) },
+    ],
+    ["an x1 tag ts-jest", { devDependencies: { "ts-jest": "x1" } }, {}],
+    ["a four-part ts-jest", { devDependencies: { "ts-jest": "29.4.0.1" } }, {}],
+    ["a bare comparator ts-jest", { devDependencies: { "ts-jest": ">=" } }, {}],
+    ["an empty ts-jest range", { devDependencies: { "ts-jest": "" } }, {}],
+    [
+      "a non-object dependency map",
+      { devDependencies: { "ts-jest": "^29.4.0" } },
+      { "fixtures/package.json": JSON.stringify({ dependencies: ["ts-jest"] }) },
     ],
   ])("keeps the ts-jest preset advisory with %s", (_name, pkg, files) => {
     const before = setupRepo(

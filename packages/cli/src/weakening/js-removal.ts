@@ -675,7 +675,8 @@ export function runnerSetupFiles(name: string, source: string, tsJest: boolean):
   try {
     if (name.startsWith(".mocharc")) return /\b(?:require|file)\b/.test(source) ? null : [];
     if (name === "package.json") {
-      const data = JSON.parse(source) as Record<string, unknown>;
+      const data = record(JSON.parse(source));
+      if (data === null) return null;
       const mocha = data.mocha as Record<string, unknown> | undefined;
       if (mocha && typeof mocha === "object" && ("require" in mocha || "file" in mocha))
         return null;
@@ -693,7 +694,10 @@ export function runnerSetupFiles(name: string, source: string, tsJest: boolean):
         return null;
       return setupFromData(data.jest, tsJest);
     }
-    if (name.endsWith(".json")) return setupFromData(JSON.parse(source), tsJest);
+    if (name.endsWith(".json")) {
+      const data = record(JSON.parse(source));
+      return data === null ? null : setupFromData(data, tsJest);
+    }
   } catch {
     return null;
   }
@@ -739,25 +743,36 @@ const DEPENDENCY_FIELDS = [
   "peerDependencies",
   "optionalDependencies",
 ] as const;
-const REGISTRY_RANGE = /^[0-9xX*.^~<>=|\s-]+$/;
+const XR = "(?:[xX*]|0|[1-9]\\d*)";
+const IDENTIFIERS = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
+const PARTIAL = `v?${XR}(?:\\.${XR}(?:\\.${XR}(?:-${IDENTIFIERS})?(?:\\+${IDENTIFIERS})?)?)?`;
+const SIMPLE = `(?:[~^]|[<>]=?|=)?\\s*${PARTIAL}`;
+const RANGE = `(?:${PARTIAL}\\s+-\\s+${PARTIAL}|${SIMPLE}(?:\\s+${SIMPLE})*)`;
+const REGISTRY_RANGE = new RegExp(`^\\s*${RANGE}(?:\\s*\\|\\|\\s*${RANGE})*\\s*$`);
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
 
 export function trustsTsJest(manifests: readonly string[]): boolean {
   let declared = false;
   for (const source of manifests) {
-    let data: Record<string, unknown>;
+    let data: Record<string, unknown> | null;
     try {
-      data = JSON.parse(source) as Record<string, unknown>;
+      data = record(JSON.parse(source));
     } catch {
       return false;
     }
-    if (data.name === "ts-jest") return false;
+    if (data === null || data.name === "ts-jest") return false;
     for (const field of DEPENDENCY_FIELDS) {
-      const dependencies = data[field];
-      if (dependencies === null || typeof dependencies !== "object" || !("ts-jest" in dependencies))
-        continue;
-      const range = (dependencies as Record<string, unknown>)["ts-jest"];
-      if (typeof range !== "string" || !REGISTRY_RANGE.test(range) || !/\d/.test(range))
-        return false;
+      if (data[field] === undefined) continue;
+      const dependencies = record(data[field]);
+      if (dependencies === null) return false;
+      if (!Object.hasOwn(dependencies, "ts-jest")) continue;
+      const range = dependencies["ts-jest"];
+      if (typeof range !== "string" || !REGISTRY_RANGE.test(range)) return false;
       declared = true;
     }
   }

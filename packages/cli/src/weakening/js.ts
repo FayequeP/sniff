@@ -996,6 +996,14 @@ export function jsWeakening(
     return null;
   };
   const setupPlain = (): boolean => {
+    try {
+      return setupClear();
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return false;
+    }
+  };
+  const setupClear = (): boolean => {
     const manifests: string[] = [];
     for (const path of snapshotPaths("head")) {
       if (posix.basename(path) !== "package.json") continue;
