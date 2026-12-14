@@ -58,11 +58,11 @@ test('subject', () => { ${two} });\n`;
           { [file]: source.replace(two, one) },
           mode,
         );
-        expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
         expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
         expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
         expect(warningFor(verdict, "subject"), JSON.stringify(verdict.weakening)).toBe(true);
-        expectRemovalBlocks(verdict, ["subject"]);
+        expect(countErrors(verdict)).toEqual([]);
       },
     );
   },

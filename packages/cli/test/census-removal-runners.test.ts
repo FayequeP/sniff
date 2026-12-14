@@ -351,7 +351,7 @@ describe.skipIf(!runners.jest)("rule S blocks for sign-off on Jest", { timeout: 
     expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
   });
 
-  it("refuses an unawaited destructured rejects call and blocks an awaited canonical one", () => {
+  it("keeps node:assert rejects removals advisory, awaited or not", () => {
     const source = (head: string, line: string) =>
       `${head}const { sum } = require("./sum.js");\ndescribe("sum", () => {\n  it("adds", async () => {\n    expect(sum(1, 2)).toBe(3);\n${line}  });\n});\n`;
     const run = (head: string, line: string) =>
@@ -367,10 +367,7 @@ describe.skipIf(!runners.jest)("rule S blocks for sign-off on Jest", { timeout: 
       'const assert = require("node:assert/strict");\n',
       '    await assert.rejects(Promise.reject(new Error("x")));\n',
     );
-    expect(removals(awaited)).toEqual([
-      expect.objectContaining({ severity: "error", detail: RULE_S }),
-    ]);
-    expect(awaited.status).toBe("fail");
+    expect(ruleS(awaited)).toEqual([]);
   });
 
   it("refuses a custom toBeTypeOf matcher that only Vitest ships as a built-in", () => {

@@ -339,8 +339,11 @@ test('invoice', () => { ${two} });\n`;
           { [file]: source.replaceAll(two, one) },
           mode,
         );
-        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
-        expectRemovalBlocks(verdict, ["invoice", "outside"]);
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe(
+          runner === "vitest" ? "pass" : "fail",
+        );
+        if (runner === "vitest") expect(countErrors(verdict)).toEqual([]);
+        else expectRemovalBlocks(verdict, ["invoice", "outside"]);
         for (const name of ["invoice", "outside"]) {
           expect(warningFor(verdict, name)).toBe(true);
           for (const side of ["base", "head"] as const)
@@ -422,11 +425,12 @@ test('invoice', () => { ${two} });\n`;
       const verdict = check(fixture(runner, { [file]: source }), {
         [file]: source.replace(two, one),
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expect(verdict.status, JSON.stringify(verdict)).toBe(runner === "vitest" ? "pass" : "fail");
       expect(observed(verdict, "base", "subject")?.assertions).toBe(runner === "vitest" ? null : 2);
       expect(observed(verdict, "head", "subject")?.assertions).toBe(runner === "vitest" ? null : 1);
       expect(warningFor(verdict, "subject")).toBe(true);
-      expectRemovalBlocks(verdict, ["subject"]);
+      if (runner === "vitest") expect(countErrors(verdict)).toEqual([]);
+      else expectRemovalBlocks(verdict, ["subject"]);
     });
 
     it.each<Mode>(["working", "fixed"])(
