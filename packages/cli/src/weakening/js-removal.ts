@@ -355,7 +355,89 @@ const REPLACERS = new Set([
 const GLOBALS = new Set(["globalThis", "global", "window", "self"]);
 const ENTRIES = new Set(["expect", "assert"]);
 
+const WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TypeCastExpression",
+]);
+
+function writesGlobal(program: Node): boolean {
+  const parents = new Map<Node, Node>();
+  const visit = (node: Node, parent: Node | null): boolean => {
+    if (parent) parents.set(node, parent);
+    if (node.type === "Identifier" && GLOBALS.has(node.name) && escapes(node, parent)) return true;
+    for (const [key, value] of Object.entries(node)) {
+      if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
+      for (const item of Array.isArray(value) ? value : [value])
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { type?: unknown }).type === "string"
+        )
+          if (visit(item as Node, node)) return true;
+    }
+    return false;
+  };
+  const escapes = (identifier: Node, parent: Node | null): boolean => {
+    if (!parent) return false;
+    if (
+      (parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") &&
+      parent.property === identifier &&
+      !parent.computed
+    )
+      return false;
+    if (
+      (parent.type === "ObjectProperty" ||
+        parent.type === "ObjectMethod" ||
+        parent.type === "ClassMethod" ||
+        parent.type === "ClassProperty") &&
+      parent.key === identifier &&
+      !parent.computed &&
+      !(parent.type === "ObjectProperty" && parent.shorthand)
+    )
+      return false;
+    let current = identifier;
+    let above: Node | null = parent;
+    while (above && WRAPPERS.has(above.type)) {
+      current = above;
+      above = parents.get(above) ?? null;
+    }
+    if (above?.type === "UnaryExpression" && above.operator === "typeof") return false;
+    if (
+      !(above?.type === "MemberExpression" || above?.type === "OptionalMemberExpression") ||
+      above.object !== current
+    )
+      return true;
+    for (;;) {
+      current = above as Node;
+      above = parents.get(current) ?? null;
+      while (above && WRAPPERS.has(above.type)) {
+        current = above;
+        above = parents.get(above) ?? null;
+      }
+      if (
+        (above?.type === "MemberExpression" || above?.type === "OptionalMemberExpression") &&
+        above.object === current
+      )
+        continue;
+      break;
+    }
+    if (!above) return false;
+    if (above.type === "AssignmentExpression") return above.left === current;
+    if (above.type === "UpdateExpression") return true;
+    if (above.type === "UnaryExpression") return above.operator === "delete";
+    if (above.type === "ForInStatement" || above.type === "ForOfStatement")
+      return above.left === current;
+    return false;
+  };
+  return visit(program, null);
+}
+
 function replaces(program: Node): boolean {
+  if (writesGlobal(program)) return true;
   const aliases = new Set(["assert", "expect"]);
   for (const node of nodes(program)) {
     if (
@@ -376,16 +458,8 @@ function replaces(program: Node): boolean {
   }
   const touches = (node: Node | undefined): boolean => {
     let root = node;
-    let entry: Node | undefined;
-    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression") {
-      entry = root.property;
+    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
       root = root.object;
-    }
-    if (root?.type === "Identifier" && GLOBALS.has(root.name))
-      return (
-        (entry?.type === "Identifier" && ENTRIES.has(entry.name)) ||
-        (entry?.type === "StringLiteral" && ENTRIES.has(entry.value))
-      );
     if (root?.type === "Identifier") return aliases.has(root.name);
     if (root?.type === "StringLiteral") return REPLACED.has(root.value);
     const module = requested(root);
@@ -418,15 +492,6 @@ function replaces(program: Node): boolean {
     )
       return true;
     if (name !== null && REPLACERS.has(name) && touches(node.arguments[0] as Node | undefined))
-      return true;
-    const [target, key] = node.arguments;
-    if (
-      name !== null &&
-      REPLACERS.has(name) &&
-      target?.type === "Identifier" &&
-      GLOBALS.has(target.name) &&
-      (key?.type !== "StringLiteral" || ENTRIES.has(key.value))
-    )
       return true;
   }
   return false;

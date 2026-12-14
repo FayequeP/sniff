@@ -361,6 +361,42 @@ describe("round-1 false-block regressions", () => {
     ).toEqual([]);
   });
 
+  const tsSpec = "src/sum.test.ts";
+  const double = (line: string) => {
+    const base = `const assert = require("node:assert");\ntest("test double", () => {\n  ${line}\n  assert.ok(true);\n  expect(1).toBe(0);\n});\n`;
+    return [{ [tsSpec]: base }, { [tsSpec]: base.replace("  expect(1).toBe(0);\n", "") }] as const;
+  };
+
+  it.each([
+    [
+      "an as-cast write (SNIF-8 delta)",
+      "(globalThis as any).expect = (x: any) => ({ toBe: () => true });",
+    ],
+    [
+      "a template-key write (SNIF-8 delta)",
+      "globalThis[`expect`] = (x: any) => ({ toBe: () => true });",
+    ],
+    ["a satisfies write", "(globalThis satisfies any).expect = () => ({ toBe: () => true });"],
+    ["a non-null write", "globalThis!.expect = () => ({ toBe: () => true });"],
+    [
+      "a double cast with a computed key",
+      '((globalThis as unknown) as any)["exp" + "ect"] = () => ({});',
+    ],
+    ["an alias write", "const g: any = globalThis;\n  g.expect = () => ({ toBe: () => true });"],
+    ["a destructured alias", "const { Object: O } = globalThis;\n  void O;"],
+    ["an angle-bracket cast", "(<any>globalThis).expect = () => ({ toBe: () => true });"],
+    ["Reflect.set", 'Reflect.set(globalThis, "expect", () => ({ toBe: () => true }));'],
+    ["a delete", "delete (globalThis as any).expect;"],
+  ])("refuses a TypeScript global write by %s", (_name, line) => {
+    expect(removals(...double(line))).toEqual([]);
+  });
+
+  it("keeps blocking beside read-only global uses", () => {
+    const line =
+      "globalThis.console.log(typeof globalThis.expect, (globalThis as any)?.process?.env);";
+    expect(removals(...double(line))).toHaveLength(1);
+  });
+
   it.each([
     ["a local expect declaration", "const expect = (x) => ({ toBe: (y) => x === y });\n"],
     ["an expect function declaration", "function expect(x) { return { toBe: (y) => x === y }; }\n"],
