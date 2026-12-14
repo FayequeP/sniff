@@ -212,6 +212,16 @@ describe("real mocha census acceptance", { timeout: 300_000 }, () => {
     }
   });
 
+  it("calibrates the Mocha project with planted controls in shadow mode", () => {
+    const verdict = check(makeRepo());
+    const held = expect.objectContaining({ runner: "mocha", held: true, detail: null });
+    expect(verdict.census?.calibration).toEqual({ mode: "shadow", base: [held], head: [held] });
+    expect(verdict.census?.head.state).toBe("ok");
+    expect(verdict.census?.head.tests.some((test) => /test_[0-9a-f]{12}/.test(test.name))).toBe(
+      false,
+    );
+  });
+
   it("retains the Mocha census when explicit Sniff test globs are configured", () => {
     const fixture = makeRepo({
       after: (repo) => edit(repo, sourcePath, "return left + right;", "return left + right + 0;"),

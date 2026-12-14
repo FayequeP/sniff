@@ -3,7 +3,7 @@ import { join, posix } from "node:path";
 import { z } from "zod";
 import { BudgetExceeded, DEFAULT_MAX_MINUTES, RunBudget, spawnWithBudget } from "./budget.js";
 import { compareCensus } from "./census/compare.js";
-import { type CensusResult, runCensus } from "./census/index.js";
+import { type CensusResult, calibrateCensus, runCensus } from "./census/index.js";
 import type { Equivalence } from "./census/script.js";
 import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
@@ -44,6 +44,7 @@ export interface CheckOptions {
   presentation?: boolean;
   quietEngineOutput?: boolean;
   onDiagnostic?: (message: string) => void;
+  calibrate?: boolean;
 }
 
 export const DEFAULT_BASE = "origin/HEAD";
@@ -483,6 +484,20 @@ export function runCheck(options: CheckOptions): Verdict {
         durationMs: elapsed(),
       });
     }
+  }
+  if (census && verdict.census && budget && !budgetError && options.calibrate !== false) {
+    try {
+      verdict.census.calibration = calibrateCensus({
+        root: diff.root,
+        cwd: options.cwd,
+        base: diff.base,
+        head: diff.head,
+        workingTree: !options.head,
+        equivalence: options.equivalence,
+        targets: census.calibrationTargets,
+        deadline: budget.deadline,
+      });
+    } catch {}
   }
   return verdict;
 }

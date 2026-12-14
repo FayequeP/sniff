@@ -16,17 +16,17 @@ import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import { resolveTestScript } from "./script.js";
 import type { CensusRequest, CensusRun } from "./types.js";
 
+const mochaCase = z.object({
+  file: z.string(),
+  name: z.string(),
+  identity: z.string(),
+  status: z.enum(["passed", "failed", "skipped"]),
+  assertions: z.null(),
+  line: z.null(),
+});
 const mochaReport = z.object({
-  tests: z.array(
-    z.object({
-      file: z.string(),
-      name: z.string(),
-      identity: z.string(),
-      status: z.enum(["passed", "failed", "skipped"]),
-      assertions: z.null(),
-      line: z.null(),
-    }),
-  ),
+  tests: z.array(mochaCase),
+  controls: z.array(mochaCase),
   focused: z.array(
     z.object({ file: z.string(), name: z.string(), identity: z.string(), line: z.null() }),
   ),
@@ -355,6 +355,9 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     ) {
       return unverified("Affected files are not uniquely selected by Mocha");
     }
+    const controls = new Map(
+      (request.controls ?? []).map((file) => [join(selected.root, file), file] as const),
+    );
     directory = mkdtempSync(join(tmpdir(), "sniff-mocha-census-"));
     const output = join(directory, "census.json");
     const result = spawnWithBudget(
@@ -366,10 +369,11 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
           ...process.env,
           SNIFF_MOCHA_CENSUS: JSON.stringify({
             runner: selected.runner,
-            files: selected.files,
+            files: controls.size ? [] : selected.files,
             options: selected.options,
             exit: selected.exit,
             wanted: [...wanted.keys()],
+            controls: [...controls.keys()],
             output,
           }),
         },
@@ -388,6 +392,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     const allFiles = new Set(selected.files);
     if (
       report.data.tests.some((test) => !wanted.has(test.file)) ||
+      report.data.controls.some((test) => !controls.has(test.file)) ||
       report.data.focused.some((focus) => !allFiles.has(focus.file))
     ) {
       return unverified("Mocha returned invalid file evidence");
@@ -396,6 +401,7 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     // `loaded` lists the paths in Mocha's successful load batch; a cached module still counts once.
     if (
       run.state !== "unverified" &&
+      !controls.size &&
       (loaded.length !== selected.files.length ||
         selected.files.some((file) => loaded.filter((item) => item === file).length !== 1))
     ) {
@@ -404,6 +410,10 @@ export function runMochaCensus(request: CensusRequest): CensusRun & { mutationSa
     return {
       ...run,
       tests: report.data.tests.map((test) => ({ ...test, file: wanted.get(test.file) as string })),
+      controls: report.data.controls.map((test) => ({
+        ...test,
+        file: controls.get(test.file) as string,
+      })),
       focused: report.data.focused.map((focus) => ({
         ...focus,
         file: relative(selected.root, focus.file).split(sep).join("/"),

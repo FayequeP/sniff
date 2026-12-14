@@ -28,6 +28,7 @@ export interface CensusRun<Runner extends CensusRunner = WireRunner> {
   state: "ok" | "failed" | "unverified";
   reason: string | null;
   unverified?: string[];
+  controls?: CensusCase<Runner>[];
 }
 
 export type AnyCensusCase = CensusCase<CensusRunner>;
@@ -40,4 +41,5 @@ export interface CensusRequest {
   originRoot?: string;
   budget?: RunBudget;
   equivalence?: Equivalence;
+  controls?: readonly string[];
 }
