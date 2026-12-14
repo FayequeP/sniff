@@ -25787,6 +25787,7 @@ function parseModule(source, path) {
 }
 var SETUP_KEYS = /* @__PURE__ */ new Set(["setupFiles", "setupFilesAfterEnv"]);
 var OPAQUE_KEYS = /* @__PURE__ */ new Set(["preset", "rootDir", "root", "dir"]);
+var TS_JEST_PRESET = /^ts-jest(?:\/presets\/(?:default|js-with-ts|js-with-babel)(?:-esm)?(?:-legacy)?)?$/;
 var OPAQUE_SCRIPT = /--require|--file|--setup|--config|--preset|(?:^|\s)-r\s/;
 function setupEntries(value) {
   if (typeof value === "string") return [value];
@@ -25796,6 +25797,7 @@ function setupFromData(value) {
   if (value === null || typeof value !== "object") return [];
   const found2 = [];
   for (const [key, item] of Object.entries(value)) {
+    if (key === "preset" && typeof item === "string" && TS_JEST_PRESET.test(item)) continue;
     if (OPAQUE_KEYS.has(key)) return null;
     const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item);
     if (next === null) return null;
@@ -25860,6 +25862,8 @@ function runnerSetupFiles(name, source) {
     if (node.type === "ImportExpression") return null;
     if (node.type !== "ObjectProperty" || node.computed) continue;
     const key = node.key.type === "Identifier" ? node.key.name : node.key.type === "StringLiteral" ? node.key.value : null;
+    if (key === "preset" && node.value.type === "StringLiteral" && TS_JEST_PRESET.test(node.value.value))
+      continue;
     if (key !== null && OPAQUE_KEYS.has(key)) return null;
     if (key === null || !SETUP_KEYS.has(key)) continue;
     const items = node.value.type === "ArrayExpression" ? node.value.elements : [node.value];

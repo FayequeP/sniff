@@ -627,6 +627,23 @@ describe("round-1 false-block regressions", () => {
     expect(advisories(...files)).toEqual([removal({ advisory: true })]);
   });
 
+  it.each(["ts-jest", "ts-jest/presets/js-with-babel-esm", "ts-jest/presets/default-legacy"])(
+    "keeps blocking with the %s preset",
+    (preset) => {
+      const before = setupRepo({ jest: { preset } }, { [spec]: jestFile(two) });
+      expect(removals(before, { [spec]: jestFile(one) })).toEqual([removal()]);
+    },
+  );
+
+  it.each(["ts-jest/presets/other", "ts-jest/legacy", "./ts-jest"])(
+    "keeps a %s preset advisory",
+    (preset) => {
+      const before = setupRepo({ jest: { preset } }, { [spec]: jestFile(two) });
+      expect(removals(before, { [spec]: jestFile(one) })).toEqual([]);
+      expect(advisories(before, { [spec]: jestFile(one) })).toHaveLength(1);
+    },
+  );
+
   it("keeps blocking with a plain setup file", () => {
     const before = setupRepo(
       { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
