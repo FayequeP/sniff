@@ -25532,6 +25532,7 @@ var REPLACERS = /* @__PURE__ */ new Set([
 ]);
 var GLOBALS = /* @__PURE__ */ new Set(["globalThis", "global", "window", "self"]);
 var RUNNER_MODULES = /* @__PURE__ */ new Set(["@jest/globals", "vitest"]);
+var MATCHER_REGISTRIES = /* @__PURE__ */ new Set(["expect", "@jest/expect", "@vitest/expect"]);
 var ASYMMETRIC = /* @__PURE__ */ new Set([
   "any",
   "anything",
@@ -25557,7 +25558,8 @@ function plain(program3) {
   const all = [...parented(program3)];
   const parents = new Map(all.map(({ node, parent }) => [node, parent]));
   for (const { node } of all) {
-    const module = imported(node);
+    const module = node.type === "ImportExpression" && node.source.type === "StringLiteral" ? node.source.value : imported(node);
+    if (module !== null && MATCHER_REGISTRIES.has(module)) return false;
     if (module !== null && RUNNER_MODULES.has(module) && node.type !== "ImportDeclaration")
       return false;
     if (node.type === "ImportExpression" && (node.source.type !== "StringLiteral" || RUNNER_MODULES.has(node.source.value)))

@@ -466,11 +466,47 @@ describe("round-1 false-block regressions", () => {
     ["a namespace import", "import * as globals from '@jest/globals';\n"],
     ["a default import", "import globals from 'vitest';\n"],
     ["a mocked runner module", "jest.mock('@jest/globals');\n"],
+    [
+      "a custom toBe through the expect package (SNIF-8 r5)",
+      `const { expect: registry } = require('expect');\nregistry.extend(${tolerance});\n`,
+    ],
+    [
+      "a custom toBe through @jest/expect (SNIF-8 r5)",
+      `const { jestExpect } = require('@jest/expect');\njestExpect.extend(${tolerance});\n`,
+    ],
+    [
+      "an ES import of the expect package",
+      "import registry from 'expect';\nregistry.extend({});\n",
+    ],
+    ["a side-effect import of @vitest/expect", "import '@vitest/expect';\n"],
+    [
+      "a dynamic import of @jest/expect",
+      "beforeAll(async () => { await import('@jest/expect'); });\n",
+    ],
     ["a mocked chai", "vi.mock('chai');\n"],
     ["a spy naming expect", "jest.spyOn(expect, 'extend');\n"],
   ])("refuses an expect reached through %s", (_name, extra) => {
     expect(removals(...doubled(extra))).toEqual([]);
   });
+
+  it.each(["expect", "@jest/expect"])(
+    "refuses a custom toBe through %s in a setup file (SNIF-8 r5)",
+    (module) => {
+      const [before, after] = doubled("");
+      expect(
+        removals(
+          setupRepo(
+            { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+            {
+              "setup.js": `const registry = require('${module}');\n(registry.expect ?? registry.jestExpect ?? registry).extend(${tolerance});\n`,
+              ...before,
+            },
+          ),
+          after,
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it("refuses a CommonJS expect alias in a setup file (SNIF-8 r4)", () => {
     const [before, after] = doubled("");
