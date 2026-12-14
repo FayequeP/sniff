@@ -426,7 +426,7 @@ describe.skipIf(!runners.mocha)(
   "rule S warns on Mocha with node:assert",
   { timeout: 300_000 },
   () => {
-    it("blocks although Mocha counts are never observable", () => {
+    it("keeps a node:assert removal advisory although Mocha counts are never observable", () => {
       const mochaTest = (body: string) =>
         `const assert = require("node:assert");\nconst { sum } = require("../sum.js");\ndescribe("sum", function () {\n  it("adds", function () {\n${body}\n  });\n});\n`;
       const project = fixture("mocha", {
@@ -438,10 +438,8 @@ describe.skipIf(!runners.mocha)(
       const verdict = check(project, {
         "test/sum.test.js": mochaTest("    assert.strictEqual(sum(1, 2), 3);"),
       });
-      expect(removals(verdict, "test/sum.test.js")).toEqual([
-        expect.objectContaining({ file: "test/sum.test.js", severity: "error", detail: RULE_S }),
-      ]);
-      expect(verdict.status).toBe("fail");
+      expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
+      expect(verdict.status).toBe("pass");
     });
 
     it("refuses a generator test callback whose body never runs", () => {

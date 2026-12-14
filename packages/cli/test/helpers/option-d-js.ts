@@ -300,8 +300,15 @@ test('invoice', () => { ${two} });\n`;
             { [file]: source.replaceAll(two, one) },
             mode,
           );
-          expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe("fail");
-          expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
+          const opaque =
+            form === "namespace" ||
+            form === "computed" ||
+            (runner === "jest" && form === "imported");
+          expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe(
+            opaque ? "pass" : "fail",
+          );
+          if (opaque) expect(countErrors(verdict)).toEqual([]);
+          else expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
           expect(warningFor(verdict, "unrelated")).toBe(true);
           expect(warningFor(verdict, "invoice")).toBe(true);
           for (const side of ["base", "head"] as const) {

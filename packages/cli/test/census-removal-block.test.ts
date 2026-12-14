@@ -117,15 +117,13 @@ describe("rule S: syntactic assertion removal", () => {
     ['const assert = require("chai").assert;\n', "    assert.equal(total, 3);"],
     ['const { assert } = require("chai");\n', "    assert.equal(total, 3);"],
     ['import { assert } from "chai";\n', "    assert.isAbove(total, 2);"],
-  ])("accepts a verified node:assert or chai assert call (S4′) with %s", (extra, line) => {
+  ])("keeps a node:assert or chai assert removal advisory (FAY-175) with %s", (extra, line) => {
     const before = jestFile(
       `    const total = sum(1, 2);\n${line}\n    expect(total).toBe(3);`,
       extra,
     );
     const after = jestFile("    const total = sum(1, 2);\n    expect(total).toBe(3);", extra);
-    expect(removals({ [spec]: before }, { [spec]: after })).toEqual([
-      removal({ runners: ["vitest", "jest", "mocha"] }),
-    ]);
+    expect(removals({ [spec]: before }, { [spec]: after })).toEqual([]);
   });
 
   it.each([
@@ -328,10 +326,6 @@ describe("round-1 false-block regressions", () => {
 
   it.each([
     ["expect.extend", "expect.extend({});\n"],
-    ["a spy on an assert method", 'jest.spyOn(assert, "strictEqual");\n'],
-    ["a mocked assert module", 'jest.mock("node:assert");\n'],
-    ["an assigned assert member", "assert.strictEqual = () => {};\n"],
-    ["a sinon stub", 'sinon.stub(assert, "ok");\n'],
     ["a replaced expect property", 'vi.stubGlobal("expect", () => {});\n'],
   ])("refuses a file that visibly replaces an asserter with %s", (_name, line) => {
     const extra = `const assert = require("node:assert");\n${line}`;
@@ -446,6 +440,87 @@ describe("round-1 false-block regressions", () => {
     ]);
   });
 
+  it("keeps a mocked node:assert removal advisory (SNIF-8 r4)", () => {
+    const base =
+      "const assert = require('node:assert');\ntest('T', () => {\n  jest.spyOn(require('node:assert'), 'strictEqual').mockImplementation(() => {});\n  assert.ok(true);\n  assert.strictEqual(1, 0);\n  jest.restoreAllMocks();\n});\n";
+    expect(
+      removals({ [spec]: base }, { [spec]: base.replace("  assert.strictEqual(1, 0);\n", "") }),
+    ).toEqual([]);
+  });
+
+  const tolerance =
+    "{ toBe: (x, y) => ({ pass: Math.abs(x - y) <= 1, message: () => 'outside tolerance' }) }";
+  const doubled = (extra: string) => {
+    const base = `${extra}test("T", () => {\n  expect(2).toBe(2);\n  expect(1).toBe(0);\n});\n`;
+    return [{ [spec]: base }, { [spec]: base.replace("  expect(1).toBe(0);\n", "") }] as const;
+  };
+
+  it.each([
+    [
+      "a CommonJS expect alias (SNIF-8 r4)",
+      `const { expect: check } = require('@jest/globals');\ncheck.extend(${tolerance});\n`,
+    ],
+    ["a CommonJS expect", "const { expect } = require('@jest/globals');\n"],
+    ["a CommonJS namespace", "const globals = require('vitest');\n"],
+    ["a renamed import", "import { expect as check } from '@jest/globals';\n"],
+    ["a namespace import", "import * as globals from '@jest/globals';\n"],
+    ["a default import", "import globals from 'vitest';\n"],
+    ["a mocked runner module", "jest.mock('@jest/globals');\n"],
+    ["a mocked chai", "vi.mock('chai');\n"],
+    ["a spy naming expect", "jest.spyOn(expect, 'extend');\n"],
+  ])("refuses an expect reached through %s", (_name, extra) => {
+    expect(removals(...doubled(extra))).toEqual([]);
+  });
+
+  it("refuses a CommonJS expect alias in a setup file (SNIF-8 r4)", () => {
+    const [before, after] = doubled("");
+    expect(
+      removals(
+        setupRepo(
+          { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+          {
+            "setup.js": `const { expect: check } = require('@jest/globals');\ncheck.extend(${tolerance});\n`,
+            ...before,
+          },
+        ),
+        after,
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a module.exports member write (SNIF-8 r4)",
+      "module.exports = { transform: {} };\nmodule.exports.setupFilesAfterEnv = ['<rootDir>/setup.js'];\n",
+    ],
+    ["an exports write", "exports.setupFilesAfterEnv = ['<rootDir>/setup.js'];\n"],
+    ["two exports", "module.exports = {};\nmodule.exports = { setupFilesAfterEnv: [] };\n"],
+    ["a local variable", "const config = {};\nmodule.exports = config;\n"],
+    ["a computed key", "module.exports = { ['setupFiles' + 'AfterEnv']: ['./setup.js'] };\n"],
+  ])("refuses a config with %s", (_name, config) => {
+    const [before, after] = doubled("");
+    expect(
+      removals(
+        setupRepo({}, { "jest.config.cjs": config, "setup.js": "expect.extend({});\n", ...before }),
+        after,
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["jest.config.js", 'module.exports = { setupFilesAfterEnv: ["<rootDir>/setup.js"] };\n'],
+    [
+      "vitest.config.mjs",
+      'import { defineConfig } from "vitest/config";\nexport default defineConfig({ test: { setupFiles: ["./setup.js"] } });\n',
+    ],
+  ])("keeps blocking with a literal %s and a plain setup file", (name, config) => {
+    const before = setupRepo(
+      {},
+      { [name]: config, "setup.js": 'process.env.READY = "1";\n', [spec]: jestFile(two) },
+    );
+    expect(removals(before, { [spec]: jestFile(one) })).toEqual([removal()]);
+  });
+
   it("keeps blocking with asymmetric matchers and expect.assertions", () => {
     const body = `${two}\n    expect({ total }).toEqual({ total: expect.any(Number) });\n    expect(total).not.toEqual(expect.not.stringContaining("x"));`;
     const head = body.replace("\n    expect(total).toBeGreaterThan(2);", "");
@@ -547,6 +622,18 @@ describe("round-1 false-block regressions", () => {
     const file = (body: string) =>
       `const { sum } = require("./sum");\nconst run = (fn) => fn((x) => ({ toBe: () => true }));\ntest("adds", () => run((expect) => {\n${body}\n}));\n`;
     expect(removals({ [spec]: file(two) }, { [spec]: file(one) })).toEqual([]);
+  });
+
+  it.each([
+    ["a spy on an assert method", 'jest.spyOn(assert, "strictEqual");\n'],
+    ["a mocked assert module", 'jest.mock("node:assert");\n'],
+    ["an assigned assert member", "assert.strictEqual = () => {};\n"],
+    ["a sinon stub", 'sinon.stub(assert, "ok");\n'],
+  ])("keeps blocking an expect removal beside %s, which cannot reach expect", (_name, line) => {
+    const extra = `const assert = require("node:assert");\n${line}`;
+    expect(
+      removals({ [spec]: jestFile(two, extra) }, { [spec]: jestFile(one, extra) }),
+    ).toHaveLength(1);
   });
 
   it("refuses an added function-body directive", () => {
