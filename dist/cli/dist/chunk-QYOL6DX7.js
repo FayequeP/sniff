@@ -8443,15 +8443,15 @@ function importNamespaceSpecifier(local) {
   validate(defs2.local, node, "local", local, 1);
   return node;
 }
-function importSpecifier(local, imported) {
+function importSpecifier(local, imported2) {
   const node = {
     type: "ImportSpecifier",
     local,
-    imported
+    imported: imported2
   };
   const defs2 = NODE_FIELDS.ImportSpecifier;
   validate(defs2.local, node, "local", local, 1);
-  validate(defs2.imported, node, "imported", imported, 1);
+  validate(defs2.imported, node, "imported", imported2, 1);
   return node;
 }
 function metaProperty(meta, property) {
@@ -25517,10 +25517,10 @@ function requested(node) {
     return node.arguments[0].value;
   return null;
 }
-function assertBinding(module, imported, member, callable) {
+function assertBinding(module, imported2, member, callable) {
   if (module === "chai")
-    return imported === "assert" && (member === null || CHAI_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
-  if (!NODE_ASSERT.has(module) || imported !== "module") return null;
+    return imported2 === "assert" && (member === null || CHAI_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
+  if (!NODE_ASSERT.has(module) || imported2 !== "module") return null;
   return (member === null ? callable : NODE_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
 }
 function runnersFor(path, found2, base, head) {
@@ -25625,105 +25625,200 @@ var REPLACERS = /* @__PURE__ */ new Set([
   "setPrototypeOf"
 ]);
 var GLOBALS = /* @__PURE__ */ new Set(["globalThis", "global", "window", "self"]);
-var ENTRIES = /* @__PURE__ */ new Set(["expect", "assert"]);
-var WRAPPERS = /* @__PURE__ */ new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-  "TypeCastExpression"
+var RUNNER_MODULES = /* @__PURE__ */ new Set(["@jest/globals", "vitest"]);
+var ASYMMETRIC = /* @__PURE__ */ new Set([
+  "any",
+  "anything",
+  "objectContaining",
+  "arrayContaining",
+  "stringContaining",
+  "stringMatching",
+  "closeTo",
+  "assertions",
+  "hasAssertions"
 ]);
-function writesGlobal(program3) {
-  const parents = /* @__PURE__ */ new Map();
-  const visit = (node, parent) => {
-    if (parent) parents.set(node, parent);
-    if (node.type === "Identifier" && GLOBALS.has(node.name) && escapes(node, parent)) return true;
-    for (const [key, value] of Object.entries(node)) {
-      if (SKIPPED2.has(key) || value === null || typeof value !== "object") continue;
-      for (const item of Array.isArray(value) ? value : [value])
-        if (item && typeof item === "object" && typeof item.type === "string") {
-          if (visit(item, node)) return true;
-        }
-    }
-    return false;
-  };
-  const escapes = (identifier4, parent) => {
-    if (!parent) return false;
-    if ((parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") && parent.property === identifier4 && !parent.computed)
-      return false;
-    if ((parent.type === "ObjectProperty" || parent.type === "ObjectMethod" || parent.type === "ClassMethod" || parent.type === "ClassProperty") && parent.key === identifier4 && !parent.computed && !(parent.type === "ObjectProperty" && parent.shorthand))
-      return false;
-    let current = identifier4;
-    let above = parent;
-    while (above && WRAPPERS.has(above.type)) {
-      current = above;
-      above = parents.get(above) ?? null;
-    }
-    if (above?.type === "UnaryExpression" && above.operator === "typeof") return false;
-    if (!(above?.type === "MemberExpression" || above?.type === "OptionalMemberExpression") || above.object !== current)
-      return true;
-    for (; ; ) {
-      current = above;
-      above = parents.get(current) ?? null;
-      while (above && WRAPPERS.has(above.type)) {
-        current = above;
-        above = parents.get(above) ?? null;
-      }
-      if ((above?.type === "MemberExpression" || above?.type === "OptionalMemberExpression") && above.object === current)
-        continue;
-      break;
-    }
-    if (!above) return false;
-    if (above.type === "AssignmentExpression") return above.left === current;
-    if (above.type === "UpdateExpression") return true;
-    if (above.type === "UnaryExpression") return above.operator === "delete";
-    if (above.type === "ForInStatement" || above.type === "ForOfStatement")
-      return above.left === current;
-    return false;
-  };
-  return visit(program3, null);
+var ASSERT_MEMBERS = /* @__PURE__ */ new Set([...NODE_ASSERTIONS, ...CHAI_ASSERTIONS, "assert", "strict"]);
+function* parented(node, parent = null) {
+  yield { node, parent };
+  for (const [key, value] of Object.entries(node)) {
+    if (SKIPPED2.has(key) || value === null || typeof value !== "object") continue;
+    for (const item of Array.isArray(value) ? value : [value])
+      if (item && typeof item === "object" && typeof item.type === "string")
+        yield* parented(item, node);
+  }
 }
-function replaces(program3) {
-  if (writesGlobal(program3)) return true;
-  const aliases = /* @__PURE__ */ new Set(["assert", "expect"]);
-  for (const node of nodes(program3)) {
-    if (node.type === "AssignmentExpression" && node.left.type === "Identifier" && ENTRIES.has(node.left.name))
-      return true;
-    if (node.type === "ImportDeclaration" && REPLACED.has(node.source.value))
-      for (const specifier of node.specifiers) aliases.add(specifier.local.name);
+function asserterModule(module) {
+  return module !== null && REPLACED.has(module) && !RUNNER_MODULES.has(module);
+}
+function plain(program3) {
+  const expects = /* @__PURE__ */ new Set(["expect"]);
+  const asserts = /* @__PURE__ */ new Set(["assert"]);
+  const declared = /* @__PURE__ */ new Set();
+  const all = [...parented(program3)];
+  const parents = new Map(all.map(({ node, parent }) => [node, parent]));
+  for (const { node } of all) {
+    if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) {
+        for (const item of nodes(specifier)) declared.add(item);
+        const imported2 = specifier.type === "ImportSpecifier" ? specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value : null;
+        if (RUNNER_MODULES.has(node.source.value)) {
+          if (imported2 === "expect") expects.add(specifier.local.name);
+          if (imported2 === "assert") asserts.add(specifier.local.name);
+        } else if (asserterModule(node.source.value)) asserts.add(specifier.local.name);
+      }
+    }
     if (node.type === "VariableDeclarator") {
       let init = node.init;
       while (init?.type === "MemberExpression") init = init.object;
       const module = requested(init);
-      if (module !== null && REPLACED.has(module)) {
-        for (const item of nodes(node.id)) if (item.type === "Identifier") aliases.add(item.name);
-      }
+      if (module !== null && REPLACED.has(module))
+        for (const item of nodes(node.id)) {
+          declared.add(item);
+          if (item.type === "Identifier" && asserterModule(module)) asserts.add(item.name);
+        }
     }
   }
-  const touches = (node) => {
-    let root = node;
-    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
-      root = root.object;
-    if (root?.type === "Identifier") return aliases.has(root.name);
-    if (root?.type === "StringLiteral") return REPLACED.has(root.value);
-    const module = requested(root);
-    return module !== null && REPLACED.has(module);
+  const member = (node, object) => node?.type === "MemberExpression" && !node.computed && node.object === object;
+  const called = (callee) => {
+    const call = parents.get(callee);
+    return call?.type === "CallExpression" && call.callee === callee;
   };
+  const named = (node, names2) => node.type === "Identifier" && names2.has(node.name);
+  const expectUse = (identifier4) => {
+    const parent = parents.get(identifier4);
+    if (parent?.type === "CallExpression" && parent.callee === identifier4) {
+      let current2 = parent;
+      let above2 = parents.get(current2);
+      while (member(above2, current2) && named(above2.property, EXPECT_CHAIN)) {
+        current2 = above2;
+        above2 = parents.get(current2);
+      }
+      return member(above2, current2) && named(above2.property, MATCHERS.vitest) && called(above2);
+    }
+    let current = identifier4;
+    let above = parent;
+    if (member(above, current) && named(above.property, /* @__PURE__ */ new Set(["not"]))) {
+      current = above;
+      above = parents.get(current);
+    }
+    return member(above, current) && named(above.property, ASYMMETRIC) && called(above);
+  };
+  const assertUse = (identifier4) => {
+    let current = identifier4;
+    let above = parents.get(current);
+    while (member(above, current) && named(above.property, ASSERT_MEMBERS)) {
+      current = above;
+      above = parents.get(current);
+    }
+    return above?.type === "CallExpression" && above.callee === current;
+  };
+  for (const { node, parent } of all) {
+    if (node.type !== "Identifier" || declared.has(node) || !parent) continue;
+    if ((parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") && parent.property === node && !parent.computed)
+      continue;
+    if ((parent.type === "ObjectProperty" || parent.type === "ObjectMethod" || parent.type === "ClassMethod" || parent.type === "ClassProperty") && parent.key === node && !parent.computed && !(parent.type === "ObjectProperty" && parent.shorthand))
+      continue;
+    if (GLOBALS.has(node.name)) return false;
+    if (expects.has(node.name) && !expectUse(node)) return false;
+    if (asserts.has(node.name) && !expects.has(node.name) && !assertUse(node)) return false;
+  }
+  return true;
+}
+function replaces(program3) {
+  if (!plain(program3)) return true;
   for (const node of nodes(program3)) {
-    if (node.type === "AssignmentExpression" && node.left.type !== "Identifier" && touches(node.left))
-      return true;
-    if (node.type === "UnaryExpression" && node.operator === "delete" && touches(node.argument))
-      return true;
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
     const { callee } = node;
     const name = callee.type === "Identifier" ? callee.name : (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
-    if (name === "extend" && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && callee.object.type === "Identifier" && callee.object.name === "expect")
-      return true;
-    if (name !== null && REPLACERS.has(name) && touches(node.arguments[0]))
+    const [target] = node.arguments;
+    if (name !== null && REPLACERS.has(name) && target?.type === "StringLiteral" && REPLACED.has(target.value))
       return true;
   }
   return false;
+}
+function imported(node) {
+  if (node.type === "ImportDeclaration" || (node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration") && node.source)
+    return node.source?.value ?? null;
+  return requested(node);
+}
+function parseModule(source, path) {
+  const plugins = /\.[cm]?tsx?$/.test(path) ? ["typescript"] : [];
+  if (/\.(?:[cm]?jsx?|tsx)$/.test(path)) plugins.push("jsx");
+  try {
+    const parsed = parse(source, { sourceType: "unambiguous", errorRecovery: true, plugins });
+    return parsed.errors?.length ? null : parsed.program;
+  } catch {
+    return null;
+  }
+}
+var SETUP_KEYS = /* @__PURE__ */ new Set(["setupFiles", "setupFilesAfterEnv"]);
+var OPAQUE_KEYS = /* @__PURE__ */ new Set(["preset", "rootDir", "root", "dir"]);
+var OPAQUE_SCRIPT = /--require|--file|--setup|--config|--preset|(?:^|\s)-r\s/;
+function setupEntries(value) {
+  if (typeof value === "string") return [value];
+  return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
+}
+function setupFromData(value) {
+  if (value === null || typeof value !== "object") return [];
+  const found2 = [];
+  for (const [key, item] of Object.entries(value)) {
+    if (OPAQUE_KEYS.has(key)) return null;
+    const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item);
+    if (next === null) return null;
+    found2.push(...next);
+  }
+  return found2;
+}
+function runnerSetupFiles(name, source) {
+  try {
+    if (name.startsWith(".mocharc")) return /\b(?:require|file)\b/.test(source) ? null : [];
+    if (name === "package.json") {
+      const data = JSON.parse(source);
+      const mocha = data.mocha;
+      if (mocha && typeof mocha === "object" && ("require" in mocha || "file" in mocha))
+        return null;
+      const scripts = data.scripts;
+      if (scripts && typeof scripts === "object" && Object.values(scripts).some(
+        (script) => typeof script === "string" && /\b(?:jest|vitest|mocha)\b/.test(script) && OPAQUE_SCRIPT.test(script)
+      ))
+        return null;
+      return setupFromData(data.jest);
+    }
+    if (name.endsWith(".json")) return setupFromData(JSON.parse(source));
+  } catch {
+    return null;
+  }
+  const program3 = parseModule(source, name);
+  if (!program3) return null;
+  const found2 = [];
+  for (const node of nodes(program3)) {
+    if (node.type === "SpreadElement") return null;
+    const module = imported(node);
+    if (module?.startsWith(".")) return null;
+    if (node.type === "ImportExpression") return null;
+    if (node.type !== "ObjectProperty" || node.computed) continue;
+    const key = node.key.type === "Identifier" ? node.key.name : node.key.type === "StringLiteral" ? node.key.value : null;
+    if (key !== null && OPAQUE_KEYS.has(key)) return null;
+    if (key === null || !SETUP_KEYS.has(key)) continue;
+    const items = node.value.type === "ArrayExpression" ? node.value.elements : [node.value];
+    for (const item of items) {
+      if (item?.type === "StringLiteral") found2.push(item.value);
+      else if (item?.type === "TemplateLiteral" && item.expressions.length === 0)
+        found2.push(item.quasis.map((quasi) => quasi.value.cooked ?? "").join(""));
+      else return null;
+    }
+  }
+  return found2;
+}
+function plainSetup(source, path) {
+  const program3 = parseModule(source, path);
+  if (!program3 || !plain(program3) || replaces(program3)) return false;
+  for (const node of nodes(program3)) {
+    if (node.type === "ImportExpression") return false;
+    const module = imported(node);
+    if (module !== null && !RUNNER_MODULES.has(module)) return false;
+  }
+  return true;
 }
 function removedAssertions(base, head) {
   if (replaces(base.program) || replaces(head.program)) return null;
@@ -25853,6 +25948,7 @@ var CONTEXT_ASSERTIONS = /* @__PURE__ */ new Set([
   "snapshot"
 ]);
 var CONFIG_FILE = /^\.?(?:jest\.config|vitest\.config|vitest\.workspace|stryker\.config|stryker\.conf)\.(?:[cm]?[jt]s|json)$/;
+var RUNNER_CONFIG = /^(?:package\.json|\.mocharc(?:\.[^/]+)?|(?:jest|vitest|vite)\.config\.[^/]+|vitest\.(?:workspace|projects)\.[^/]+)$/;
 var MODULE_FILE = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
 var TS_CONFIG = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/;
 var LOADER_CONFIG = /^(?:(?:vite|vitest|jest|webpack|rollup|babel|next|astro|rspack|rsbuild|esbuild|tsup)\.config\.|vitest\.workspace\.)/;
@@ -26422,6 +26518,25 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
     }
     return null;
   };
+  const setupPlain = () => {
+    for (const path of snapshotPaths("head")) {
+      const name = posix.basename(path);
+      if (!RUNNER_CONFIG.test(name)) continue;
+      if (/(?:^|\/)node_modules\//.test(path)) return false;
+      const source = readSource(path, "head");
+      const entries = source === null ? null : runnerSetupFiles(name, source);
+      if (entries === null) return false;
+      for (const entry of entries) {
+        const local = entry.replace(/^<rootDir>\//, "./");
+        if (!local.startsWith("./") && !local.startsWith("../")) return false;
+        const target = posix.normalize(posix.join(posix.dirname(path), local));
+        const resolved = ["", ".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"].map((extension) => `${target}${extension}`).find((candidate) => snapshotPaths("head").has(candidate));
+        const setup2 = resolved === void 0 ? null : readSource(resolved, "head");
+        if (resolved === void 0 || setup2 === null || !plainSetup(setup2, resolved)) return false;
+      }
+    }
+    return true;
+  };
   const provenLosses = losses ? [] : void 0;
   const found2 = [];
   const findings = [
@@ -26444,7 +26559,7 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   );
   budget?.check();
   if (losses && provenLosses) losses.push(...provenLosses);
-  if (removals && diff.changedPaths.length > 0 && found2.every((proof) => proof.baseFile === proof.file) && diff.changedPaths.every((path) => found2.some((proof) => proof.file === path)))
+  if (removals && diff.changedPaths.length > 0 && found2.every((proof) => proof.baseFile === proof.file) && diff.changedPaths.every((path) => found2.some((proof) => proof.file === path)) && setupPlain())
     removals.push(...found2);
   return findings;
 }
@@ -28058,8 +28173,8 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       const info = local ? inspectLocal(local) : void 0;
       const localExports = info?.runners ?? /* @__PURE__ */ new Map();
       for (const specifier of node.specifiers) {
-        const imported = specifier.type === "ImportSpecifier" ? specifier.imported : null;
-        const name = imported?.type === "Identifier" ? imported.name : imported?.value;
+        const imported2 = specifier.type === "ImportSpecifier" ? specifier.imported : null;
+        const name = imported2?.type === "Identifier" ? imported2.name : imported2?.value;
         const exported = specifier.type === "ImportDefaultSpecifier" ? "default" : name;
         if (!RUNNERS.has(node.source.value) && !NODE_ASSERT2.has(node.source.value)) {
           importedHelpers.set(
@@ -28288,8 +28403,8 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
           bindings.assert.add(`${specifier.local.name}.assert`);
         }
         if (specifier.type !== "ImportSpecifier") continue;
-        const { imported } = specifier;
-        const name = imported.type === "Identifier" ? imported.name : imported.value;
+        const { imported: imported2 } = specifier;
+        const name = imported2.type === "Identifier" ? imported2.name : imported2.value;
         if (isApiName(name)) aliases.set(specifier.local.name, name);
         if (name === "expect") bindings.expect.add(specifier.local.name);
         if (name === "assert") bindings.assert.add(specifier.local.name);
@@ -30680,8 +30795,8 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
       if (root && root !== "expect" && (constants.has(root) || functions.has(root))) {
         counts.indirect = true;
       }
-      const imported = importedBinding(root, node.callee);
-      if (root && imported) counts.imports.set(root, imported);
+      const imported2 = importedBinding(root, node.callee);
+      if (root && imported2) counts.imports.set(root, imported2);
       for (const argument of node.arguments) {
         const name = memberPath(argument)?.[0];
         const binding = importedBinding(name, argument);

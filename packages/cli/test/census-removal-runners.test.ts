@@ -140,7 +140,7 @@ describe.skipIf(!runners.vitest)(
       const verdict = check(
         fixture("vitest", {
           "sum.js": esmSum,
-          "setup.js": "globalThis.ready = true;\n",
+          "setup.js": 'process.env.READY = "1";\n',
           "vitest.config.js": 'export default { test: { setupFiles: ["./setup.js"] } };\n',
           "sum.test.js": vitestTest(two),
         }),
@@ -195,7 +195,7 @@ describe.skipIf(!runners.vitest)(
       const verdict = check(
         fixture("vitest", {
           "sum.js": esmSum,
-          "setup.js": "globalThis.ready = true;\n",
+          "setup.js": 'process.env.READY = "1";\n',
           "vitest.config.js": 'export default { test: { setupFiles: ["./setup.js"] } };\n',
           "other.test.js":
             'import { expect, it } from "vitest";\nit("x", () => { expect(1).toBe(1); });\n',
@@ -252,7 +252,7 @@ describe.skipIf(!runners.jest)("rule S blocks for sign-off on Jest", { timeout: 
         "jest",
         {
           "sum.js": cjsSum,
-          "setup.js": "globalThis.ready = true;\n",
+          "setup.js": 'process.env.READY = "1";\n',
           "sum.test.js": jestTest(two),
         },
         { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
@@ -409,7 +409,7 @@ describe.skipIf(!runners.jest)("rule S blocks for sign-off on Jest", { timeout: 
     const verdict = check(
       fixture(
         "jest",
-        { "sum.js": cjsSum, "setup.js": "globalThis.ready = true;\n", "sum.test.js": source(two) },
+        { "sum.js": cjsSum, "setup.js": 'process.env.READY = "1";\n', "sum.test.js": source(two) },
         { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
       ),
       { "sum.test.js": source(one) },
@@ -469,7 +469,7 @@ describe.skipIf(!runners.jest || !existsSync(bin))(
         "jest",
         {
           "sum.js": cjsSum,
-          "setup.js": "globalThis.ready = true;\n",
+          "setup.js": 'process.env.READY = "1";\n',
           "sum.test.js": jestTest(two),
         },
         { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },

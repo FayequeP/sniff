@@ -73,7 +73,7 @@ async function execute(
         ...(setup ? { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } } : {}),
       }),
     );
-    if (setup) repo.write("setup.js", "globalThis.ready = true;\n");
+    if (setup) repo.write("setup.js", 'process.env.READY = "1";\n');
     repo.write(
       "math.test.js",
       'test("adds", () => { expect(2 + 3).toBe(5); expect(-1 + 1).toBe(0); });\n',

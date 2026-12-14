@@ -1,3 +1,4 @@
+import { type ParserPlugin, parse } from "@babel/parser";
 import traverse, { type NodePath } from "@babel/traverse";
 import type { CallExpression, Node } from "@babel/types";
 
@@ -353,127 +354,134 @@ const REPLACERS = new Set([
 ]);
 
 const GLOBALS = new Set(["globalThis", "global", "window", "self"]);
-const ENTRIES = new Set(["expect", "assert"]);
-
-const WRAPPERS = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-  "TypeCastExpression",
+const RUNNER_MODULES = new Set(["@jest/globals", "vitest"]);
+const ASYMMETRIC = new Set([
+  "any",
+  "anything",
+  "objectContaining",
+  "arrayContaining",
+  "stringContaining",
+  "stringMatching",
+  "closeTo",
+  "assertions",
+  "hasAssertions",
 ]);
 
-function writesGlobal(program: Node): boolean {
-  const parents = new Map<Node, Node>();
-  const visit = (node: Node, parent: Node | null): boolean => {
-    if (parent) parents.set(node, parent);
-    if (node.type === "Identifier" && GLOBALS.has(node.name) && escapes(node, parent)) return true;
-    for (const [key, value] of Object.entries(node)) {
-      if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
-      for (const item of Array.isArray(value) ? value : [value])
-        if (
-          item &&
-          typeof item === "object" &&
-          typeof (item as { type?: unknown }).type === "string"
-        )
-          if (visit(item as Node, node)) return true;
-    }
-    return false;
-  };
-  const escapes = (identifier: Node, parent: Node | null): boolean => {
-    if (!parent) return false;
-    if (
-      (parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") &&
-      parent.property === identifier &&
-      !parent.computed
-    )
-      return false;
-    if (
-      (parent.type === "ObjectProperty" ||
-        parent.type === "ObjectMethod" ||
-        parent.type === "ClassMethod" ||
-        parent.type === "ClassProperty") &&
-      parent.key === identifier &&
-      !parent.computed &&
-      !(parent.type === "ObjectProperty" && parent.shorthand)
-    )
-      return false;
-    let current = identifier;
-    let above: Node | null = parent;
-    while (above && WRAPPERS.has(above.type)) {
-      current = above;
-      above = parents.get(above) ?? null;
-    }
-    if (above?.type === "UnaryExpression" && above.operator === "typeof") return false;
-    if (
-      !(above?.type === "MemberExpression" || above?.type === "OptionalMemberExpression") ||
-      above.object !== current
-    )
-      return true;
-    for (;;) {
-      current = above as Node;
-      above = parents.get(current) ?? null;
-      while (above && WRAPPERS.has(above.type)) {
-        current = above;
-        above = parents.get(above) ?? null;
-      }
-      if (
-        (above?.type === "MemberExpression" || above?.type === "OptionalMemberExpression") &&
-        above.object === current
-      )
-        continue;
-      break;
-    }
-    if (!above) return false;
-    if (above.type === "AssignmentExpression") return above.left === current;
-    if (above.type === "UpdateExpression") return true;
-    if (above.type === "UnaryExpression") return above.operator === "delete";
-    if (above.type === "ForInStatement" || above.type === "ForOfStatement")
-      return above.left === current;
-    return false;
-  };
-  return visit(program, null);
+const ASSERT_MEMBERS = new Set([...NODE_ASSERTIONS, ...CHAI_ASSERTIONS, "assert", "strict"]);
+
+type Parented = { node: Node; parent: Node | null };
+
+function* parented(node: Node, parent: Node | null = null): Generator<Parented> {
+  yield { node, parent };
+  for (const [key, value] of Object.entries(node)) {
+    if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
+    for (const item of Array.isArray(value) ? value : [value])
+      if (item && typeof item === "object" && typeof (item as { type?: unknown }).type === "string")
+        yield* parented(item as Node, node);
+  }
 }
 
-function replaces(program: Node): boolean {
-  if (writesGlobal(program)) return true;
-  const aliases = new Set(["assert", "expect"]);
-  for (const node of nodes(program)) {
-    if (
-      node.type === "AssignmentExpression" &&
-      node.left.type === "Identifier" &&
-      ENTRIES.has(node.left.name)
-    )
-      return true;
-    if (node.type === "ImportDeclaration" && REPLACED.has(node.source.value))
-      for (const specifier of node.specifiers) aliases.add(specifier.local.name);
+function asserterModule(module: string | null): boolean {
+  return module !== null && REPLACED.has(module) && !RUNNER_MODULES.has(module);
+}
+
+function plain(program: Node): boolean {
+  const expects = new Set(["expect"]);
+  const asserts = new Set(["assert"]);
+  const declared = new Set<Node>();
+  const all = [...parented(program)];
+  const parents = new Map(all.map(({ node, parent }) => [node, parent]));
+  for (const { node } of all) {
+    if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) {
+        for (const item of nodes(specifier)) declared.add(item);
+        const imported =
+          specifier.type === "ImportSpecifier"
+            ? specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : specifier.imported.value
+            : null;
+        if (RUNNER_MODULES.has(node.source.value)) {
+          if (imported === "expect") expects.add(specifier.local.name);
+          if (imported === "assert") asserts.add(specifier.local.name);
+        } else if (asserterModule(node.source.value)) asserts.add(specifier.local.name);
+      }
+    }
     if (node.type === "VariableDeclarator") {
       let init: Node | null | undefined = node.init;
       while (init?.type === "MemberExpression") init = init.object;
       const module = requested(init);
       if (module !== null && REPLACED.has(module))
-        for (const item of nodes(node.id)) if (item.type === "Identifier") aliases.add(item.name);
+        for (const item of nodes(node.id)) {
+          declared.add(item);
+          if (item.type === "Identifier" && asserterModule(module)) asserts.add(item.name);
+        }
     }
   }
-  const touches = (node: Node | undefined): boolean => {
-    let root = node;
-    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
-      root = root.object;
-    if (root?.type === "Identifier") return aliases.has(root.name);
-    if (root?.type === "StringLiteral") return REPLACED.has(root.value);
-    const module = requested(root);
-    return module !== null && REPLACED.has(module);
+  const member = (node: Node | null | undefined, object: Node): node is Node & { property: Node } =>
+    node?.type === "MemberExpression" && !node.computed && node.object === object;
+  const called = (callee: Node) => {
+    const call = parents.get(callee);
+    return call?.type === "CallExpression" && call.callee === callee;
   };
-  for (const node of nodes(program)) {
+  const named = (node: Node, names: ReadonlySet<string>) =>
+    node.type === "Identifier" && names.has(node.name);
+  const expectUse = (identifier: Node): boolean => {
+    const parent = parents.get(identifier);
+    if (parent?.type === "CallExpression" && parent.callee === identifier) {
+      let current: Node = parent;
+      let above = parents.get(current);
+      while (member(above, current) && named(above.property, EXPECT_CHAIN)) {
+        current = above;
+        above = parents.get(current);
+      }
+      return member(above, current) && named(above.property, MATCHERS.vitest) && called(above);
+    }
+    let current: Node = identifier;
+    let above = parent;
+    if (member(above, current) && named(above.property, new Set(["not"]))) {
+      current = above;
+      above = parents.get(current);
+    }
+    return member(above, current) && named(above.property, ASYMMETRIC) && called(above);
+  };
+  const assertUse = (identifier: Node): boolean => {
+    let current = identifier;
+    let above = parents.get(current);
+    while (member(above, current) && named(above.property, ASSERT_MEMBERS)) {
+      current = above;
+      above = parents.get(current);
+    }
+    return above?.type === "CallExpression" && above.callee === current;
+  };
+  for (const { node, parent } of all) {
+    if (node.type !== "Identifier" || declared.has(node) || !parent) continue;
     if (
-      node.type === "AssignmentExpression" &&
-      node.left.type !== "Identifier" &&
-      touches(node.left)
+      (parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") &&
+      parent.property === node &&
+      !parent.computed
     )
-      return true;
-    if (node.type === "UnaryExpression" && node.operator === "delete" && touches(node.argument))
-      return true;
+      continue;
+    if (
+      (parent.type === "ObjectProperty" ||
+        parent.type === "ObjectMethod" ||
+        parent.type === "ClassMethod" ||
+        parent.type === "ClassProperty") &&
+      parent.key === node &&
+      !parent.computed &&
+      !(parent.type === "ObjectProperty" && parent.shorthand)
+    )
+      continue;
+    if (GLOBALS.has(node.name)) return false;
+    if (expects.has(node.name) && !expectUse(node)) return false;
+    if (asserts.has(node.name) && !expects.has(node.name) && !assertUse(node)) return false;
+  }
+  return true;
+}
+
+function replaces(program: Node): boolean {
+  if (!plain(program)) return true;
+  for (const node of nodes(program)) {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
     const { callee } = node;
     const name =
@@ -484,17 +492,123 @@ function replaces(program: Node): boolean {
             callee.property.type === "Identifier"
           ? callee.property.name
           : null;
+    const [target] = node.arguments;
     if (
-      name === "extend" &&
-      (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") &&
-      callee.object.type === "Identifier" &&
-      callee.object.name === "expect"
+      name !== null &&
+      REPLACERS.has(name) &&
+      target?.type === "StringLiteral" &&
+      REPLACED.has(target.value)
     )
-      return true;
-    if (name !== null && REPLACERS.has(name) && touches(node.arguments[0] as Node | undefined))
       return true;
   }
   return false;
+}
+
+function imported(node: Node): string | null {
+  if (
+    node.type === "ImportDeclaration" ||
+    ((node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration") &&
+      node.source)
+  )
+    return node.source?.value ?? null;
+  return requested(node);
+}
+
+function parseModule(source: string, path: string): Node | null {
+  const plugins: ParserPlugin[] = /\.[cm]?tsx?$/.test(path) ? ["typescript"] : [];
+  if (/\.(?:[cm]?jsx?|tsx)$/.test(path)) plugins.push("jsx");
+  try {
+    const parsed = parse(source, { sourceType: "unambiguous", errorRecovery: true, plugins });
+    return parsed.errors?.length ? null : parsed.program;
+  } catch {
+    return null;
+  }
+}
+
+const SETUP_KEYS = new Set(["setupFiles", "setupFilesAfterEnv"]);
+const OPAQUE_KEYS = new Set(["preset", "rootDir", "root", "dir"]);
+const OPAQUE_SCRIPT = /--require|--file|--setup|--config|--preset|(?:^|\s)-r\s/;
+
+function setupEntries(value: unknown): string[] | null {
+  if (typeof value === "string") return [value];
+  return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
+}
+
+function setupFromData(value: unknown): string[] | null {
+  if (value === null || typeof value !== "object") return [];
+  const found: string[] = [];
+  for (const [key, item] of Object.entries(value)) {
+    if (OPAQUE_KEYS.has(key)) return null;
+    const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item);
+    if (next === null) return null;
+    found.push(...next);
+  }
+  return found;
+}
+
+export function runnerSetupFiles(name: string, source: string): string[] | null {
+  try {
+    if (name.startsWith(".mocharc")) return /\b(?:require|file)\b/.test(source) ? null : [];
+    if (name === "package.json") {
+      const data = JSON.parse(source) as Record<string, unknown>;
+      const mocha = data.mocha as Record<string, unknown> | undefined;
+      if (mocha && typeof mocha === "object" && ("require" in mocha || "file" in mocha))
+        return null;
+      const scripts = data.scripts as Record<string, unknown> | undefined;
+      if (
+        scripts &&
+        typeof scripts === "object" &&
+        Object.values(scripts).some(
+          (script) =>
+            typeof script === "string" &&
+            /\b(?:jest|vitest|mocha)\b/.test(script) &&
+            OPAQUE_SCRIPT.test(script),
+        )
+      )
+        return null;
+      return setupFromData(data.jest);
+    }
+    if (name.endsWith(".json")) return setupFromData(JSON.parse(source));
+  } catch {
+    return null;
+  }
+  const program = parseModule(source, name);
+  if (!program) return null;
+  const found: string[] = [];
+  for (const node of nodes(program)) {
+    if (node.type === "SpreadElement") return null;
+    const module = imported(node);
+    if (module?.startsWith(".")) return null;
+    if (node.type === "ImportExpression") return null;
+    if (node.type !== "ObjectProperty" || node.computed) continue;
+    const key =
+      node.key.type === "Identifier"
+        ? node.key.name
+        : node.key.type === "StringLiteral"
+          ? node.key.value
+          : null;
+    if (key !== null && OPAQUE_KEYS.has(key)) return null;
+    if (key === null || !SETUP_KEYS.has(key)) continue;
+    const items = node.value.type === "ArrayExpression" ? node.value.elements : [node.value];
+    for (const item of items) {
+      if (item?.type === "StringLiteral") found.push(item.value);
+      else if (item?.type === "TemplateLiteral" && item.expressions.length === 0)
+        found.push(item.quasis.map((quasi) => quasi.value.cooked ?? "").join(""));
+      else return null;
+    }
+  }
+  return found;
+}
+
+export function plainSetup(source: string, path: string): boolean {
+  const program = parseModule(source, path);
+  if (!program || !plain(program) || replaces(program)) return false;
+  for (const node of nodes(program)) {
+    if (node.type === "ImportExpression") return false;
+    const module = imported(node);
+    if (module !== null && !RUNNER_MODULES.has(module)) return false;
+  }
+  return true;
 }
 
 export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Node, Removal> | null {

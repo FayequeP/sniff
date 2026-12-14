@@ -23,7 +23,13 @@ import { type ChangedFile, type Diff, git } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "./assertion-loss.js";
 import { type CompoundCandidate, compoundCandidate } from "./compound.js";
-import { type Removal, type RemovalSide, removedAssertions } from "./js-removal.js";
+import {
+  plainSetup,
+  type Removal,
+  type RemovalSide,
+  removedAssertions,
+  runnerSetupFiles,
+} from "./js-removal.js";
 import { jsLooseningFacts, looseningPatterns, looseningSites } from "./loosening.js";
 
 export interface TestFileVersions {
@@ -296,6 +302,8 @@ const CONTEXT_ASSERTIONS = new Set([
 ]);
 const CONFIG_FILE =
   /^\.?(?:jest\.config|vitest\.config|vitest\.workspace|stryker\.config|stryker\.conf)\.(?:[cm]?[jt]s|json)$/;
+const RUNNER_CONFIG =
+  /^(?:package\.json|\.mocharc(?:\.[^/]+)?|(?:jest|vitest|vite)\.config\.[^/]+|vitest\.(?:workspace|projects)\.[^/]+)$/;
 const MODULE_FILE = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
 const TS_CONFIG = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/;
 const LOADER_CONFIG =
@@ -986,6 +994,27 @@ export function jsWeakening(
     }
     return null;
   };
+  const setupPlain = (): boolean => {
+    for (const path of snapshotPaths("head")) {
+      const name = posix.basename(path);
+      if (!RUNNER_CONFIG.test(name)) continue;
+      if (/(?:^|\/)node_modules\//.test(path)) return false;
+      const source = readSource(path, "head");
+      const entries = source === null ? null : runnerSetupFiles(name, source);
+      if (entries === null) return false;
+      for (const entry of entries) {
+        const local = entry.replace(/^<rootDir>\//, "./");
+        if (!local.startsWith("./") && !local.startsWith("../")) return false;
+        const target = posix.normalize(posix.join(posix.dirname(path), local));
+        const resolved = ["", ".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]
+          .map((extension) => `${target}${extension}`)
+          .find((candidate) => snapshotPaths("head").has(candidate));
+        const setup = resolved === undefined ? null : readSource(resolved, "head");
+        if (resolved === undefined || setup === null || !plainSetup(setup, resolved)) return false;
+      }
+    }
+    return true;
+  };
   const provenLosses: AssertionLossProof[] | undefined = losses ? [] : undefined;
   const found: AssertionRemovalProof[] = [];
   const findings = [
@@ -1017,7 +1046,8 @@ export function jsWeakening(
     removals &&
     diff.changedPaths.length > 0 &&
     found.every((proof) => proof.baseFile === proof.file) &&
-    diff.changedPaths.every((path) => found.some((proof) => proof.file === path))
+    diff.changedPaths.every((path) => found.some((proof) => proof.file === path)) &&
+    setupPlain()
   )
     removals.push(...found);
   return findings;

@@ -391,10 +391,133 @@ describe("round-1 false-block regressions", () => {
     expect(removals(...double(line))).toEqual([]);
   });
 
-  it("keeps blocking beside read-only global uses", () => {
+  it.each([
+    ["destructuring into globalThis.expect (SNIF-8 r3)", "[globalThis.expect] = [fake];"],
+    [
+      "an object pattern into globalThis.expect (SNIF-8 r3)",
+      "({ expect: globalThis.expect } = { expect: fake });",
+    ],
+    [
+      "a globalThis.globalThis alias (SNIF-8 r3)",
+      "const g = globalThis.globalThis;\n  g.expect = fake;",
+    ],
+    [
+      "a matcher override through an expect alias (SNIF-8 r3)",
+      'const e = expect;\n  e.extend({ toBe: () => ({ pass: true, message: () => "" }) });',
+    ],
+    [
+      "a global expect.extend",
+      'globalThis.expect.extend({ toBe: () => ({ pass: true, message: () => "" }) });',
+    ],
+    [
+      "a destructured extend",
+      'const { extend } = expect;\n  extend({ toBe: () => ({ pass: true, message: () => "" }) });',
+    ],
+    ["expect.addEqualityTesters", "expect.addEqualityTesters([() => true]);"],
+  ])("refuses a visible asserter replacement by %s", (_name, line) => {
+    const base = `const assert = require("node:assert");\ntest("T", () => {\n  const fake = (x) => ({ toBe: (y) => x === y });\n  ${line}\n  assert.ok(true);\n  expect(1).toBe(0);\n});\n`;
+    expect(
+      removals({ [spec]: base }, { [spec]: base.replace("  expect(1).toBe(0);\n", "") }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["Object.assign", "Object.assign(globalThis.expect, { customContext: true });"],
+    [
+      "Object.defineProperty",
+      'Object.defineProperty(globalThis.expect, "extra", { value: true });',
+    ],
+  ])("refuses a genuine removal beside %s on globalThis.expect (SNIF-8 r3)", (_name, line) => {
+    const base = `test("T", () => {\n  ${line}\n  expect(2).toBe(2);\n  expect(1).toBe(1);\n});\n`;
+    expect(
+      removals({ [spec]: base }, { [spec]: base.replace("  expect(1).toBe(1);\n", "") }),
+    ).toEqual([]);
+  });
+
+  it("keeps blocking with asymmetric matchers and expect.assertions", () => {
+    const body = `${two}\n    expect({ total }).toEqual({ total: expect.any(Number) });\n    expect(total).not.toEqual(expect.not.stringContaining("x"));`;
+    const head = body.replace("\n    expect(total).toBeGreaterThan(2);", "");
+    const extra = "";
+    expect(
+      removals(
+        { [spec]: jestFile(`    expect.assertions(4);\n${body}`, extra) },
+        { [spec]: jestFile(`    expect.assertions(4);\n${head}`, extra) },
+      ),
+    ).toHaveLength(1);
+  });
+
+  const setupRepo = (pkg: Record<string, unknown>, files: Files) => ({
+    "package.json": JSON.stringify({ private: true, scripts: { test: "jest" }, ...pkg }),
+    ...files,
+  });
+
+  it("keeps blocking with a plain setup file", () => {
+    const before = setupRepo(
+      { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+      { "setup.js": 'process.env.READY = "1";\n', [spec]: jestFile(two) },
+    );
+    expect(removals(before, { [spec]: jestFile(one) })).toEqual([removal()]);
+  });
+
+  it.each([
+    [
+      "a setup file that extends expect",
+      { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
+      { "setup.js": "expect.extend({});\n" },
+    ],
+    [
+      "a setup file that adds equality testers",
+      { jest: { setupFiles: ["./setup.js"] } },
+      { "setup.js": "expect.addEqualityTesters([]);\n" },
+    ],
+    [
+      "a setup file that writes a global",
+      {},
+      {
+        "jest.config.js": 'module.exports = { setupFilesAfterEnv: ["./setup.js"] };\n',
+        "setup.js": "globalThis.expect = () => ({});\n",
+      },
+    ],
+    [
+      "a setup file that imports a module",
+      { jest: { setupFilesAfterEnv: ["./setup.js"] } },
+      { "setup.js": 'require("./matchers");\n', "matchers.js": "\n" },
+    ],
+    ["a package setup module", { jest: { setupFilesAfterEnv: ["jest-extended/all"] } }, {}],
+    ["a missing setup file", { jest: { setupFilesAfterEnv: ["./missing.js"] } }, {}],
+    [
+      "a computed setup list",
+      {},
+      {
+        "jest.config.js":
+          'const files = ["./setup.js"];\nmodule.exports = { setupFilesAfterEnv: files };\n',
+        "setup.js": "\n",
+      },
+    ],
+    ["a preset", { jest: { preset: "ts-jest" } }, {}],
+    [
+      "a config that imports a local module",
+      {},
+      {
+        "vitest.config.mjs": 'import base from "./base.mjs";\nexport default base;\n',
+        "base.mjs": "export default {};\n",
+      },
+    ],
+    ["a mocharc require", {}, { ".mocharc.yml": "require: ./setup.js\n", "setup.js": "\n" }],
+    [
+      "a runner script with --setupFiles",
+      { scripts: { test: "jest --setupFilesAfterEnv ./setup.js" } },
+      { "setup.js": "\n" },
+    ],
+  ])("refuses %s", (_name, pkg, files) => {
+    const before = setupRepo(pkg, { ...files, [spec]: jestFile(two) });
+    expect(removals(before, { [spec]: jestFile(one) })).toEqual([]);
+  });
+
+  it("refuses read-only global uses too (allowlist rule 2)", () => {
     const line =
       "globalThis.console.log(typeof globalThis.expect, (globalThis as any)?.process?.env);";
-    expect(removals(...double(line))).toHaveLength(1);
+    expect(removals(...double(line))).toEqual([]);
   });
 
   it.each([
