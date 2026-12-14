@@ -87,6 +87,7 @@ function check(project: ReturnType<typeof fixture>, after: Files): Verdict {
 const RULE_S = expect.stringContaining(
   "Restore the assertion, or have a maintainer approve the removal by overriding the required check.",
 );
+const RULE_S_WARNING = expect.stringContaining("This is a warning and doesn't fail the check.");
 const ruleS = (verdict: Verdict) =>
   verdict.weakening.filter(
     (finding) =>
@@ -367,7 +368,10 @@ describe.skipIf(!runners.jest)("rule S blocks for sign-off on Jest", { timeout: 
       'const assert = require("node:assert/strict");\n',
       '    await assert.rejects(Promise.reject(new Error("x")));\n',
     );
-    expect(ruleS(awaited)).toEqual([]);
+    expect(ruleS(awaited)).toEqual([
+      expect.objectContaining({ severity: "warning", detail: RULE_S_WARNING }),
+    ]);
+    expect(awaited.status).toBe("pass");
   });
 
   it("refuses a custom toBeTypeOf matcher that only Vitest ships as a built-in", () => {
@@ -435,7 +439,9 @@ describe.skipIf(!runners.mocha)(
       const verdict = check(project, {
         "test/sum.test.js": mochaTest("    assert.strictEqual(sum(1, 2), 3);"),
       });
-      expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([]);
+      expect(ruleS(verdict), JSON.stringify(verdict.weakening)).toEqual([
+        expect.objectContaining({ severity: "warning", detail: RULE_S_WARNING }),
+      ]);
       expect(verdict.status).toBe("pass");
     });
 

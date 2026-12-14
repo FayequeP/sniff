@@ -25409,8 +25409,50 @@ var MATCHERS = {
   toReturn toReturnTimes toReturnWith toSatisfy toThrowError`.split(/\s+/)
   ])
 };
+var NODE_ASSERTIONS = /* @__PURE__ */ new Set([
+  "ok",
+  "equal",
+  "notEqual",
+  "deepEqual",
+  "notDeepEqual",
+  "strictEqual",
+  "notStrictEqual",
+  "deepStrictEqual",
+  "notDeepStrictEqual",
+  "partialDeepStrictEqual",
+  "throws",
+  "doesNotThrow",
+  "rejects",
+  "doesNotReject",
+  "match",
+  "doesNotMatch",
+  "ifError",
+  "fail"
+]);
+var CHAI_ASSERTIONS = new Set(
+  `fail isOk ok isNotOk notOk equal notEqual strictEqual notStrictEqual deepEqual deepStrictEqual
+  notDeepEqual isAbove isAtLeast isBelow isAtMost isTrue isNotTrue isFalse isNotFalse isNull isNotNull
+  isNaN isNotNaN exists notExists isUndefined isDefined isFunction isNotFunction isObject isNotObject
+  isArray isNotArray isString isNotString isNumber isNotNumber isFinite isBoolean isNotBoolean typeOf
+  notTypeOf instanceOf notInstanceOf include notInclude deepInclude notDeepInclude nestedInclude
+  notNestedInclude deepNestedInclude notDeepNestedInclude ownInclude notOwnInclude deepOwnInclude
+  notDeepOwnInclude match notMatch property notProperty propertyVal notPropertyVal deepPropertyVal
+  notDeepPropertyVal nestedProperty notNestedProperty nestedPropertyVal notNestedPropertyVal
+  deepNestedPropertyVal notDeepNestedPropertyVal lengthOf hasAnyKeys hasAllKeys containsAllKeys
+  doesNotHaveAnyKeys doesNotHaveAllKeys hasAnyDeepKeys hasAllDeepKeys containsAllDeepKeys
+  doesNotHaveAnyDeepKeys doesNotHaveAllDeepKeys throws throw Throw doesNotThrow operator closeTo
+  approximately sameMembers notSameMembers sameDeepMembers notSameDeepMembers sameOrderedMembers
+  notSameOrderedMembers sameDeepOrderedMembers notSameDeepOrderedMembers includeMembers
+  notIncludeMembers includeDeepMembers notIncludeDeepMembers includeOrderedMembers
+  notIncludeOrderedMembers includeDeepOrderedMembers notIncludeDeepOrderedMembers oneOf ifError
+  isExtensible isNotExtensible isSealed isNotSealed isFrozen isNotFrozen isEmpty isNotEmpty`.split(
+    /\s+/
+  )
+);
+var ASYNC_ASSERTIONS = /* @__PURE__ */ new Set(["rejects", "doesNotReject"]);
 var EXPECT_CHAIN = /* @__PURE__ */ new Set(["not", "resolves", "rejects"]);
-var EXPECT_RUNNERS = ["vitest", "jest"];
+var NODE_ASSERT = /* @__PURE__ */ new Set(["assert", "node:assert", "assert/strict", "node:assert/strict"]);
+var ALL_RUNNERS = ["vitest", "jest", "mocha"];
 var FUNCTIONS = /* @__PURE__ */ new Set([
   "FunctionDeclaration",
   "FunctionExpression",
@@ -25451,38 +25493,77 @@ function assertionCall(statement2) {
   const expression2 = awaited ? statement2.expression.argument : statement2.expression;
   if (expression2.type !== "CallExpression") return null;
   const { callee } = expression2;
-  if (callee.type !== "MemberExpression" || callee.computed || callee.property.type !== "Identifier" || !MATCHERS.vitest.has(callee.property.name))
+  if (callee.type === "Identifier")
+    return { root: callee.name, call: expression2, kind: "assert", member: null };
+  if (callee.type !== "MemberExpression" || callee.computed || callee.property.type !== "Identifier")
     return null;
-  let object = callee.object;
-  let asynchronous = false;
-  while (object.type === "MemberExpression" && !object.computed && object.property.type === "Identifier" && EXPECT_CHAIN.has(object.property.name)) {
-    if (object.property.name !== "not") asynchronous = true;
-    object = object.object;
+  const name = callee.property.name;
+  if (MATCHERS.vitest.has(name)) {
+    let object = callee.object;
+    let asynchronous = false;
+    while (object.type === "MemberExpression" && !object.computed && object.property.type === "Identifier" && EXPECT_CHAIN.has(object.property.name)) {
+      if (object.property.name !== "not") asynchronous = true;
+      object = object.object;
+    }
+    if (object.type === "CallExpression" && object.callee.type === "Identifier" && object.callee.name === "expect")
+      return asynchronous && !awaited ? null : { root: "expect", call: expression2, kind: "expect", member: name };
   }
-  if (object.type !== "CallExpression" || object.callee.type !== "Identifier" || object.callee.name !== "expect" || asynchronous && !awaited)
-    return null;
-  return { root: "expect", call: expression2, member: callee.property.name };
+  if (callee.object.type !== "Identifier") return null;
+  if (ASYNC_ASSERTIONS.has(name) && !awaited) return null;
+  return { root: callee.object.name, call: expression2, kind: "assert", member: name };
 }
 function requested(node) {
   if (node?.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral")
     return node.arguments[0].value;
   return null;
 }
+function assertBinding(module, imported2, member, callable) {
+  if (module === "chai")
+    return imported2 === "assert" && (member === null || CHAI_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
+  if (!NODE_ASSERT.has(module) || imported2 !== "module") return null;
+  return (member === null ? callable : NODE_ASSERTIONS.has(member)) ? ALL_RUNNERS : null;
+}
 function runnersFor(path, found2, base, head) {
   const binding = path.scope.getBinding(found2.root);
   const matcher = (runners) => {
-    const known = runners.filter((runner) => MATCHERS[runner].has(found2.member));
+    const known = runners.filter((runner) => found2.member && MATCHERS[runner].has(found2.member));
     return known.length > 0 ? known : null;
   };
-  if (!binding) return matcher(["jest", "vitest"]);
+  if (!binding) return found2.kind === "expect" ? matcher(["jest", "vitest"]) : null;
   if (binding.constantViolations.length > 0 || binding.scope.path.type !== "Program") return null;
   const declaration = binding.path.node;
   const parent = binding.path.parent;
-  if (binding.kind !== "module" || declaration.type !== "ImportSpecifier" || parent?.type !== "ImportDeclaration" || parent.importKind === "type" || declaration.importKind === "type" || (declaration.imported.type === "Identifier" ? declaration.imported.name : declaration.imported.value) !== "expect")
+  if (found2.kind === "expect") {
+    if (binding.kind !== "module" || declaration.type !== "ImportSpecifier" || parent?.type !== "ImportDeclaration" || parent.importKind === "type" || declaration.importKind === "type" || (declaration.imported.type === "Identifier" ? declaration.imported.name : declaration.imported.value) !== "expect")
+      return null;
+    if (parent.source.value === "@jest/globals") return matcher(["jest"]);
+    if (parent.source.value === "vitest" && base.vitest && head.vitest) return matcher(["vitest"]);
     return null;
-  if (parent.source.value === "@jest/globals") return matcher(["jest"]);
-  if (parent.source.value === "vitest" && base.vitest && head.vitest) return matcher(["vitest"]);
-  return null;
+  }
+  if (found2.root !== "assert") return null;
+  if (binding.kind === "module") {
+    if (parent?.type !== "ImportDeclaration" || parent.importKind === "type") return null;
+    const source = parent.source.value;
+    if (declaration.type === "ImportSpecifier")
+      return declaration.importKind !== "type" && declaration.imported.type === "Identifier" && declaration.imported.name === "assert" ? assertBinding(source, "assert", found2.member, true) : null;
+    if (declaration.type === "ImportDefaultSpecifier")
+      return assertBinding(source, "module", found2.member, true);
+    if (declaration.type === "ImportNamespaceSpecifier")
+      return assertBinding(source, "module", found2.member, false);
+    return null;
+  }
+  if (!["const", "let", "var"].includes(binding.kind) || declaration.type !== "VariableDeclarator" || binding.scope.getBinding("require"))
+    return null;
+  const { id, init } = declaration;
+  if (id.type === "Identifier") {
+    const module = requested(init);
+    if (module !== null) return assertBinding(module, "module", found2.member, true);
+    if (init?.type === "MemberExpression" && !init.computed && init.property.type === "Identifier" && init.property.name === "assert" && requested(init.object) === "chai")
+      return assertBinding("chai", "assert", found2.member, true);
+    return null;
+  }
+  const property = id.type === "ObjectPattern" ? id.properties[0] : void 0;
+  return id.type === "ObjectPattern" && id.properties.length === 1 && property?.type === "ObjectProperty" && property.shorthand && !property.computed && property.key.type === "Identifier" && property.key.name === "assert" && requested(init) === "chai" ? assertBinding("chai", "assert", found2.member, true) : null;
 }
 function exits(body) {
   for (const node of nodes(body, true))
@@ -25508,11 +25589,78 @@ function pureRemoval(baseBody, headBody) {
     if (!found2) return null;
     const count = [...nodes(item.node)].filter((node) => {
       if (node.type !== "CallExpression") return false;
-      return node.callee.type === "Identifier" && node.callee.name === found2.root;
+      let callee = node.callee;
+      if (found2.kind === "assert")
+        while (callee.type === "MemberExpression") callee = callee.object;
+      return callee.type === "Identifier" && callee.name === found2.root;
     }).length;
     if (count !== 1) return null;
   }
   return { removed: removed.map((item) => item.node), calls: removed.length };
+}
+var REPLACED = /* @__PURE__ */ new Set([
+  ...NODE_ASSERT,
+  "chai",
+  "expect",
+  "assert",
+  "@jest/expect",
+  "@jest/globals",
+  "vitest",
+  "@vitest/expect"
+]);
+var REPLACERS = /* @__PURE__ */ new Set([
+  "spyOn",
+  "mock",
+  "doMock",
+  "unstable_mockModule",
+  "replaceProperty",
+  "stub",
+  "replace",
+  "replaceGetter",
+  "replaceSetter",
+  "stubGlobal",
+  "defineProperty",
+  "defineProperties",
+  "assign",
+  "setPrototypeOf"
+]);
+function legacyReplaces(program3) {
+  const aliases = /* @__PURE__ */ new Set(["assert", "expect"]);
+  for (const node of nodes(program3)) {
+    if (node.type === "ImportDeclaration" && REPLACED.has(node.source.value))
+      for (const specifier of node.specifiers) aliases.add(specifier.local.name);
+    if (node.type === "VariableDeclarator") {
+      let init = node.init;
+      while (init?.type === "MemberExpression") init = init.object;
+      const module = requested(init);
+      if (module !== null && REPLACED.has(module)) {
+        for (const item of nodes(node.id)) if (item.type === "Identifier") aliases.add(item.name);
+      }
+    }
+  }
+  const touches = (node) => {
+    let root = node;
+    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
+      root = root.object;
+    if (root?.type === "Identifier") return aliases.has(root.name);
+    if (root?.type === "StringLiteral") return REPLACED.has(root.value);
+    const module = requested(root);
+    return module !== null && REPLACED.has(module);
+  };
+  for (const node of nodes(program3)) {
+    if (node.type === "AssignmentExpression" && node.left.type !== "Identifier" && touches(node.left))
+      return true;
+    if (node.type === "UnaryExpression" && node.operator === "delete" && touches(node.argument))
+      return true;
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
+    const { callee } = node;
+    const name = callee.type === "Identifier" ? callee.name : (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
+    if (name === "extend" && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && callee.object.type === "Identifier" && callee.object.name === "expect")
+      return true;
+    if (name !== null && REPLACERS.has(name) && touches(node.arguments[0]))
+      return true;
+  }
+  return false;
 }
 var EXPECT_MODULES = /* @__PURE__ */ new Set([
   "@jest/globals",
@@ -25522,7 +25670,7 @@ var EXPECT_MODULES = /* @__PURE__ */ new Set([
   "@vitest/expect",
   "chai"
 ]);
-var REPLACERS = /* @__PURE__ */ new Set([
+var STRICT_REPLACERS = /* @__PURE__ */ new Set([
   "spyOn",
   "mock",
   "doMock",
@@ -25610,14 +25758,14 @@ function plain(program3) {
   }
   return true;
 }
-function replaces(program3) {
+function strictReplaces(program3) {
   if (!plain(program3)) return true;
   for (const node of nodes(program3)) {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") continue;
     const { callee } = node;
     const name = callee.type === "Identifier" ? callee.name : (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
     const [target] = node.arguments;
-    if (name !== null && REPLACERS.has(name) && target?.type === "StringLiteral" && EXPECT_MODULES.has(target.value))
+    if (name !== null && STRICT_REPLACERS.has(name) && target?.type === "StringLiteral" && EXPECT_MODULES.has(target.value))
       return true;
   }
   return false;
@@ -25726,7 +25874,7 @@ function runnerSetupFiles(name, source) {
 }
 function plainSetup(source, path) {
   const program3 = parseModule(source, path);
-  if (!program3 || !plain(program3) || replaces(program3)) return false;
+  if (!program3 || strictReplaces(program3)) return false;
   for (const node of nodes(program3)) {
     if (node.type === "ImportExpression") return false;
     const module = imported(node);
@@ -25735,7 +25883,9 @@ function plainSetup(source, path) {
   return true;
 }
 function removedAssertions(base, head) {
-  if (replaces(base.program) || replaces(head.program)) return null;
+  const legacy = !legacyReplaces(base.program) && !legacyReplaces(head.program);
+  const strict = !strictReplaces(base.program) && !strictReplaces(head.program);
+  if (!legacy && !strict) return null;
   const before = outside(base);
   const after = outside(head);
   if (!before || !after || before.bodies.length !== after.bodies.length || before.shape !== after.shape)
@@ -25760,17 +25910,20 @@ function removedAssertions(base, head) {
   });
   const result = /* @__PURE__ */ new Map();
   for (const candidate of candidates) {
-    let allowed = EXPECT_RUNNERS;
+    let allowed = ALL_RUNNERS;
     for (const node of candidate.removed) {
       const found2 = runners.get(node);
       if (!found2) return null;
       allowed = allowed.filter((runner) => found2.includes(runner));
     }
     if (allowed.length === 0) return null;
+    const blocking = strict && candidate.removed.every((node) => assertionCall(node)?.kind === "expect");
+    if (!legacy && !blocking) continue;
     result.set(candidate.headBody, {
       baseBody: candidate.baseBody,
       removed: candidate.calls,
       runners: allowed,
+      blocking,
       statements: candidate.removed.map((node) => ({
         line: node.loc?.start.line ?? 0,
         start: node.start ?? 0,
@@ -25877,7 +26030,7 @@ var SKIPPED_KEYS = /* @__PURE__ */ new Set([
   "innerComments"
 ]);
 var RUNNERS = /* @__PURE__ */ new Set(["vitest", "@jest/globals", "node:test", "bun:test", "mocha"]);
-var NODE_ASSERT = /* @__PURE__ */ new Set(["assert", "assert/strict", "node:assert", "node:assert/strict"]);
+var NODE_ASSERT2 = /* @__PURE__ */ new Set(["assert", "assert/strict", "node:assert", "node:assert/strict"]);
 var NODE_ASSERT_FUNCTIONS = /* @__PURE__ */ new Set([
   "ok",
   "equal",
@@ -26435,8 +26588,8 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   const setupPlain = () => {
     for (const path of snapshotPaths("head")) {
       const name = posix.basename(path);
-      if (!RUNNER_CONFIG.test(name)) continue;
       if (/(?:^|\/)node_modules\//.test(path)) return false;
+      if (!RUNNER_CONFIG.test(name)) continue;
       const source = readSource(path, "head");
       const entries = source === null ? null : runnerSetupFiles(name, source);
       if (entries === null) return false;
@@ -26473,8 +26626,10 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   );
   budget?.check();
   if (losses && provenLosses) losses.push(...provenLosses);
-  if (removals && diff.changedPaths.length > 0 && found2.every((proof) => proof.baseFile === proof.file) && diff.changedPaths.every((path) => found2.some((proof) => proof.file === path)) && setupPlain())
-    removals.push(...found2);
+  if (removals && diff.changedPaths.length > 0 && found2.every((proof) => proof.baseFile === proof.file) && diff.changedPaths.every((path) => found2.some((proof) => proof.file === path))) {
+    const clear2 = found2.every((proof) => proof.advisory) || setupPlain();
+    removals.push(...found2.map((proof) => clear2 ? proof : { ...proof, advisory: true }));
+  }
   return findings;
 }
 function isLocalSpecifier(specifier) {
@@ -27068,6 +27223,7 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
               ...proof,
               removed: found2.removed,
               runners: found2.runners,
+              ...found2.blocking ? {} : { advisory: true },
               lines: found2.statements.map(({ line, start, end }) => {
                 const text = sides.source.slice(start, end).replace(/\s+/g, " ");
                 return { line, text: text.length > 120 ? `${text.slice(0, 119)}\u2026` : text };
@@ -27868,7 +28024,7 @@ function hasModuleDependency(node, staticImports = true, external, excluded) {
 function inertAssertionModule(program3) {
   if (program3.type !== "Program") return false;
   const value = (node) => Boolean(
-    node && (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" || staticValue(node) !== null || node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral" && NODE_ASSERT.has(node.arguments[0].value))
+    node && (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" || staticValue(node) !== null || node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length === 1 && node.arguments[0]?.type === "StringLiteral" && NODE_ASSERT2.has(node.arguments[0].value))
   );
   const declaration = (node) => {
     if (node.type === "FunctionDeclaration")
@@ -27880,10 +28036,10 @@ function inertAssertionModule(program3) {
     );
   };
   return program3.body.every((statement2) => {
-    if (statement2.type === "ImportDeclaration") return NODE_ASSERT.has(statement2.source.value);
-    if (statement2.type === "ExportAllDeclaration") return NODE_ASSERT.has(statement2.source.value);
+    if (statement2.type === "ImportDeclaration") return NODE_ASSERT2.has(statement2.source.value);
+    if (statement2.type === "ExportAllDeclaration") return NODE_ASSERT2.has(statement2.source.value);
     if (statement2.type === "ExportNamedDeclaration") {
-      if (statement2.source) return NODE_ASSERT.has(statement2.source.value);
+      if (statement2.source) return NODE_ASSERT2.has(statement2.source.value);
       return statement2.declaration ? declaration(statement2.declaration) : true;
     }
     if (statement2.type === "ExportDefaultDeclaration") {
@@ -28090,7 +28246,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         const imported2 = specifier.type === "ImportSpecifier" ? specifier.imported : null;
         const name = imported2?.type === "Identifier" ? imported2.name : imported2?.value;
         const exported = specifier.type === "ImportDefaultSpecifier" ? "default" : name;
-        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT.has(node.source.value)) {
+        if (!RUNNERS.has(node.source.value) && !NODE_ASSERT2.has(node.source.value)) {
           importedHelpers.set(
             specifier.local.name,
             JSON.stringify([local?.path ?? node.source.value, exported ?? "*"])
@@ -28323,7 +28479,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         if (name === "expect") bindings.expect.add(specifier.local.name);
         if (name === "assert") bindings.assert.add(specifier.local.name);
       }
-    } else if (node.type === "ImportDeclaration" && NODE_ASSERT.has(node.source.value)) {
+    } else if (node.type === "ImportDeclaration" && NODE_ASSERT2.has(node.source.value)) {
       for (const specifier of node.specifiers) {
         if (specifier.type !== "ImportSpecifier") {
           bindings.assert.add(specifier.local.name);

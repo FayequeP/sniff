@@ -305,6 +305,15 @@ export function compareCensus(
           const lines = removed.lines
             .map(({ line, text }) => `line ${line} \`${text}\``)
             .join(", ");
+          if (exact && removed.advisory === true)
+            return {
+              severity: "warning" as const,
+              detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
+                counted
+                  ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
+                  : ""
+              } This is a warning and doesn't fail the check.`,
+            };
           return exact
             ? {
                 severity: "error" as const,

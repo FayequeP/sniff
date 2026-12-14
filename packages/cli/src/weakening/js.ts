@@ -997,8 +997,8 @@ export function jsWeakening(
   const setupPlain = (): boolean => {
     for (const path of snapshotPaths("head")) {
       const name = posix.basename(path);
-      if (!RUNNER_CONFIG.test(name)) continue;
       if (/(?:^|\/)node_modules\//.test(path)) return false;
+      if (!RUNNER_CONFIG.test(name)) continue;
       const source = readSource(path, "head");
       const entries = source === null ? null : runnerSetupFiles(name, source);
       if (entries === null) return false;
@@ -1046,10 +1046,11 @@ export function jsWeakening(
     removals &&
     diff.changedPaths.length > 0 &&
     found.every((proof) => proof.baseFile === proof.file) &&
-    diff.changedPaths.every((path) => found.some((proof) => proof.file === path)) &&
-    setupPlain()
-  )
-    removals.push(...found);
+    diff.changedPaths.every((path) => found.some((proof) => proof.file === path))
+  ) {
+    const clear = found.every((proof) => proof.advisory) || setupPlain();
+    removals.push(...found.map((proof) => (clear ? proof : { ...proof, advisory: true })));
+  }
   return findings;
 }
 
@@ -1931,6 +1932,7 @@ export function analyzeJsTests(
               ...proof,
               removed: found.removed,
               runners: found.runners,
+              ...(found.blocking ? {} : { advisory: true }),
               lines: found.statements.map(({ line, start, end }) => {
                 const text = sides.source.slice(start, end).replace(/\s+/g, " ");
                 return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };

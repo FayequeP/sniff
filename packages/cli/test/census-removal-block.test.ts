@@ -55,7 +55,11 @@ function removals(
   after: Files,
   identity?: { base: Record<string, boolean>; head: Record<string, boolean> },
 ) {
-  return analyze(before, after, identity).proofs;
+  return analyze(before, after, identity).proofs.filter((proof) => !proof.advisory);
+}
+
+function advisories(before: Files, after: Files) {
+  return analyze(before, after).proofs.filter((proof) => proof.advisory);
 }
 
 const removal = (overrides: Partial<AssertionRemovalProof> = {}) =>
@@ -124,6 +128,9 @@ describe("rule S: syntactic assertion removal", () => {
     );
     const after = jestFile("    const total = sum(1, 2);\n    expect(total).toBe(3);", extra);
     expect(removals({ [spec]: before }, { [spec]: after })).toEqual([]);
+    expect(advisories({ [spec]: before }, { [spec]: after })).toEqual([
+      removal({ runners: ["vitest", "jest", "mocha"], advisory: true }),
+    ]);
   });
 
   it.each([
@@ -599,6 +606,27 @@ describe("round-1 false-block regressions", () => {
     ...files,
   });
 
+  it.each([
+    ["a preset", { jest: { preset: "jest-preset-angular" } }, {}],
+    ["an opaque --config script", { scripts: { test: "jest --config jest.ci.js" } }, {}],
+    [
+      "a non-literal vitest config",
+      {},
+      { "vitest.config.mjs": "const config = { test: {} };\nexport default config;\n" },
+    ],
+  ])("keeps the 1.x rule S warning when the allowlist refuses %s", (_name, pkg, files) => {
+    const before = setupRepo(pkg, { ...files, [spec]: jestFile(two) });
+    expect(removals(before, { [spec]: jestFile(one) })).toEqual([]);
+    expect(advisories(before, { [spec]: jestFile(one) })).toEqual([removal({ advisory: true })]);
+  });
+
+  it("keeps the 1.x rule S warning when the test file mentions globalThis", () => {
+    const extra = "const host = typeof globalThis;\n";
+    const files = [{ [spec]: jestFile(two, extra) }, { [spec]: jestFile(one, extra) }] as const;
+    expect(removals(...files)).toEqual([]);
+    expect(advisories(...files)).toEqual([removal({ advisory: true })]);
+  });
+
   it("keeps blocking with a plain setup file", () => {
     const before = setupRepo(
       { jest: { setupFilesAfterEnv: ["<rootDir>/setup.js"] } },
@@ -642,7 +670,7 @@ describe("round-1 false-block regressions", () => {
         "setup.js": "\n",
       },
     ],
-    ["a preset", { jest: { preset: "ts-jest" } }, {}],
+    ["a non-ts-jest preset", { jest: { preset: "jest-preset-angular" } }, {}],
     [
       "a config that imports a local module",
       {},
@@ -767,6 +795,26 @@ describe("runtime identity and the count veto", () => {
       ]);
     },
   );
+
+  it("reports an advisory proof with the 1.x rule S warning", () => {
+    const advisory = { ...proof, advisory: true };
+    expect(compare(test(), test(), [advisory])).toEqual([
+      expect.objectContaining({
+        rule: "assertions_removed",
+        severity: "warning",
+        detail:
+          "1 assertion removed from a test that passed before and after (base line 6 `expect(total).toBeGreaterThan(2);`). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies. This is a warning and doesn't fail the check.",
+      }),
+    ]);
+    expect(compare(test({ assertions: 3 }), test({ assertions: 2 }), [advisory])).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        detail: expect.stringContaining(
+          "Executed assertions fell from 3 to 2. This is a warning and doesn't fail the check.",
+        ),
+      }),
+    ]);
+  });
 
   it("drops a malformed proof quietly and keeps the 1.0 finding", () => {
     const malformed = { ...proof, lines: undefined } as unknown as AssertionRemovalProof;

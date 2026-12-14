@@ -32,7 +32,7 @@ import {
   compoundFindings,
   jsWeakening,
   scanCensusFacts
-} from "./chunk-BF4BU3DG.js";
+} from "./chunk-HUAYNCUV.js";
 import {
   parse,
   parseExpression
@@ -237,6 +237,11 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
           const exact = !counted || before.assertions - after.assertions === removed.removed;
           const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
           const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
+          if (exact && removed.advisory === true)
+            return {
+              severity: "warning",
+              detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.`
+            };
           return exact ? {
             severity: "error",
             detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} Restore the assertion, or have a maintainer approve the removal by overriding the required check.`
