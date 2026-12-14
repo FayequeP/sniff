@@ -25652,7 +25652,7 @@ function asserterModule(module) {
 }
 function plain(program3) {
   const expects = /* @__PURE__ */ new Set(["expect"]);
-  const asserts = /* @__PURE__ */ new Set(["assert"]);
+  const asserts = /* @__PURE__ */ new Set();
   const declared = /* @__PURE__ */ new Set();
   const all = [...parented(program3)];
   const parents = new Map(all.map(({ node, parent }) => [node, parent]));
@@ -25671,10 +25671,14 @@ function plain(program3) {
       let init = node.init;
       while (init?.type === "MemberExpression") init = init.object;
       const module = requested(init);
+      const statement2 = parents.get(node);
+      const scope2 = statement2 ? parents.get(statement2) : void 0;
+      const topLevel = scope2?.type === "Program" || scope2?.type === "ExportNamedDeclaration";
       if (module !== null && REPLACED.has(module))
         for (const item of nodes(node.id)) {
           declared.add(item);
-          if (item.type === "Identifier" && asserterModule(module)) asserts.add(item.name);
+          if (item.type === "Identifier" && topLevel && asserterModule(module))
+            asserts.add(item.name);
         }
     }
   }

@@ -434,6 +434,18 @@ describe("round-1 false-block regressions", () => {
     ).toEqual([]);
   });
 
+  it.each([
+    "const { assert } = require('chai'); const check = assert.equal; check(1, 1);",
+    "const { assert } = require('chai'); assert['equal'](1, 1);",
+    "const m = require('chai'); const key = 'assert'; m[key].equal(1, 1);",
+    "const { assert } = await import('chai'); assert(true);",
+  ])("keeps blocking beside a sibling test's local Chai binding: %s", (body) => {
+    const owner = `test("external", async () => { ${body} });\n`;
+    expect(removals({ [spec]: jestFile(two) + owner }, { [spec]: jestFile(one) + owner })).toEqual([
+      removal(),
+    ]);
+  });
+
   it("keeps blocking with asymmetric matchers and expect.assertions", () => {
     const body = `${two}\n    expect({ total }).toEqual({ total: expect.any(Number) });\n    expect(total).not.toEqual(expect.not.stringContaining("x"));`;
     const head = body.replace("\n    expect(total).toBeGreaterThan(2);", "");

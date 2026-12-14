@@ -387,7 +387,7 @@ function asserterModule(module: string | null): boolean {
 
 function plain(program: Node): boolean {
   const expects = new Set(["expect"]);
-  const asserts = new Set(["assert"]);
+  const asserts = new Set<string>();
   const declared = new Set<Node>();
   const all = [...parented(program)];
   const parents = new Map(all.map(({ node, parent }) => [node, parent]));
@@ -411,10 +411,14 @@ function plain(program: Node): boolean {
       let init: Node | null | undefined = node.init;
       while (init?.type === "MemberExpression") init = init.object;
       const module = requested(init);
+      const statement = parents.get(node);
+      const scope = statement ? parents.get(statement) : undefined;
+      const topLevel = scope?.type === "Program" || scope?.type === "ExportNamedDeclaration";
       if (module !== null && REPLACED.has(module))
         for (const item of nodes(node.id)) {
           declared.add(item);
-          if (item.type === "Identifier" && asserterModule(module)) asserts.add(item.name);
+          if (item.type === "Identifier" && topLevel && asserterModule(module))
+            asserts.add(item.name);
         }
     }
   }
