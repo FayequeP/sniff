@@ -25085,12 +25085,11 @@ function references(node) {
 function assertionCalls(node) {
   let count = 0;
   walk(node, (current) => {
-    if (current.type !== "CallExpression") return;
-    const callee = current.callee;
-    if (callee.type === "Identifier" && (callee.name === "expect" || callee.name === "assert"))
-      count++;
-    else if (callee.type === "MemberExpression" && callee.object.type === "Identifier" && callee.object.name === "assert")
-      count++;
+    if (current.type !== "CallExpression" && current.type !== "OptionalCallExpression") return;
+    let root = current.callee;
+    while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
+      root = root.object;
+    if (root.type === "Identifier" && (root.name === "expect" || root.name === "assert")) count++;
   });
   return count;
 }
@@ -25133,20 +25132,68 @@ function simpleDeclaration(statement2) {
   if (declarator?.id.type !== "Identifier" || !declarator.init) return null;
   return { name: declarator.id.name, init: declarator.init };
 }
+function scopeNames(fn) {
+  const names2 = /* @__PURE__ */ new Set();
+  const pattern = (target) => patternNames(target, (name) => names2.add(name));
+  for (const param of fn.params) pattern(param);
+  const visit = (node) => {
+    if (node.type === "VariableDeclarator") pattern(node.id);
+    if ((node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id)
+      names2.add(node.id.name);
+    if (node.type === "CatchClause") pattern(node.param);
+    for (const child of children(node)) if (!isFunction5(child)) visit(child);
+  };
+  const body = fn.body;
+  if (!isFunction5(body)) visit(body);
+  return names2;
+}
+var summaries = /* @__PURE__ */ new WeakMap();
+function summarize(program3) {
+  const cached = summaries.get(program3);
+  if (cached) return cached;
+  const parents = /* @__PURE__ */ new Map();
+  const hooks2 = [];
+  walk(program3, (node, parent) => {
+    parents.set(node, parent);
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee;
+    const name = callee.type === "Identifier" ? callee.name : callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
+    if (name && HOOKS.has(name) && node.arguments[0]) hooks2.push(node.arguments[0]);
+  });
+  const topFunctions = /* @__PURE__ */ new Map();
+  if (program3.type === "File" || program3.type === "Program") {
+    const top = program3.type === "File" ? program3.program.body : program3.body;
+    for (const statement2 of top) {
+      const inner = statement2.type === "ExportNamedDeclaration" && statement2.declaration ? statement2.declaration : statement2;
+      if (inner.type === "FunctionDeclaration" && inner.id) topFunctions.set(inner.id.name, inner);
+      const declaration = simpleDeclaration(inner);
+      if (declaration && (declaration.init.type === "ArrowFunctionExpression" || declaration.init.type === "FunctionExpression"))
+        topFunctions.set(declaration.name, declaration.init);
+    }
+  }
+  const summary = { parents, topFunctions, hooks: hooks2, scopes: /* @__PURE__ */ new Map() };
+  summaries.set(program3, summary);
+  return summary;
+}
+var MAX_COMPOUND_SITES = 8;
+function patternNames(target, add) {
+  if (!target) return;
+  if (target.type === "Identifier") add(target.name);
+  else if (target.type === "ObjectPattern")
+    for (const property of target.properties)
+      patternNames(
+        property.type === "RestElement" ? property.argument : property.value,
+        add
+      );
+  else if (target.type === "ArrayPattern")
+    for (const element of target.elements) patternNames(element, add);
+  else if (target.type === "AssignmentPattern") patternNames(target.left, add);
+  else if (target.type === "RestElement") patternNames(target.argument, add);
+}
 function boundNames(node) {
   const bound = /* @__PURE__ */ new Map();
   const add = (name) => bound.set(name, (bound.get(name) ?? 0) + 1);
-  const pattern = (target) => {
-    if (!target) return;
-    if (target.type === "Identifier") add(target.name);
-    else if (target.type === "ObjectPattern")
-      for (const property of target.properties)
-        pattern(property.type === "RestElement" ? property.argument : property.value);
-    else if (target.type === "ArrayPattern")
-      for (const element of target.elements) pattern(element);
-    else if (target.type === "AssignmentPattern") pattern(target.left);
-    else if (target.type === "RestElement") pattern(target.argument);
-  };
+  const pattern = (target) => patternNames(target, add);
   walk(node, (current) => {
     if (current.type === "VariableDeclarator") pattern(current.id);
     else if (current.type === "FunctionDeclaration" || current.type === "ClassDeclaration") {
@@ -25176,7 +25223,7 @@ function assigned(node, names2) {
 function compoundCandidate(program3, callback, sites) {
   const empty = { paired: [], isolated: [] };
   const body = callback.body;
-  if (body?.type !== "BlockStatement" || callback.params.length > 0)
+  if (sites.length < 1 || sites.length > MAX_COMPOUND_SITES || body?.type !== "BlockStatement" || callback.params.length > 0)
     return empty;
   const statements2 = body.body;
   const declarations = /* @__PURE__ */ new Map();
@@ -25185,41 +25232,28 @@ function compoundCandidate(program3, callback, sites) {
     if (declaration) declarations.set(declaration.name, { statement: statement2, init: declaration.init });
   }
   const bound = boundNames(body);
-  const ancestors = [];
-  const parents = /* @__PURE__ */ new Map();
-  walk(program3, (node, parent) => parents.set(node, parent));
-  for (let node = parents.get(callback) ?? null; node; node = parents.get(node) ?? null)
-    ancestors.push(node);
+  const { parents, topFunctions, hooks: hooks2, scopes } = summarize(program3);
   const outer = /* @__PURE__ */ new Set();
-  for (const node of ancestors) {
+  for (let node = parents.get(callback) ?? null; node; node = parents.get(node) ?? null) {
     if (!isFunction5(node)) continue;
-    for (const name of boundNames(node).keys()) outer.add(name);
-  }
-  const topFunctions = /* @__PURE__ */ new Map();
-  if (program3.type === "File" || program3.type === "Program") {
-    const top = program3.type === "File" ? program3.program.body : program3.body;
-    for (const statement2 of top) {
-      const inner = statement2.type === "ExportNamedDeclaration" && statement2.declaration ? statement2.declaration : statement2;
-      if (inner.type === "FunctionDeclaration" && inner.id) topFunctions.set(inner.id.name, inner);
-      const declaration = simpleDeclaration(inner);
-      if (declaration && (declaration.init.type === "ArrowFunctionExpression" || declaration.init.type === "FunctionExpression"))
-        topFunctions.set(declaration.name, declaration.init);
+    let names2 = scopes.get(node);
+    if (!names2) {
+      names2 = scopeNames(node);
+      scopes.set(node, names2);
     }
+    for (const name of names2) outer.add(name);
   }
-  const hooks2 = [];
-  walk(program3, (node) => {
-    if (node.type !== "CallExpression") return;
-    const callee = node.callee;
-    const name = callee.type === "Identifier" ? callee.name : callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
-    if (name && HOOKS.has(name) && node.arguments[0]) hooks2.push(node.arguments[0]);
-  });
+  const facts = new Map(
+    statements2.map((statement2) => [
+      statement2,
+      new Set(jsLooseningFacts(statement2).map((fact) => JSON.stringify(fact)))
+    ])
+  );
   const located = sites.flatMap((site) => {
     const subject = subjectRoot(site.subject);
     if (!subject) return [];
     const key = JSON.stringify(site.added);
-    const holders = statements2.filter(
-      (statement3) => jsLooseningFacts(statement3).some((fact) => JSON.stringify(fact) === key)
-    );
+    const holders = statements2.filter((statement3) => facts.get(statement3)?.has(key));
     if (holders.length !== 1) return [];
     const statement2 = holders[0];
     if (statement2.type !== "ExpressionStatement" || assertionCalls(statement2) !== 1) return [];
@@ -25260,10 +25294,10 @@ function compoundCandidate(program3, callback, sites) {
   );
   const isolatedFrom = (entry, extra) => {
     const exempt = /* @__PURE__ */ new Set([...entry.exempt, ...extra]);
-    const scopes = [...statements2.filter((statement2) => !exempt.has(statement2)), ...hooks2];
+    const scopes2 = [...statements2.filter((statement2) => !exempt.has(statement2)), ...hooks2];
     if (assigned(callback, entry.closure) || hooks2.some((hook) => !isFunction5(hook))) return false;
     const reached = /* @__PURE__ */ new Set();
-    const queue = [...scopes, ...exempt];
+    const queue = [...scopes2, ...exempt];
     while (queue.length) {
       const node = queue.pop();
       walk(node, (current) => {
@@ -25275,7 +25309,7 @@ function compoundCandidate(program3, callback, sites) {
         }
       });
     }
-    const checked = [...scopes, ...reached];
+    const checked = [...scopes2, ...reached];
     for (const node of checked) {
       if ([...references(node)].some((name) => entry.closure.has(name))) return false;
       let unseen = false;
@@ -25590,9 +25624,13 @@ var REPLACERS = /* @__PURE__ */ new Set([
   "assign",
   "setPrototypeOf"
 ]);
+var GLOBALS = /* @__PURE__ */ new Set(["globalThis", "global", "window", "self"]);
+var ENTRIES = /* @__PURE__ */ new Set(["expect", "assert"]);
 function replaces(program3) {
   const aliases = /* @__PURE__ */ new Set(["assert", "expect"]);
   for (const node of nodes(program3)) {
+    if (node.type === "AssignmentExpression" && node.left.type === "Identifier" && ENTRIES.has(node.left.name))
+      return true;
     if (node.type === "ImportDeclaration" && REPLACED.has(node.source.value))
       for (const specifier of node.specifiers) aliases.add(specifier.local.name);
     if (node.type === "VariableDeclarator") {
@@ -25606,8 +25644,13 @@ function replaces(program3) {
   }
   const touches = (node) => {
     let root = node;
-    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
+    let entry;
+    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression") {
+      entry = root.property;
       root = root.object;
+    }
+    if (root?.type === "Identifier" && GLOBALS.has(root.name))
+      return entry?.type === "Identifier" && ENTRIES.has(entry.name) || entry?.type === "StringLiteral" && ENTRIES.has(entry.value);
     if (root?.type === "Identifier") return aliases.has(root.name);
     if (root?.type === "StringLiteral") return REPLACED.has(root.value);
     const module = requested(root);
@@ -25624,6 +25667,9 @@ function replaces(program3) {
     if (name === "extend" && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") && callee.object.type === "Identifier" && callee.object.name === "expect")
       return true;
     if (name !== null && REPLACERS.has(name) && touches(node.arguments[0]))
+      return true;
+    const [target, key] = node.arguments;
+    if (name !== null && REPLACERS.has(name) && target?.type === "Identifier" && GLOBALS.has(target.name) && (key?.type !== "StringLiteral" || ENTRIES.has(key.value)))
       return true;
   }
   return false;

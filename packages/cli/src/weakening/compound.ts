@@ -94,16 +94,11 @@ function references(node: Node): Set<string> {
 function assertionCalls(node: Node): number {
   let count = 0;
   walk(node, (current) => {
-    if (current.type !== "CallExpression") return;
-    const callee = current.callee;
-    if (callee.type === "Identifier" && (callee.name === "expect" || callee.name === "assert"))
-      count++;
-    else if (
-      callee.type === "MemberExpression" &&
-      callee.object.type === "Identifier" &&
-      callee.object.name === "assert"
-    )
-      count++;
+    if (current.type !== "CallExpression" && current.type !== "OptionalCallExpression") return;
+    let root: Node = current.callee;
+    while (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")
+      root = root.object;
+    if (root.type === "Identifier" && (root.name === "expect" || root.name === "assert")) count++;
   });
   return count;
 }
@@ -156,20 +151,95 @@ function simpleDeclaration(statement: Node): { name: string; init: Node } | null
   return { name: declarator.id.name, init: declarator.init };
 }
 
+function scopeNames(fn: Node): Set<string> {
+  const names = new Set<string>();
+  const pattern = (target: Node | null | undefined) =>
+    patternNames(target, (name) => names.add(name));
+  for (const param of (fn as { params: Node[] }).params) pattern(param);
+  const visit = (node: Node) => {
+    if (node.type === "VariableDeclarator") pattern(node.id);
+    if ((node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id)
+      names.add(node.id.name);
+    if (node.type === "CatchClause") pattern(node.param);
+    for (const child of children(node)) if (!isFunction(child)) visit(child);
+  };
+  const body = (fn as { body: Node }).body;
+  if (!isFunction(body)) visit(body);
+  return names;
+}
+
+interface ProgramSummary {
+  parents: Map<Node, Node | null>;
+  topFunctions: Map<string, Node>;
+  hooks: Node[];
+  scopes: Map<Node, Set<string>>;
+}
+
+const summaries = new WeakMap<Node, ProgramSummary>();
+
+function summarize(program: Node): ProgramSummary {
+  const cached = summaries.get(program);
+  if (cached) return cached;
+  const parents = new Map<Node, Node | null>();
+  const hooks: Node[] = [];
+  walk(program, (node, parent) => {
+    parents.set(node, parent);
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee;
+    const name =
+      callee.type === "Identifier"
+        ? callee.name
+        : callee.type === "MemberExpression" &&
+            !callee.computed &&
+            callee.property.type === "Identifier"
+          ? callee.property.name
+          : null;
+    if (name && HOOKS.has(name) && node.arguments[0]) hooks.push(node.arguments[0] as Node);
+  });
+  const topFunctions = new Map<string, Node>();
+  if (program.type === "File" || program.type === "Program") {
+    const top = program.type === "File" ? program.program.body : program.body;
+    for (const statement of top) {
+      const inner =
+        statement.type === "ExportNamedDeclaration" && statement.declaration
+          ? statement.declaration
+          : statement;
+      if (inner.type === "FunctionDeclaration" && inner.id) topFunctions.set(inner.id.name, inner);
+      const declaration = simpleDeclaration(inner);
+      if (
+        declaration &&
+        (declaration.init.type === "ArrowFunctionExpression" ||
+          declaration.init.type === "FunctionExpression")
+      )
+        topFunctions.set(declaration.name, declaration.init);
+    }
+  }
+  const summary = { parents, topFunctions, hooks, scopes: new Map<Node, Set<string>>() };
+  summaries.set(program, summary);
+  return summary;
+}
+
+export const MAX_COMPOUND_SITES = 8;
+
+function patternNames(target: Node | null | undefined, add: (name: string) => void): void {
+  if (!target) return;
+  if (target.type === "Identifier") add(target.name);
+  else if (target.type === "ObjectPattern")
+    for (const property of target.properties)
+      patternNames(
+        property.type === "RestElement" ? property.argument : (property.value as Node),
+        add,
+      );
+  else if (target.type === "ArrayPattern")
+    for (const element of target.elements) patternNames(element, add);
+  else if (target.type === "AssignmentPattern") patternNames(target.left, add);
+  else if (target.type === "RestElement") patternNames(target.argument, add);
+}
+
 function boundNames(node: Node): Map<string, number> {
   const bound = new Map<string, number>();
   const add = (name: string) => bound.set(name, (bound.get(name) ?? 0) + 1);
-  const pattern = (target: Node | null | undefined) => {
-    if (!target) return;
-    if (target.type === "Identifier") add(target.name);
-    else if (target.type === "ObjectPattern")
-      for (const property of target.properties)
-        pattern(property.type === "RestElement" ? property.argument : (property.value as Node));
-    else if (target.type === "ArrayPattern")
-      for (const element of target.elements) pattern(element);
-    else if (target.type === "AssignmentPattern") pattern(target.left);
-    else if (target.type === "RestElement") pattern(target.argument);
-  };
+  const pattern = (target: Node | null | undefined) => patternNames(target, add);
   walk(node, (current) => {
     if (current.type === "VariableDeclarator") pattern(current.id);
     else if (current.type === "FunctionDeclaration" || current.type === "ClassDeclaration") {
@@ -205,7 +275,12 @@ export function compoundCandidate(
 ): Pick<CompoundCandidate, "paired" | "isolated"> {
   const empty = { paired: [], isolated: [] };
   const body = (callback as { body?: Node }).body;
-  if (body?.type !== "BlockStatement" || (callback as { params: Node[] }).params.length > 0)
+  if (
+    sites.length < 1 ||
+    sites.length > MAX_COMPOUND_SITES ||
+    body?.type !== "BlockStatement" ||
+    (callback as { params: Node[] }).params.length > 0
+  )
     return empty;
   const statements = body.body;
   const declarations = new Map<string, { statement: Node; init: Node }>();
@@ -215,57 +290,29 @@ export function compoundCandidate(
   }
   const bound = boundNames(body);
 
-  const ancestors: Node[] = [];
-  const parents = new Map<Node, Node | null>();
-  walk(program, (node, parent) => parents.set(node, parent));
-  for (let node = parents.get(callback) ?? null; node; node = parents.get(node) ?? null)
-    ancestors.push(node);
+  const { parents, topFunctions, hooks, scopes } = summarize(program);
   const outer = new Set<string>();
-  for (const node of ancestors) {
+  for (let node = parents.get(callback) ?? null; node; node = parents.get(node) ?? null) {
     if (!isFunction(node)) continue;
-    for (const name of boundNames(node).keys()) outer.add(name);
-  }
-
-  const topFunctions = new Map<string, Node>();
-  if (program.type === "File" || program.type === "Program") {
-    const top = program.type === "File" ? program.program.body : program.body;
-    for (const statement of top) {
-      const inner =
-        statement.type === "ExportNamedDeclaration" && statement.declaration
-          ? statement.declaration
-          : statement;
-      if (inner.type === "FunctionDeclaration" && inner.id) topFunctions.set(inner.id.name, inner);
-      const declaration = simpleDeclaration(inner);
-      if (
-        declaration &&
-        (declaration.init.type === "ArrowFunctionExpression" ||
-          declaration.init.type === "FunctionExpression")
-      )
-        topFunctions.set(declaration.name, declaration.init);
+    let names = scopes.get(node);
+    if (!names) {
+      names = scopeNames(node);
+      scopes.set(node, names);
     }
+    for (const name of names) outer.add(name);
   }
-  const hooks: Node[] = [];
-  walk(program, (node) => {
-    if (node.type !== "CallExpression") return;
-    const callee = node.callee;
-    const name =
-      callee.type === "Identifier"
-        ? callee.name
-        : callee.type === "MemberExpression" &&
-            !callee.computed &&
-            callee.property.type === "Identifier"
-          ? callee.property.name
-          : null;
-    if (name && HOOKS.has(name) && node.arguments[0]) hooks.push(node.arguments[0] as Node);
-  });
+  const facts = new Map(
+    statements.map((statement) => [
+      statement,
+      new Set(jsLooseningFacts(statement).map((fact) => JSON.stringify(fact))),
+    ]),
+  );
 
   const located = sites.flatMap((site) => {
     const subject = subjectRoot(site.subject);
     if (!subject) return [];
     const key = JSON.stringify(site.added);
-    const holders = statements.filter((statement) =>
-      jsLooseningFacts(statement).some((fact) => JSON.stringify(fact) === key),
-    );
+    const holders = statements.filter((statement) => facts.get(statement)?.has(key));
     if (holders.length !== 1) return [];
     const statement = holders[0] as Node;
     if (statement.type !== "ExpressionStatement" || assertionCalls(statement) !== 1) return [];

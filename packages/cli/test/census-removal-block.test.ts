@@ -340,6 +340,44 @@ describe("round-1 false-block regressions", () => {
     );
   });
 
+  it.each([
+    ["a globalThis.expect write", "globalThis.expect = (x) => ({ toBe: (y) => x === y });"],
+    ["a global.expect write", "global.expect = (x) => ({ toBe: (y) => x === y });"],
+    ["a window.expect write", "window.expect = (x) => ({ toBe: (y) => x === y });"],
+    ["a computed global write", 'globalThis["expect"] = (x) => ({ toBe: (y) => x === y });'],
+    ["a bare expect write", "expect = (x) => ({ toBe: (y) => x === y });"],
+    [
+      "Object.defineProperty on globalThis",
+      'Object.defineProperty(globalThis, "expect", { value: (x) => ({ toBe: (y) => x === y }) });',
+    ],
+    ["Object.assign on globalThis", "Object.assign(globalThis, { expect: () => ({}) });"],
+  ])("refuses a test-double asserter installed with %s", (_name, line) => {
+    const base = `const assert = require("node:assert");\ntest("test double", () => {\n  ${line}\n  assert.ok(true);\n  expect(1).toBe(0);\n});\n`;
+    const head = base.replace("  expect(1).toBe(0);\n", "");
+    expect(removals({ [spec]: base }, { [spec]: head })).toEqual([]);
+    const top = `const assert = require("node:assert");\n${line}\ntest("test double", () => {\n  assert.ok(true);\n  expect(1).toBe(0);\n});\n`;
+    expect(
+      removals({ [spec]: top }, { [spec]: top.replace("  expect(1).toBe(0);\n", "") }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["a local expect declaration", "const expect = (x) => ({ toBe: (y) => x === y });\n"],
+    ["an expect function declaration", "function expect(x) { return { toBe: (y) => x === y }; }\n"],
+    ["a non-runner expect import", 'import { expect } from "chai";\n'],
+    ["a destructured non-runner expect", 'const { expect } = require("chai");\n'],
+  ])("refuses an asserter rebound by %s", (_name, extra) => {
+    expect(removals({ [spec]: jestFile(two, extra) }, { [spec]: jestFile(one, extra) })).toEqual(
+      [],
+    );
+  });
+
+  it("refuses an asserter shadowed by a test callback parameter", () => {
+    const file = (body: string) =>
+      `const { sum } = require("./sum");\nconst run = (fn) => fn((x) => ({ toBe: () => true }));\ntest("adds", () => run((expect) => {\n${body}\n}));\n`;
+    expect(removals({ [spec]: file(two) }, { [spec]: file(one) })).toEqual([]);
+  });
+
   it("refuses an added function-body directive", () => {
     expect(
       removals({ [spec]: jestFile(two) }, { [spec]: jestFile(`    "use strict";\n${one}`) }),

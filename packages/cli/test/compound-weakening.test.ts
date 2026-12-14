@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { WeakeningFinding } from "../src/verdict.js";
-import { type CompoundCandidate, compoundFindings } from "../src/weakening/compound.js";
+import {
+  type CompoundCandidate,
+  compoundFindings,
+  MAX_COMPOUND_SITES,
+} from "../src/weakening/compound.js";
 import { analyzeJsTests } from "../src/weakening/js.js";
 
 const header = 'const { f, setup } = require("./subject");\n';
@@ -102,6 +106,68 @@ describe("compound-weakening candidates (FAY-172 C1/C3 isolation)", () => {
     expect(
       candidates(file(base, hook), file(base.replace("toBe(3)", "toBeGreaterThan(2)"), hook)),
     ).toEqual([]);
+  });
+
+  it.each([
+    ["assert.strict.deepEqual", "assert.strict.deepEqual(pair, [3, 4])"],
+    ["an optional expect call", "expect?.(pair).toStrictEqual([3, 4])"],
+  ])("refuses an exempt initializer holding %s", (_, check) => {
+    const base =
+      "  const pair = f();\n  const a = pair[0];\n  const b = pair[1];\n  expect(a).toBe(3);\n  expect(b).toBe(4);";
+    const head = `  const pair = f();\n  const a = (${check}, pair[0]);\n  const b = pair[1];\n  expect(a).toBeGreaterThanOrEqual(3);\n  expect(b).toBeGreaterThanOrEqual(4);`;
+    expect(candidates(file(base), file(head))).toEqual([]);
+  });
+
+  it("keeps a candidate inside a describe block", () => {
+    const wrap = (body: string) =>
+      `${header}describe("group", () => {\n  test("t", () => {\n${body}\n  });\n});\n`;
+    expect(candidates(wrap(exact), wrap(ranged))).toEqual([
+      expect.objectContaining({
+        paired: [
+          { pattern: "range", subject: "a", line: 6 },
+          { pattern: "range", subject: "b", line: 7 },
+        ],
+      }),
+    ]);
+    const one = "  const a = f(1);\n  expect(a).toBe(3);";
+    expect(candidates(wrap(one), wrap(one.replace("toBe(3)", "toBeGreaterThan(2)")))).toEqual([
+      expect.objectContaining({ isolated: [{ pattern: "range", subject: "a", line: 5 }] }),
+    ]);
+  });
+
+  it("bounds collection by site count without changing ordinary findings", () => {
+    const sites = (count: number, matcher: string) =>
+      Array.from(
+        { length: count },
+        (_, index) =>
+          `  const a${index} = ${index} + 1;\n  expect(a${index}).${matcher}(${index + 1});`,
+      ).join("\n");
+    const run = (count: number, collect: boolean) => {
+      const out: CompoundCandidate[] = [];
+      const findings = analyzeJsTests(
+        [
+          {
+            path: "a.test.js",
+            base: file(sites(count, "toBe")),
+            head: file(sites(count, "toBeGreaterThanOrEqual")),
+          },
+        ],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        collect ? out : undefined,
+      );
+      return { findings, out };
+    };
+    const atCap = run(MAX_COMPOUND_SITES, true);
+    expect(atCap.out).toHaveLength(1);
+    expect(atCap.out[0]?.paired).toHaveLength(MAX_COMPOUND_SITES);
+    const over = run(80, true);
+    expect(over.out).toEqual([]);
+    expect(over.findings).toEqual(run(80, false).findings);
+    expect(atCap.findings).toEqual(run(MAX_COMPOUND_SITES, false).findings);
   });
 
   it("refuses a describe-scope subject ingredient", () => {

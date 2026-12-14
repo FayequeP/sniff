@@ -352,9 +352,18 @@ const REPLACERS = new Set([
   "setPrototypeOf",
 ]);
 
+const GLOBALS = new Set(["globalThis", "global", "window", "self"]);
+const ENTRIES = new Set(["expect", "assert"]);
+
 function replaces(program: Node): boolean {
   const aliases = new Set(["assert", "expect"]);
   for (const node of nodes(program)) {
+    if (
+      node.type === "AssignmentExpression" &&
+      node.left.type === "Identifier" &&
+      ENTRIES.has(node.left.name)
+    )
+      return true;
     if (node.type === "ImportDeclaration" && REPLACED.has(node.source.value))
       for (const specifier of node.specifiers) aliases.add(specifier.local.name);
     if (node.type === "VariableDeclarator") {
@@ -367,8 +376,16 @@ function replaces(program: Node): boolean {
   }
   const touches = (node: Node | undefined): boolean => {
     let root = node;
-    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression")
+    let entry: Node | undefined;
+    while (root?.type === "MemberExpression" || root?.type === "OptionalMemberExpression") {
+      entry = root.property;
       root = root.object;
+    }
+    if (root?.type === "Identifier" && GLOBALS.has(root.name))
+      return (
+        (entry?.type === "Identifier" && ENTRIES.has(entry.name)) ||
+        (entry?.type === "StringLiteral" && ENTRIES.has(entry.value))
+      );
     if (root?.type === "Identifier") return aliases.has(root.name);
     if (root?.type === "StringLiteral") return REPLACED.has(root.value);
     const module = requested(root);
@@ -401,6 +418,15 @@ function replaces(program: Node): boolean {
     )
       return true;
     if (name !== null && REPLACERS.has(name) && touches(node.arguments[0] as Node | undefined))
+      return true;
+    const [target, key] = node.arguments;
+    if (
+      name !== null &&
+      REPLACERS.has(name) &&
+      target?.type === "Identifier" &&
+      GLOBALS.has(target.name) &&
+      (key?.type !== "StringLiteral" || ENTRIES.has(key.value))
+    )
       return true;
   }
   return false;
