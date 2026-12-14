@@ -22,8 +22,9 @@ import type { Classification } from "../classify.js";
 import { type ChangedFile, type Diff, git } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "./assertion-loss.js";
+import { type CompoundCandidate, compoundCandidate } from "./compound.js";
 import { type Removal, type RemovalSide, removedAssertions } from "./js-removal.js";
-import { jsLooseningFacts, looseningPatterns } from "./loosening.js";
+import { jsLooseningFacts, looseningPatterns, looseningSites } from "./loosening.js";
 
 export interface TestFileVersions {
   path: string;
@@ -377,6 +378,7 @@ export function jsWeakening(
     head: Readonly<Record<string, boolean>>;
   },
   removals?: AssertionRemovalProof[],
+  compounds?: CompoundCandidate[],
 ): WeakeningFinding[] {
   budget?.check();
   const gitBudget = supervisedGroup ? undefined : budget;
@@ -1000,6 +1002,7 @@ export function jsWeakening(
             vitest: (path, side) => runnerIdentity?.[side][path] === true,
           }
         : undefined,
+      compounds,
     ),
     ...configFindings(diff.files),
   ].sort(
@@ -1036,6 +1039,7 @@ export function analyzeJsTests(
   readProofConfig?: ProofConfigLookup,
   losses?: AssertionLossProof[],
   removal?: RemovalOptions,
+  compounds?: CompoundCandidate[],
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const report = (
@@ -2021,6 +2025,28 @@ export function analyzeJsTests(
           if (group !== undefined) reportedTestGroups.add(key);
           report(path, "assertion_loosened", "warning", test.line, test.id, patterns.join("; "));
         }
+      }
+      if (
+        compounds &&
+        sides &&
+        previous?.callback &&
+        test.callback &&
+        previous.id === test.id &&
+        !test.virtual &&
+        !previous.virtual &&
+        !test.parameterized &&
+        !test.conditional &&
+        !isDefinitelySkipped(test)
+      ) {
+        const sites = looseningSites(
+          jsLooseningFacts(previous.callback),
+          jsLooseningFacts(test.callback),
+        );
+        const found = sites.length
+          ? compoundCandidate(sides.head.program, test.callback, sites)
+          : null;
+        if (found && (found.paired.length > 0 || found.isolated.length > 0))
+          compounds.push({ file: path, test: `${path} › ${test.id}`, line: test.line, ...found });
       }
     }
   }

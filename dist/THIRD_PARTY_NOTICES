@@ -1550,6 +1550,7 @@ Input: @sniffci/cli@1.1.1/src/render.ts
 Input: @sniffci/cli@1.1.1/src/source-titles.ts
 Input: @sniffci/cli@1.1.1/src/verdict.ts
 Input: @sniffci/cli@1.1.1/src/version.ts
+Input: @sniffci/cli@1.1.1/src/weakening/compound.ts
 Input: @sniffci/cli@1.1.1/src/weakening/js-removal.ts
 Input: @sniffci/cli@1.1.1/src/weakening/js.ts
 Input: @sniffci/cli@1.1.1/src/weakening/loosening.ts

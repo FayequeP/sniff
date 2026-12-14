@@ -62,38 +62,43 @@ function pattern(before, after, facts) {
       [before.a, before.aConst, before.b, before.bLit],
       [before.b, before.bConst, before.a, before.aLit]
     ];
-    return sides.some(
+    const side = sides.find(
       ([subject2, fixed, expected, literal2]) => !fixed && (contains(subject2, literal2, after) || memberOf(subject2, expected, after))
-    ) ? "member" : null;
+    );
+    return side ? { pattern: "member", subject: side[0] } : null;
   }
   if (before.kind === "num" && before.op === "==") {
     if (pinned(before.a, before.n, facts)) return null;
     const counted = before.a.startsWith("len:") || before.a.startsWith("calls:");
     if (after.kind === "num" && after.a === before.a && implied(before.n, after.op, after.n))
-      return !counted ? "range" : COUNT_BOUNDS.has(after.op) ? "count" : null;
+      return !counted ? { pattern: "range", subject: before.a } : COUNT_BOUNDS.has(after.op) ? { pattern: "count", subject: before.a } : null;
     if (after.kind === "truthy" && before.a.startsWith("len:") && before.n > 0 && (after.a === before.a || `len:${after.a}` === before.a))
-      return "count";
+      return { pattern: "count", subject: before.a };
     return null;
   }
   if (before.kind === "approx" && after.kind === "approx")
-    return before.a === after.a && before.b === after.b && widened(before.tol, after.tol) ? "tolerance" : null;
+    return before.a === after.a && before.b === after.b && widened(before.tol, after.tol) ? { pattern: "tolerance", subject: before.a } : null;
   if (before.kind === "asserted" && after.kind === "swallowed")
-    return before.a === after.a ? "swallow" : null;
+    return before.a === after.a ? { pattern: "swallow", subject: before.a } : null;
   return null;
 }
-function looseningPatterns(before, after) {
+function looseningSites(before, after) {
   const key = (fact) => JSON.stringify(fact);
   const beforeKeys = new Set(before.map(key));
   const afterKeys = new Set(after.map(key));
   const dropped = before.filter((fact) => !afterKeys.has(key(fact)));
   const added = after.filter((fact) => !beforeKeys.has(key(fact)));
-  const found = /* @__PURE__ */ new Set();
+  const sites = [];
   for (const old of dropped) {
     for (const next of added) {
       const match = pattern(old, next, after);
-      if (match) found.add(match);
+      if (match) sites.push({ ...match, added: next });
     }
   }
+  return sites;
+}
+function looseningPatterns(before, after) {
+  const found = new Set(looseningSites(before, after).map((site) => site.pattern));
   return Object.keys(PATTERNS).filter((name2) => found.has(name2)).map((name2) => PATTERNS[name2]);
 }
 var SKIPPED_KEYS = /* @__PURE__ */ new Set([
@@ -356,6 +361,7 @@ function jsLooseningFacts(callback) {
 }
 
 export {
+  looseningSites,
   looseningPatterns,
   jsLooseningFacts
 };

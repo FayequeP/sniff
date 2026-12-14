@@ -12,7 +12,7 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-5IPH7DGB.js";
+} from "./chunk-36BKY4Q2.js";
 import {
   matchCensusFacts,
   readCensusModule,
@@ -29,9 +29,10 @@ import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
 import {
+  compoundFindings,
   jsWeakening,
   scanCensusFacts
-} from "./chunk-RVURPMSY.js";
+} from "./chunk-UL7AINGA.js";
 import {
   parse,
   parseExpression
@@ -5391,8 +5392,9 @@ const classifications = new Map(input.classifications);
 try {
   const losses = [];
   const removals = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
-  process.stdout.write(JSON.stringify({ findings, losses, removals }));
+  const compounds = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals, compounds);
+  process.stdout.write(JSON.stringify({ findings, losses, removals, compounds }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -5404,6 +5406,7 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   const git2 = new URL("../dist/diff.js", import.meta.url);
   const losses = [];
   const removals = [];
+  const compounds = [];
   const inline = () => ({
     findings: jsWeakening(
       diff,
@@ -5413,10 +5416,12 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
       void 0,
       losses,
       runnerIdentity,
-      removals
+      removals,
+      compounds
     ),
     losses,
-    removals
+    removals,
+    compounds
   });
   if (!budget) return inline();
   let compiled = true;
@@ -5424,6 +5429,8 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
     const dependencies = [
       ["./weakening/js.ts", "../dist/weakening/js.js"],
       ["./weakening/js-removal.ts", "../dist/weakening/js-removal.js"],
+      ["./weakening/compound.ts", "../dist/weakening/compound.js"],
+      ["./weakening/loosening.ts", "../dist/weakening/loosening.js"],
       ["./diff.ts", "../dist/diff.js"],
       ["./budget.ts", "../dist/budget.js"]
     ];
@@ -5468,7 +5475,8 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   return {
     findings: result.findings,
     losses: result.losses,
-    removals: Array.isArray(result.removals) ? result.removals : []
+    removals: Array.isArray(result.removals) ? result.removals : [],
+    compounds: Array.isArray(result.compounds) ? result.compounds : []
   };
 }
 function runCheck(options2) {
@@ -5521,6 +5529,7 @@ function runCheck(options2) {
   let jsFindings = [];
   let jsLosses = [];
   let jsRemovals = [];
+  let jsCompounds = [];
   const pyLosses = [];
   let budgetError;
   let analyzerError;
@@ -5666,6 +5675,7 @@ function runCheck(options2) {
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;
       jsRemovals = javascript.removals;
+      jsCompounds = javascript.compounds;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError = error instanceof GitError ? { code: "git", message: error.message } : { code: "engine_failed", message: "JavaScript weakening analysis failed." };
@@ -5724,7 +5734,11 @@ function runCheck(options2) {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: [...uncollected, ...results.flatMap((result) => result.skipped)],
-    weakening: [...staticFindings, ...compared],
+    weakening: [
+      ...staticFindings,
+      ...compared,
+      ...compoundFindings(jsCompounds, [...jsFindings, ...compared])
+    ],
     census: census?.census,
     error: budgetError ?? analyzerError ?? (census?.error?.code === "test_failed" ? census.error : engineError ?? census?.error ?? null),
     durationMs: elapsed()

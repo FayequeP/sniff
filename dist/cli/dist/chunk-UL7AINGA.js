@@ -1,8 +1,9 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
   jsLooseningFacts,
-  looseningPatterns
-} from "./chunk-VHCEZD5P.js";
+  looseningPatterns,
+  looseningSites
+} from "./chunk-ZOTJJ5X5.js";
 import {
   parse
 } from "./chunk-L7PAYJ54.js";
@@ -74,7 +75,7 @@ var require_jsesc = __commonJS({
     var isBigInt = (value) => {
       return typeof value == "bigint";
     };
-    var isFunction5 = (value) => {
+    var isFunction6 = (value) => {
       return typeof value == "function";
     };
     var isMap = (value) => {
@@ -143,7 +144,7 @@ var require_jsesc = __commonJS({
       const useOctNumbers = options.numbers == "octal";
       const useDecNumbers = options.numbers == "decimal";
       const useHexNumbers = options.numbers == "hexadecimal";
-      if (json && argument && isFunction5(argument.toJSON)) {
+      if (json && argument && isFunction6(argument.toJSON)) {
         argument = argument.toJSON();
       }
       if (!isString(argument)) {
@@ -9401,17 +9402,17 @@ function jsxClosingElement(name) {
   validate(defs2.name, node, "name", name, 1);
   return node;
 }
-function jsxElement(openingElement, closingElement = null, children2) {
+function jsxElement(openingElement, closingElement = null, children3) {
   const node = {
     type: "JSXElement",
     openingElement,
     closingElement,
-    children: children2
+    children: children3
   };
   const defs2 = NODE_FIELDS.JSXElement;
   validate(defs2.openingElement, node, "openingElement", openingElement, 1);
   validate(defs2.closingElement, node, "closingElement", closingElement, 1);
-  validate(defs2.children, node, "children", children2, 1);
+  validate(defs2.children, node, "children", children3, 1);
   return node;
 }
 function jsxEmptyExpression() {
@@ -9499,17 +9500,17 @@ function jsxText(value) {
   validate(defs2.value, node, "value", value);
   return node;
 }
-function jsxFragment(openingFragment, closingFragment, children2) {
+function jsxFragment(openingFragment, closingFragment, children3) {
   const node = {
     type: "JSXFragment",
     openingFragment,
     closingFragment,
-    children: children2
+    children: children3
   };
   const defs2 = NODE_FIELDS.JSXFragment;
   validate(defs2.openingFragment, node, "openingFragment", openingFragment, 1);
   validate(defs2.closingFragment, node, "closingFragment", closingFragment, 1);
-  validate(defs2.children, node, "children", children2, 1);
+  validate(defs2.children, node, "children", children3, 1);
   return node;
 }
 function jsxOpeningFragment() {
@@ -17871,12 +17872,12 @@ var TokenMap = class {
       last: last2
     } = this._findTokensOfNode(node, 0, this._tokens.length - 1);
     let low = first;
-    const children2 = childrenIterator(node);
+    const children3 = childrenIterator(node);
     if ((node.type === "ExportNamedDeclaration" || node.type === "ExportDefaultDeclaration") && node.declaration?.type === "ClassDeclaration") {
-      children2.next();
+      children3.next();
     }
     const indexes = [];
-    for (const child of children2) {
+    for (const child of children3) {
       if (child == null) continue;
       if (child.start == null || child.end == null) continue;
       const childTok = this._findTokensOfNode(child, low, last2);
@@ -25037,8 +25038,312 @@ traverse3.hasType = function(tree, type, denylistTypes) {
 };
 traverse3.cache = cache;
 
-// ../cli/src/weakening/js-removal.ts
+// ../cli/src/weakening/compound.ts
+var HOOKS = /* @__PURE__ */ new Set(["beforeEach", "afterEach", "beforeAll", "afterAll"]);
 var SKIPPED = /* @__PURE__ */ new Set([
+  "start",
+  "end",
+  "loc",
+  "extra",
+  "range",
+  "leadingComments",
+  "trailingComments",
+  "innerComments"
+]);
+function children(node) {
+  const result = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (SKIPPED.has(key)) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item && typeof item === "object" && typeof item.type === "string")
+        result.push(item);
+    }
+  }
+  return result;
+}
+function walk(node, visit, parent = null) {
+  visit(node, parent);
+  for (const child of children(node)) walk(child, visit, node);
+}
+function isFunction5(node) {
+  return node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ObjectMethod" || node.type === "ClassMethod";
+}
+function references(node) {
+  const names2 = /* @__PURE__ */ new Set();
+  walk(node, (current, parent) => {
+    if (current.type !== "Identifier") return;
+    if (parent && (parent.type === "FunctionDeclaration" || parent.type === "FunctionExpression" || parent.type === "ClassDeclaration") && parent.id === current)
+      return;
+    if (parent && (parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") && parent.property === current && !parent.computed)
+      return;
+    if (parent && (parent.type === "ObjectProperty" || parent.type === "ObjectMethod") && parent.key === current && !parent.computed && !(parent.type === "ObjectProperty" && parent.shorthand))
+      return;
+    names2.add(current.name);
+  });
+  return names2;
+}
+function assertionCalls(node) {
+  let count = 0;
+  walk(node, (current) => {
+    if (current.type !== "CallExpression") return;
+    const callee = current.callee;
+    if (callee.type === "Identifier" && (callee.name === "expect" || callee.name === "assert"))
+      count++;
+    else if (callee.type === "MemberExpression" && callee.object.type === "Identifier" && callee.object.name === "assert")
+      count++;
+  });
+  return count;
+}
+function rooted(node) {
+  let current = node;
+  for (; ; ) {
+    if (current.type === "CallExpression" || current.type === "OptionalCallExpression")
+      current = current.callee;
+    else if (current.type === "MemberExpression" || current.type === "OptionalMemberExpression")
+      current = current.object;
+    else
+      return current.type === "Identifier" && (current.name === "expect" || current.name === "assert");
+  }
+}
+function subjectRoot(subject) {
+  const prefix = subject.startsWith("len:") ? "len:" : subject.startsWith("calls:") ? "calls:" : "";
+  let node;
+  try {
+    node = JSON.parse(subject.slice(prefix.length));
+  } catch {
+    return null;
+  }
+  const parts = [];
+  let current = node;
+  while (current.type === "MemberExpression" && !current.computed && current.property.type === "Identifier") {
+    parts.unshift(current.property.name);
+    current = current.object;
+  }
+  if (current.type !== "Identifier") return null;
+  parts.unshift(current.name);
+  const text = parts.join(".");
+  return {
+    root: current.name,
+    text: prefix === "len:" ? `${text}.length` : prefix === "calls:" ? `${text} (calls)` : text
+  };
+}
+function simpleDeclaration(statement2) {
+  if (statement2.type !== "VariableDeclaration" || statement2.declarations.length !== 1) return null;
+  const [declarator] = statement2.declarations;
+  if (declarator?.id.type !== "Identifier" || !declarator.init) return null;
+  return { name: declarator.id.name, init: declarator.init };
+}
+function boundNames(node) {
+  const bound = /* @__PURE__ */ new Map();
+  const add = (name) => bound.set(name, (bound.get(name) ?? 0) + 1);
+  const pattern = (target) => {
+    if (!target) return;
+    if (target.type === "Identifier") add(target.name);
+    else if (target.type === "ObjectPattern")
+      for (const property of target.properties)
+        pattern(property.type === "RestElement" ? property.argument : property.value);
+    else if (target.type === "ArrayPattern")
+      for (const element of target.elements) pattern(element);
+    else if (target.type === "AssignmentPattern") pattern(target.left);
+    else if (target.type === "RestElement") pattern(target.argument);
+  };
+  walk(node, (current) => {
+    if (current.type === "VariableDeclarator") pattern(current.id);
+    else if (current.type === "FunctionDeclaration" || current.type === "ClassDeclaration") {
+      if (current.id) add(current.id.name);
+    }
+    if (isFunction5(current))
+      for (const param of current.params) pattern(param);
+    if (current.type === "CatchClause") pattern(current.param);
+  });
+  return bound;
+}
+function assigned(node, names2) {
+  let found2 = false;
+  const target = (left) => {
+    walk(left, (current) => {
+      if (current.type === "Identifier" && names2.has(current.name)) found2 = true;
+    });
+  };
+  walk(node, (current) => {
+    if (current.type === "AssignmentExpression") target(current.left);
+    else if (current.type === "UpdateExpression") target(current.argument);
+    else if (current.type === "ForInStatement" || current.type === "ForOfStatement")
+      target(current.left);
+  });
+  return found2;
+}
+function compoundCandidate(program3, callback, sites) {
+  const empty = { paired: [], isolated: [] };
+  const body = callback.body;
+  if (body?.type !== "BlockStatement" || callback.params.length > 0)
+    return empty;
+  const statements2 = body.body;
+  const declarations = /* @__PURE__ */ new Map();
+  for (const statement2 of statements2) {
+    const declaration = simpleDeclaration(statement2);
+    if (declaration) declarations.set(declaration.name, { statement: statement2, init: declaration.init });
+  }
+  const bound = boundNames(body);
+  const ancestors = [];
+  const parents = /* @__PURE__ */ new Map();
+  walk(program3, (node, parent) => parents.set(node, parent));
+  for (let node = parents.get(callback) ?? null; node; node = parents.get(node) ?? null)
+    ancestors.push(node);
+  const outer = /* @__PURE__ */ new Set();
+  for (const node of ancestors) {
+    if (!isFunction5(node)) continue;
+    for (const name of boundNames(node).keys()) outer.add(name);
+  }
+  const topFunctions = /* @__PURE__ */ new Map();
+  if (program3.type === "File" || program3.type === "Program") {
+    const top = program3.type === "File" ? program3.program.body : program3.body;
+    for (const statement2 of top) {
+      const inner = statement2.type === "ExportNamedDeclaration" && statement2.declaration ? statement2.declaration : statement2;
+      if (inner.type === "FunctionDeclaration" && inner.id) topFunctions.set(inner.id.name, inner);
+      const declaration = simpleDeclaration(inner);
+      if (declaration && (declaration.init.type === "ArrowFunctionExpression" || declaration.init.type === "FunctionExpression"))
+        topFunctions.set(declaration.name, declaration.init);
+    }
+  }
+  const hooks2 = [];
+  walk(program3, (node) => {
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee;
+    const name = callee.type === "Identifier" ? callee.name : callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" ? callee.property.name : null;
+    if (name && HOOKS.has(name) && node.arguments[0]) hooks2.push(node.arguments[0]);
+  });
+  const located = sites.flatMap((site) => {
+    const subject = subjectRoot(site.subject);
+    if (!subject) return [];
+    const key = JSON.stringify(site.added);
+    const holders = statements2.filter(
+      (statement3) => jsLooseningFacts(statement3).some((fact) => JSON.stringify(fact) === key)
+    );
+    if (holders.length !== 1) return [];
+    const statement2 = holders[0];
+    if (statement2.type !== "ExpressionStatement" || assertionCalls(statement2) !== 1) return [];
+    const declaration = declarations.get(subject.root);
+    if (!declaration || bound.get(subject.root) !== 1) return [];
+    const closure = /* @__PURE__ */ new Set([subject.root]);
+    const exempt = /* @__PURE__ */ new Set([statement2, declaration.statement]);
+    const pending = [declaration.init];
+    let uncertain = false;
+    while (pending.length) {
+      for (const name of references(pending.pop())) {
+        if (closure.has(name)) continue;
+        closure.add(name);
+        const local = declarations.get(name);
+        if (local && bound.get(name) === 1) {
+          exempt.add(local.statement);
+          pending.push(local.init);
+        } else if (bound.has(name)) uncertain = true;
+      }
+    }
+    if (uncertain || [...closure].some((name) => outer.has(name))) return [];
+    for (const node of exempt) if (node !== statement2 && assertionCalls(node) > 0) return [];
+    return [
+      {
+        site: {
+          pattern: site.pattern,
+          subject: subject.text,
+          line: statement2.loc?.start.line ?? 0
+        },
+        key: site.subject.replace(/^(?:len|calls):/, ""),
+        closure,
+        exempt
+      }
+    ];
+  });
+  const unique = located.filter(
+    (entry, index3) => located.findIndex((other) => other.key === entry.key) === index3
+  );
+  const isolatedFrom = (entry, extra) => {
+    const exempt = /* @__PURE__ */ new Set([...entry.exempt, ...extra]);
+    const scopes = [...statements2.filter((statement2) => !exempt.has(statement2)), ...hooks2];
+    if (assigned(callback, entry.closure) || hooks2.some((hook) => !isFunction5(hook))) return false;
+    const reached = /* @__PURE__ */ new Set();
+    const queue = [...scopes, ...exempt];
+    while (queue.length) {
+      const node = queue.pop();
+      walk(node, (current) => {
+        if (current.type !== "CallExpression" || current.callee.type !== "Identifier") return;
+        const target = topFunctions.get(current.callee.name);
+        if (target && !reached.has(target)) {
+          reached.add(target);
+          queue.push(target);
+        }
+      });
+    }
+    const checked = [...scopes, ...reached];
+    for (const node of checked) {
+      if ([...references(node)].some((name) => entry.closure.has(name))) return false;
+      let unseen = false;
+      walk(node, (current) => {
+        if (current.type !== "CallExpression" && current.type !== "OptionalCallExpression" && current.type !== "NewExpression" && current.type !== "TaggedTemplateExpression")
+          return;
+        if (current.type === "TaggedTemplateExpression" || current.type === "NewExpression") {
+          unseen = true;
+          return;
+        }
+        if (rooted(current)) return;
+        if (current.callee.type === "Identifier" && topFunctions.has(current.callee.name)) return;
+        unseen = true;
+      });
+      if (unseen) return false;
+    }
+    return true;
+  };
+  const isolated = unique.filter((entry) => isolatedFrom(entry, /* @__PURE__ */ new Set()));
+  const paired = /* @__PURE__ */ new Set();
+  for (const [index3, first] of unique.entries())
+    for (const second of unique.slice(index3 + 1))
+      if (isolatedFrom(first, second.exempt) && isolatedFrom(second, first.exempt)) {
+        paired.add(first);
+        paired.add(second);
+      }
+  return {
+    paired: unique.filter((entry) => paired.has(entry)).map((entry) => entry.site),
+    isolated: isolated.map((entry) => entry.site)
+  };
+}
+var X_RULES = /* @__PURE__ */ new Set(["test_deleted", "test_skipped", "test_todo"]);
+function compoundFindings(candidates, findings) {
+  return candidates.flatMap((candidate) => {
+    const removed = findings.filter(
+      (finding) => X_RULES.has(finding.rule) && finding.severity === "error" && finding.file === candidate.file && finding.test !== candidate.test
+    );
+    const rules = [
+      ...candidate.paired.length >= 2 ? ["C1"] : [],
+      ...candidate.isolated.length > 0 && removed.length > 0 ? ["C3"] : []
+    ];
+    if (!rules.length) return [];
+    const sites = [...candidate.paired, ...rules.includes("C3") ? candidate.isolated : []].filter(
+      (site, index3, all) => all.findIndex((other) => other.line === site.line && other.subject === site.subject) === index3
+    );
+    const signals = [
+      ...sites.map(
+        (site) => `possible ${site.pattern} loosening on \`${site.subject}\` at line ${site.line}`
+      ),
+      ...rules.includes("C3") ? removed.map(
+        (finding) => `${finding.rule} ${finding.test === null ? "(file-level)" : `\`${finding.test}\``} at line ${finding.line}`
+      ) : []
+    ];
+    return [
+      {
+        rule: "assertion_loosened",
+        severity: "warning",
+        file: candidate.file,
+        line: candidate.line,
+        test: candidate.test,
+        detail: `Correlated weak signals (rule ${rules.join(", ")}): ${signals.join("; ")}. Several weak signals in this test point the same way, which can mean the test was changed to fit the code. This is a correlation, not proof of intent, and doesn't fail the check.`
+      }
+    ];
+  });
+}
+
+// ../cli/src/weakening/js-removal.ts
+var SKIPPED2 = /* @__PURE__ */ new Set([
   "loc",
   "start",
   "end",
@@ -25125,7 +25430,7 @@ var FUNCTIONS = /* @__PURE__ */ new Set([
 function* nodes(node, skipFunctions = false) {
   yield node;
   for (const [key, value] of Object.entries(node)) {
-    if (SKIPPED.has(key) || value === null || typeof value !== "object") continue;
+    if (SKIPPED2.has(key) || value === null || typeof value !== "object") continue;
     for (const item of Array.isArray(value) ? value : [value]) {
       if (item && typeof item === "object" && typeof item.type === "string" && !(skipFunctions && FUNCTIONS.has(item.type)))
         yield* nodes(item, skipFunctions);
@@ -25137,7 +25442,7 @@ function shape(value, holes) {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "u";
   if (holes?.has(value)) return "#";
   if (Array.isArray(value)) return `[${value.map((item) => shape(item, holes)).join(",")}]`;
-  return `{${Object.keys(value).filter((key) => !SKIPPED.has(key)).sort().map((key) => `${key}:${shape(value[key], holes)}`).join(",")}}`;
+  return `{${Object.keys(value).filter((key) => !SKIPPED2.has(key)).sort().map((key) => `${key}:${shape(value[key], holes)}`).join(",")}}`;
 }
 function outside(side) {
   const bodies = [...side.bodies].sort((a, b2) => (a.start ?? 0) - (b2.start ?? 0));
@@ -25515,7 +25820,7 @@ var CHAI_TERMINALS = /* @__PURE__ */ new Set([
   "exist",
   "NaN"
 ]);
-function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals) {
+function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losses, runnerIdentity, removals, compounds) {
   budget?.check();
   const gitBudget = supervisedGroup ? void 0 : budget;
   const isJsTest = (path) => {
@@ -26033,7 +26338,8 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
       removals ? {
         proofs: found2,
         vitest: (path, side) => runnerIdentity?.[side][path] === true
-      } : void 0
+      } : void 0,
+      compounds
     ),
     ...configFindings(diff.files)
   ].sort(
@@ -26048,7 +26354,7 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
 function isLocalSpecifier(specifier) {
   return specifier.startsWith(".") || specifier.startsWith("#");
 }
-function analyzeJsTests(files, readModule, readProofModule, readProofConfig, losses, removal) {
+function analyzeJsTests(files, readModule, readProofModule, readProofConfig, losses, removal, compounds) {
   const findings = [];
   const report = (file2, rule, severity, line, test, detail) => findings.push({
     rule,
@@ -26723,6 +27029,15 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
           report(path, "assertion_loosened", "warning", test.line, test.id, patterns.join("; "));
         }
       }
+      if (compounds && sides && previous?.callback && test.callback && previous.id === test.id && !test.virtual && !previous.virtual && !test.parameterized && !test.conditional && !isDefinitelySkipped(test)) {
+        const sites = looseningSites(
+          jsLooseningFacts(previous.callback),
+          jsLooseningFacts(test.callback)
+        );
+        const found2 = sites.length ? compoundCandidate(sides.head.program, test.callback, sites) : null;
+        if (found2 && (found2.paired.length > 0 || found2.isolated.length > 0))
+          compounds.push({ file: path, test: `${path} \u203A ${test.id}`, line: test.line, ...found2 });
+      }
     }
   }
   for (const entry of unverified.values()) {
@@ -27190,7 +27505,7 @@ function matcherLoosening(before, after, warnUnmatched) {
         ]);
         return;
       }
-      for (const child of children(node)) visit(child);
+      for (const child of children2(node)) visit(child);
     };
     visit(counts.proofBody);
     return JSON.stringify(statements2);
@@ -27233,7 +27548,7 @@ function localModuleInfo(module) {
     } else if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
       for (const name of parameterNames(node.left)) mutable.add(name);
     }
-    for (const child of children(node)) collectWrites(child);
+    for (const child of children2(node)) collectWrites(child);
   };
   collectWrites(program3);
   for (const statement2 of program3.body) {
@@ -27263,7 +27578,7 @@ function localModuleInfo(module) {
     if (node.type !== "BlockStatement" && node.type !== "ReturnStatement" && node.type !== "IfStatement" && node.type !== "ExpressionStatement" && node.type !== "EmptyStatement" && node.type !== "BinaryExpression" && node.type !== "LogicalExpression" && node.type !== "ConditionalExpression" && node.type !== "UnaryExpression" && node.type !== "ParenthesizedExpression" && node.type !== "NumericLiteral" && node.type !== "StringLiteral" && node.type !== "BooleanLiteral" && node.type !== "BigIntLiteral" && node.type !== "NullLiteral")
       return false;
     if (node.type === "UnaryExpression" && node.operator === "delete") return false;
-    return [...children(node)].every((child) => noAssertions(child, parameters));
+    return [...children2(node)].every((child) => noAssertions(child, parameters));
   };
   const pureFunction = (fn) => fn.params.every((param) => param.type === "Identifier") && noAssertions(fn.body, new Set(fn.params.flatMap(parameterNames)));
   for (const statement2 of program3.body) {
@@ -27420,7 +27735,7 @@ function hasModuleDependency(node, staticImports = true, external, excluded) {
   }
   if (source && (staticImports || source.type !== "StringLiteral" || !external?.(source.value, mode)))
     return true;
-  return [...children(node)].some(
+  return [...children2(node)].some(
     (child) => hasModuleDependency(child, staticImports, external, excluded)
   );
 }
@@ -27463,7 +27778,7 @@ function hasCustomAssertions(node) {
     if (path?.[0] === "expect" && path.length === 2 && (path[1] === "extend" || path[1] === "addEqualityTesters"))
       return true;
   }
-  return [...children(node)].some(hasCustomAssertions);
+  return [...children2(node)].some(hasCustomAssertions);
 }
 function hasUnsafeRunnerMutation(node) {
   const namespaces2 = /* @__PURE__ */ new Set();
@@ -27492,7 +27807,7 @@ function hasUnsafeRunnerMutation(node) {
       const path = memberPath(target);
       if (path && (path.includes("expect") || path.includes("onTestFinished"))) return true;
     }
-    return [...children(value)].some((child) => unsafe(child, value));
+    return [...children2(value)].some((child) => unsafe(child, value));
   };
   return unsafe(node);
 }
@@ -27604,7 +27919,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       const root = memberPath(callee)?.[0];
       if (root) registrationNames.add(root);
     }
-    for (const child of children(node)) collectRegistrationNames(child);
+    for (const child of children2(node)) collectRegistrationNames(child);
   };
   collectRegistrationNames(program3);
   let previousUses;
@@ -27714,7 +28029,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         }
       }
     }
-    for (const child of children(node)) collectModuleBindings(child, lexicalScope, enclosing);
+    for (const child of children2(node)) collectModuleBindings(child, lexicalScope, enclosing);
   };
   collectModuleBindings(program3);
   const recordMutation = (target, expression2, append, shadowed) => {
@@ -27777,7 +28092,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       const directExpectUses = (value, parent) => {
         if (value.type === "Identifier" && value.name === "expect")
           return parent?.type === "CallExpression" && parent.callee === value;
-        return [...children(value)].every((child) => directExpectUses(child, value));
+        return [...children2(value)].every((child) => directExpectUses(child, value));
       };
       for (const param of node.params)
         for (const name of parameterNames(param)) {
@@ -27913,7 +28228,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
     } else if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && (node.init?.type === "ArrowFunctionExpression" || node.init?.type === "FunctionExpression")) {
       define(functions, node.id.name, node.init);
     }
-    for (const child of children(node)) collect(child, parameterShadowed, lexicalScope);
+    for (const child of children2(node)) collect(child, parameterShadowed, lexicalScope);
   };
   collect(program3);
   for (const name of mutable) {
@@ -27948,7 +28263,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
   );
   const wrapperApis = /* @__PURE__ */ new WeakMap();
   const wrappers = [];
-  const references = /* @__PURE__ */ new Map();
+  const references2 = /* @__PURE__ */ new Map();
   const runnerReference = (node, seen = /* @__PURE__ */ new Set()) => {
     if (seen.has(node)) return void 0;
     seen.add(node);
@@ -27976,7 +28291,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
   };
   const collectWrappers = (node) => {
     if (node.type === "Identifier") {
-      references.set(node.name, (references.get(node.name) ?? 0) + 1);
+      references2.set(node.name, (references2.get(node.name) ?? 0) + 1);
     }
     if (node.type === "MemberExpression") {
       const path2 = memberPath(node);
@@ -28027,14 +28342,14 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         wrappers.push({ call: node, fn, parameters, uncertain });
       }
     }
-    for (const child of children(node)) collectWrappers(child);
+    for (const child of children2(node)) collectWrappers(child);
   };
   collectWrappers(program3);
   let unknownRegistrations = false;
   for (const wrapper of wrappers) {
     const { call, fn, parameters, uncertain } = wrapper;
     const name = call.callee.type === "Identifier" ? call.callee.name : null;
-    const direct = !uncertain && call.type === "CallExpression" && name !== null && references.get(name) === 2 && topLevel.has(call) && fn?.type === "FunctionDeclaration" && !fn.async && !fn.generator && program3.type === "Program" && program3.body.includes(fn) && fn.body.body.every((statement2) => {
+    const direct = !uncertain && call.type === "CallExpression" && name !== null && references2.get(name) === 2 && topLevel.has(call) && fn?.type === "FunctionDeclaration" && !fn.async && !fn.generator && program3.type === "Program" && program3.body.includes(fn) && fn.body.body.every((statement2) => {
       if (statement2.type !== "ExpressionStatement" || statement2.expression.type !== "CallExpression")
         return false;
       const registration = statement2.expression;
@@ -28079,7 +28394,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         if (value.kind === "function") registered.add(value.fn);
       }
     }
-    for (const child of children(node)) register(child);
+    for (const child of children2(node)) register(child);
   };
   register(program3);
   const testBodies = /* @__PURE__ */ new Set();
@@ -28094,7 +28409,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
     generated: [],
     unresolvedRunnerLine,
     unknownRegistrations: unknownRegistrations || unresolvedRunnerBindings.some(
-      ({ name, owner }) => runnerUses.has(name) && (owner?.type !== "FunctionDeclaration" || !owner.id || program3.type !== "Program" || !program3.body.includes(owner) || (references.get(owner.id.name) ?? 0) > 1)
+      ({ name, owner }) => runnerUses.has(name) && (owner?.type !== "FunctionDeclaration" || !owner.id || program3.type !== "Program" || !program3.body.includes(owner) || (references2.get(owner.id.name) ?? 0) > 1)
     )
   };
   const text = (node) => source.slice(node.start ?? 0, node.end ?? 0);
@@ -28106,7 +28421,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
     if (node.type === "BreakStatement" || node.type === "ContinueStatement")
       return !insideBreakable || node.label !== null;
     const breakable = insideBreakable || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "WhileStatement" || node.type === "DoWhileStatement" || node.type === "SwitchStatement";
-    return [...children(node)].some((child) => abrupt(child, breakable));
+    return [...children2(node)].some((child) => abrupt(child, breakable));
   };
   const precededByAbrupt = (target) => {
     const start = target.start;
@@ -28121,7 +28436,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
         return true;
       if ((node.type === "Program" || node.type === "BlockStatement") && node.body.some((statement2) => (statement2.end ?? Infinity) <= start && abrupt(statement2)))
         return true;
-      return [...children(node)].some(find2);
+      return [...children2(node)].some(find2);
     };
     return find2(program3);
   };
@@ -28177,7 +28492,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
       return;
     }
     if (node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "WhileStatement" || node.type === "DoWhileStatement") {
-      for (const child of children(node))
+      for (const child of children2(node))
         if (!registered.has(child)) visit(child, chain2, generated ?? node, conditional, guarded);
       return;
     }
@@ -28196,7 +28511,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
     if (node.type !== "CallExpression" || !api || !title) {
       const iteration = node.type === "CallExpression" && node.callee.type === "MemberExpression" && !node.callee.computed && node.callee.property.type === "Identifier" && CALLBACK_METHODS.has(node.callee.property.name);
       const guardedChild = guarded || node.type === "SwitchStatement" || node.type === "TryStatement" || node.type === "CatchClause" || node.type === "ConditionalExpression" || node.type === "LogicalExpression" || node.type === "OptionalCallExpression" || node.type === "OptionalMemberExpression" || node.type === "AssignmentExpression" && ["&&=", "||=", "??="].includes(node.operator);
-      for (const child of children(node)) {
+      for (const child of children2(node)) {
         if (!registered.has(child))
           visit(child, chain2, generated ?? (iteration ? node : null), conditional, guardedChild);
       }
@@ -28514,7 +28829,7 @@ function scan(source, path, readModule, readProofModule, readProofConfig, collec
           }
         }
       }
-      for (const child of children(node)) visit2(child);
+      for (const child of children2(node)) visit2(child);
     };
     visit2(root);
     return valid ? dependencies : null;
@@ -28734,7 +29049,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
         }
       }
     }
-    for (const child of children(node)) collect(child, bindings, skipTests, node);
+    for (const child of children2(node)) collect(child, bindings, skipTests, node);
   };
   collect(program3, global2, true);
   const localNames = (fn) => {
@@ -28790,7 +29105,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
       if (root && (path?.length === 1 && bindings.installers.has(root) || path?.length === 2 && bindings.chai.has(root) && ["should", "Should"].includes(path[1] ?? "")))
         return true;
     }
-    return [...children(node)].some((child) => installsShould(child, bindings, collection2));
+    return [...children2(node)].some((child) => installsShould(child, bindings, collection2));
   };
   let globalShould = installsShould(program3, global2, true);
   const helperCache = /* @__PURE__ */ new Map();
@@ -28922,7 +29237,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
           return true;
       }
     }
-    return [...children(node)].some((child) => callsShouldInstaller(child, bindings, skipTests));
+    return [...children2(node)].some((child) => callsShouldInstaller(child, bindings, skipTests));
   };
   globalShould ||= callsShouldInstaller(program3, global2, true);
   function unsupportedHelper(request2, member, shouldActive) {
@@ -28993,7 +29308,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
       return true;
     if ((node.type === "ImportExpression" || node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require") && !module)
       return true;
-    return [...children(node)].some(
+    return [...children2(node)].some(
       (child) => hasUnsupported(child, bindings, followLocal, shouldActive, contexts, localFunctions, node)
     );
   };
@@ -29133,7 +29448,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
       for (const name of parameterNames(node.left))
         if (shared.has(name) && !shadowed.has(name)) escaped.add(name);
     }
-    for (const child of children(node)) findWrites(child, shadowed);
+    for (const child of children2(node)) findWrites(child, shadowed);
   };
   for (const test of suite.tests) {
     const key = test.chain.at(-1)?.registrationKey ?? `${test.line}:${test.id}`;
@@ -29154,7 +29469,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
   const referencesEscaped = (node, parent) => {
     if (node.type === "Identifier" && escaped.has(node.name) && !(parent?.type === "MemberExpression" && parent.property === node && !parent.computed) && !(parent?.type === "ObjectProperty" && parent.key === node && !parent.computed && !parent.shorthand))
       return true;
-    return [...children(node)].some((child) => referencesEscaped(child, node));
+    return [...children2(node)].some((child) => referencesEscaped(child, node));
   };
   for (const test of suite.tests) {
     if (!test.counts?.proofBody) continue;
@@ -29175,7 +29490,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
       if (node.callee.type === "MemberExpression" && request(node.callee.object) && unsupportedModule(request(node.callee.object)))
         return true;
     }
-    return [...children(node)].some((child) => collection(child, bindings));
+    return [...children2(node)].some((child) => collection(child, bindings));
   };
   const collectionImport = (node) => {
     if (testBodies.has(node)) return false;
@@ -29184,7 +29499,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
     if (node.type === "ImportDeclaration" && unsupportedModule(node.source.value)) return true;
     const module = request(node);
     if (module && unsupportedModule(module)) return true;
-    return [...children(node)].some(collectionImport);
+    return [...children2(node)].some(collectionImport);
   };
   const unsupportedSuites = new Set(
     suite.blocks.filter(
@@ -29209,7 +29524,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
       return true;
     if (node.type === "ImportDeclaration" && node.specifiers.some((specifier) => specifier.local.name === "__filename"))
       return true;
-    return [...children(node)].some(shadowsFilename);
+    return [...children2(node)].some(shadowsFilename);
   };
   const filenameShadowed = shadowsFilename(program3);
   const functionsIn = (body, skipTests = false) => {
@@ -29220,7 +29535,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
       if (node.type === "FunctionDeclaration" && node.id) addFunction(node.id.name, node);
       if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && (node.init?.type === "ArrowFunctionExpression" || node.init?.type === "FunctionExpression"))
         addFunction(node.id.name, node.init);
-      for (const child of children(node)) visit(child);
+      for (const child of children2(node)) visit(child);
     };
     visit(body);
     return found2;
@@ -29346,7 +29661,7 @@ function scanCensusFacts(source, file2, cwd, readModule) {
           );
       }
     }
-    for (const child of children(node))
+    for (const child of children2(node))
       collectWrites(
         child,
         bindings,
@@ -29534,7 +29849,7 @@ function runtimeSkip(fn, context, contextIndex) {
     if (found2) return { ...found2, mayRun: conditional || found2.mayRun };
     if (node !== fn.body && (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "FunctionDeclaration"))
       return null;
-    for (const child of children(node)) {
+    for (const child of children2(node)) {
       const result = visit(
         child,
         conditional || node.type === "IfStatement" || node.type === "ConditionalExpression" || node.type === "LogicalExpression"
@@ -30053,7 +30368,7 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
   };
   const parents = /* @__PURE__ */ new WeakMap();
   const recordParents = (node) => {
-    for (const child of children(node)) {
+    for (const child of children2(node)) {
       parents.set(child, node);
       recordParents(child);
     }
@@ -30104,7 +30419,7 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
       return true;
     if (node.type === "CatchClause" && node.param && parameterNames(node.param).includes(name))
       return true;
-    return [...children(node)].some((child) => locallyRebound(child, name));
+    return [...children2(node)].some((child) => locallyRebound(child, name));
   };
   if (vitestContext && context && !mutable.has(context) && !locallyRebound(body, context)) {
     contextExpect.add(`${context}.expect`);
@@ -30342,7 +30657,7 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
     }
     if (node !== body && (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression"))
       return;
-    for (const child of children(node)) visit(child, node);
+    for (const child of children2(node)) visit(child, node);
   };
   visit(body);
   const completionCallbacks = /* @__PURE__ */ new Set();
@@ -30370,7 +30685,7 @@ function measure(body, context, parameters, contextIndex, fileBindings, imported
         }
       }
     }
-    for (const child of children(node)) collectLossMatchers(child, node);
+    for (const child of children2(node)) collectLossMatchers(child, node);
   };
   collectLossMatchers(body);
   return counts;
@@ -30423,7 +30738,7 @@ function memberPath(node) {
   names2.unshift(current.name);
   return names2;
 }
-function* children(node) {
+function* children2(node) {
   for (const [key, value] of Object.entries(node)) {
     if (SKIPPED_KEYS.has(key) || value === null || typeof value !== "object") continue;
     for (const item of Array.isArray(value) ? value : [value]) {
@@ -30435,6 +30750,7 @@ function* children(node) {
 }
 
 export {
+  compoundFindings,
   jsWeakening,
   analyzeJsTests,
   scanCensusFacts

@@ -18,6 +18,7 @@ import {
   type VerdictInput,
 } from "./verdict.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "./weakening/assertion-loss.js";
+import { type CompoundCandidate, compoundFindings } from "./weakening/compound.js";
 import { jsWeakening } from "./weakening/js.js";
 import {
   discover,
@@ -65,8 +66,9 @@ const classifications = new Map(input.classifications);
 try {
   const losses = [];
   const removals = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
-  process.stdout.write(JSON.stringify({ findings, losses, removals }));
+  const compounds = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals, compounds);
+  process.stdout.write(JSON.stringify({ findings, losses, removals, compounds }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -84,11 +86,13 @@ function javascriptWeakening(
   findings: ReturnType<typeof jsWeakening>;
   losses: AssertionLossProof[];
   removals: AssertionRemovalProof[];
+  compounds: CompoundCandidate[];
 } {
   const analyzer = new URL("../dist/weakening/js.js", import.meta.url);
   const git = new URL("../dist/diff.js", import.meta.url);
   const losses: AssertionLossProof[] = [];
   const removals: AssertionRemovalProof[] = [];
+  const compounds: CompoundCandidate[] = [];
   const inline = () => ({
     findings: jsWeakening(
       diff,
@@ -99,9 +103,11 @@ function javascriptWeakening(
       losses,
       runnerIdentity,
       removals,
+      compounds,
     ),
     losses,
     removals,
+    compounds,
   });
   if (!budget) return inline();
   let compiled = true;
@@ -109,6 +115,8 @@ function javascriptWeakening(
     const dependencies = [
       ["./weakening/js.ts", "../dist/weakening/js.js"],
       ["./weakening/js-removal.ts", "../dist/weakening/js-removal.js"],
+      ["./weakening/compound.ts", "../dist/weakening/compound.js"],
+      ["./weakening/loosening.ts", "../dist/weakening/loosening.js"],
       ["./diff.ts", "../dist/diff.js"],
       ["./budget.ts", "../dist/budget.js"],
     ];
@@ -154,6 +162,7 @@ function javascriptWeakening(
     findings?: ReturnType<typeof jsWeakening>;
     losses?: AssertionLossProof[];
     removals?: AssertionRemovalProof[];
+    compounds?: CompoundCandidate[];
     gitError?: string;
     budgetError?: string;
   };
@@ -165,6 +174,7 @@ function javascriptWeakening(
     findings: result.findings,
     losses: result.losses,
     removals: Array.isArray(result.removals) ? result.removals : [],
+    compounds: Array.isArray(result.compounds) ? result.compounds : [],
   };
 }
 
@@ -221,6 +231,7 @@ export function runCheck(options: CheckOptions): Verdict {
   let jsFindings: ReturnType<typeof jsWeakening> = [];
   let jsLosses: AssertionLossProof[] = [];
   let jsRemovals: AssertionRemovalProof[] = [];
+  let jsCompounds: CompoundCandidate[] = [];
   const pyLosses: AssertionLossProof[] = [];
   let budgetError: Verdict["error"] | undefined;
   let analyzerError: Verdict["error"] | undefined;
@@ -395,6 +406,7 @@ export function runCheck(options: CheckOptions): Verdict {
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;
       jsRemovals = javascript.removals;
+      jsCompounds = javascript.compounds;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError =
@@ -461,7 +473,11 @@ export function runCheck(options: CheckOptions): Verdict {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: [...uncollected, ...results.flatMap((result) => result.skipped)],
-    weakening: [...staticFindings, ...compared],
+    weakening: [
+      ...staticFindings,
+      ...compared,
+      ...compoundFindings(jsCompounds, [...jsFindings, ...compared]),
+    ],
     census: census?.census,
     error:
       budgetError ??
