@@ -16,6 +16,7 @@ export interface Removal {
   runners: RemovalRunner[];
   statements: { line: number; start: number; end: number }[];
   blocking: boolean;
+  screened: boolean;
 }
 
 const SKIPPED = new Set([
@@ -591,13 +592,14 @@ function setupEntries(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
 }
 
-function setupFromData(value: unknown): string[] | null {
+function setupFromData(value: unknown, tsJest: boolean): string[] | null {
   if (value === null || typeof value !== "object") return [];
   const found: string[] = [];
   for (const [key, item] of Object.entries(value)) {
-    if (key === "preset" && typeof item === "string" && TS_JEST_PRESET.test(item)) continue;
+    if (key === "preset" && tsJest && typeof item === "string" && TS_JEST_PRESET.test(item))
+      continue;
     if (OPAQUE_KEYS.has(key)) return null;
-    const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item);
+    const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item, tsJest);
     if (next === null) return null;
     found.push(...next);
   }
@@ -669,7 +671,7 @@ function literalConfig(program: Node): boolean {
   return true;
 }
 
-export function runnerSetupFiles(name: string, source: string): string[] | null {
+export function runnerSetupFiles(name: string, source: string, tsJest: boolean): string[] | null {
   try {
     if (name.startsWith(".mocharc")) return /\b(?:require|file)\b/.test(source) ? null : [];
     if (name === "package.json") {
@@ -689,9 +691,9 @@ export function runnerSetupFiles(name: string, source: string): string[] | null 
         )
       )
         return null;
-      return setupFromData(data.jest);
+      return setupFromData(data.jest, tsJest);
     }
-    if (name.endsWith(".json")) return setupFromData(JSON.parse(source));
+    if (name.endsWith(".json")) return setupFromData(JSON.parse(source), tsJest);
   } catch {
     return null;
   }
@@ -713,6 +715,7 @@ export function runnerSetupFiles(name: string, source: string): string[] | null 
           : null;
     if (
       key === "preset" &&
+      tsJest &&
       node.value.type === "StringLiteral" &&
       TS_JEST_PRESET.test(node.value.value)
     )
@@ -728,6 +731,37 @@ export function runnerSetupFiles(name: string, source: string): string[] | null 
     }
   }
   return found;
+}
+
+const DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+] as const;
+const REGISTRY_RANGE = /^[0-9xX*.^~<>=|\s-]+$/;
+
+export function trustsTsJest(manifests: readonly string[]): boolean {
+  let declared = false;
+  for (const source of manifests) {
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(source) as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+    if (data.name === "ts-jest") return false;
+    for (const field of DEPENDENCY_FIELDS) {
+      const dependencies = data[field];
+      if (dependencies === null || typeof dependencies !== "object" || !("ts-jest" in dependencies))
+        continue;
+      const range = (dependencies as Record<string, unknown>)["ts-jest"];
+      if (typeof range !== "string" || !REGISTRY_RANGE.test(range) || !/\d/.test(range))
+        return false;
+      declared = true;
+    }
+  }
+  return declared;
 }
 
 export function plainSetup(source: string, path: string): boolean {
@@ -772,6 +806,12 @@ export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Nod
       runners.set(path.node, found ? runnersFor(path, found, base, head) : null);
     },
   });
+  const blocking =
+    strict &&
+    candidates.every((candidate) =>
+      candidate.removed.every((node) => assertionCall(node)?.kind === "expect"),
+    );
+  if (!legacy && !blocking) return null;
   const result = new Map<Node, Removal>();
   for (const candidate of candidates) {
     let allowed: RemovalRunner[] = ALL_RUNNERS;
@@ -781,14 +821,12 @@ export function removedAssertions(base: RemovalSide, head: RemovalSide): Map<Nod
       allowed = allowed.filter((runner) => found.includes(runner));
     }
     if (allowed.length === 0) return null;
-    const blocking =
-      strict && candidate.removed.every((node) => assertionCall(node)?.kind === "expect");
-    if (!legacy && !blocking) continue;
     result.set(candidate.headBody, {
       baseBody: candidate.baseBody,
       removed: candidate.calls,
       runners: allowed,
       blocking,
+      screened: legacy,
       statements: candidate.removed.map((node) => ({
         line: node.loc?.start.line ?? 0,
         start: node.start ?? 0,

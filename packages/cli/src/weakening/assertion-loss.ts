@@ -13,4 +13,5 @@ export interface AssertionRemovalProof extends AssertionLossProof {
   runners: ("vitest" | "jest" | "mocha")[];
   lines: { line: number; text: string }[];
   advisory?: boolean;
+  unscreened?: boolean;
 }

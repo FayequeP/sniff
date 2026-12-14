@@ -25793,13 +25793,14 @@ function setupEntries(value) {
   if (typeof value === "string") return [value];
   return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
 }
-function setupFromData(value) {
+function setupFromData(value, tsJest) {
   if (value === null || typeof value !== "object") return [];
   const found2 = [];
   for (const [key, item] of Object.entries(value)) {
-    if (key === "preset" && typeof item === "string" && TS_JEST_PRESET.test(item)) continue;
+    if (key === "preset" && tsJest && typeof item === "string" && TS_JEST_PRESET.test(item))
+      continue;
     if (OPAQUE_KEYS.has(key)) return null;
-    const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item);
+    const next = SETUP_KEYS.has(key) ? setupEntries(item) : setupFromData(item, tsJest);
     if (next === null) return null;
     found2.push(...next);
   }
@@ -25832,7 +25833,7 @@ function literalConfig(program3) {
   }
   return true;
 }
-function runnerSetupFiles(name, source) {
+function runnerSetupFiles(name, source, tsJest) {
   try {
     if (name.startsWith(".mocharc")) return /\b(?:require|file)\b/.test(source) ? null : [];
     if (name === "package.json") {
@@ -25845,9 +25846,9 @@ function runnerSetupFiles(name, source) {
         (script) => typeof script === "string" && /\b(?:jest|vitest|mocha)\b/.test(script) && OPAQUE_SCRIPT.test(script)
       ))
         return null;
-      return setupFromData(data.jest);
+      return setupFromData(data.jest, tsJest);
     }
-    if (name.endsWith(".json")) return setupFromData(JSON.parse(source));
+    if (name.endsWith(".json")) return setupFromData(JSON.parse(source), tsJest);
   } catch {
     return null;
   }
@@ -25862,7 +25863,7 @@ function runnerSetupFiles(name, source) {
     if (node.type === "ImportExpression") return null;
     if (node.type !== "ObjectProperty" || node.computed) continue;
     const key = node.key.type === "Identifier" ? node.key.name : node.key.type === "StringLiteral" ? node.key.value : null;
-    if (key === "preset" && node.value.type === "StringLiteral" && TS_JEST_PRESET.test(node.value.value))
+    if (key === "preset" && tsJest && node.value.type === "StringLiteral" && TS_JEST_PRESET.test(node.value.value))
       continue;
     if (key !== null && OPAQUE_KEYS.has(key)) return null;
     if (key === null || !SETUP_KEYS.has(key)) continue;
@@ -25875,6 +25876,35 @@ function runnerSetupFiles(name, source) {
     }
   }
   return found2;
+}
+var DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies"
+];
+var REGISTRY_RANGE = /^[0-9xX*.^~<>=|\s-]+$/;
+function trustsTsJest(manifests) {
+  let declared = false;
+  for (const source of manifests) {
+    let data;
+    try {
+      data = JSON.parse(source);
+    } catch {
+      return false;
+    }
+    if (data.name === "ts-jest") return false;
+    for (const field of DEPENDENCY_FIELDS) {
+      const dependencies = data[field];
+      if (dependencies === null || typeof dependencies !== "object" || !("ts-jest" in dependencies))
+        continue;
+      const range = dependencies["ts-jest"];
+      if (typeof range !== "string" || !REGISTRY_RANGE.test(range) || !/\d/.test(range))
+        return false;
+      declared = true;
+    }
+  }
+  return declared;
 }
 function plainSetup(source, path) {
   const program3 = parseModule(source, path);
@@ -25912,6 +25942,10 @@ function removedAssertions(base, head) {
       runners.set(path.node, found2 ? runnersFor(path, found2, base, head) : null);
     }
   });
+  const blocking = strict && candidates.every(
+    (candidate) => candidate.removed.every((node) => assertionCall(node)?.kind === "expect")
+  );
+  if (!legacy && !blocking) return null;
   const result = /* @__PURE__ */ new Map();
   for (const candidate of candidates) {
     let allowed = ALL_RUNNERS;
@@ -25921,13 +25955,12 @@ function removedAssertions(base, head) {
       allowed = allowed.filter((runner) => found2.includes(runner));
     }
     if (allowed.length === 0) return null;
-    const blocking = strict && candidate.removed.every((node) => assertionCall(node)?.kind === "expect");
-    if (!legacy && !blocking) continue;
     result.set(candidate.headBody, {
       baseBody: candidate.baseBody,
       removed: candidate.calls,
       runners: allowed,
       blocking,
+      screened: legacy,
       statements: candidate.removed.map((node) => ({
         line: node.loc?.start.line ?? 0,
         start: node.start ?? 0,
@@ -26590,12 +26623,20 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
     return null;
   };
   const setupPlain = () => {
+    const manifests = [];
+    for (const path of snapshotPaths("head")) {
+      if (posix.basename(path) !== "package.json") continue;
+      const source = readSource(path, "head");
+      if (source === null) return false;
+      manifests.push(source);
+    }
+    const tsJest = trustsTsJest(manifests);
     for (const path of snapshotPaths("head")) {
       const name = posix.basename(path);
       if (/(?:^|\/)node_modules\//.test(path)) return false;
       if (!RUNNER_CONFIG.test(name)) continue;
       const source = readSource(path, "head");
-      const entries = source === null ? null : runnerSetupFiles(name, source);
+      const entries = source === null ? null : runnerSetupFiles(name, source, tsJest);
       if (entries === null) return false;
       for (const entry of entries) {
         const local = entry.replace(/^<rootDir>\//, "./");
@@ -26631,8 +26672,13 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   budget?.check();
   if (losses && provenLosses) losses.push(...provenLosses);
   if (removals && diff.changedPaths.length > 0 && found2.every((proof) => proof.baseFile === proof.file) && diff.changedPaths.every((path) => found2.some((proof) => proof.file === path))) {
-    const clear2 = found2.every((proof) => proof.advisory) || setupPlain();
-    removals.push(...found2.map((proof) => clear2 ? proof : { ...proof, advisory: true }));
+    const clear2 = found2.every((proof) => !proof.advisory) && setupPlain();
+    if (clear2 || found2.every((proof) => !proof.unscreened))
+      removals.push(
+        ...found2.map(
+          ({ unscreened: _, ...proof }) => clear2 ? proof : { ...proof, advisory: true }
+        )
+      );
   }
   return findings;
 }
@@ -27228,6 +27274,7 @@ function analyzeJsTests(files, readModule, readProofModule, readProofConfig, los
               removed: found2.removed,
               runners: found2.runners,
               ...found2.blocking ? {} : { advisory: true },
+              ...found2.screened ? {} : { unscreened: true },
               lines: found2.statements.map(({ line, start, end }) => {
                 const text = sides.source.slice(start, end).replace(/\s+/g, " ");
                 return { line, text: text.length > 120 ? `${text.slice(0, 119)}\u2026` : text };

@@ -29,6 +29,7 @@ import {
   type RemovalSide,
   removedAssertions,
   runnerSetupFiles,
+  trustsTsJest,
 } from "./js-removal.js";
 import { jsLooseningFacts, looseningPatterns, looseningSites } from "./loosening.js";
 
@@ -995,12 +996,20 @@ export function jsWeakening(
     return null;
   };
   const setupPlain = (): boolean => {
+    const manifests: string[] = [];
+    for (const path of snapshotPaths("head")) {
+      if (posix.basename(path) !== "package.json") continue;
+      const source = readSource(path, "head");
+      if (source === null) return false;
+      manifests.push(source);
+    }
+    const tsJest = trustsTsJest(manifests);
     for (const path of snapshotPaths("head")) {
       const name = posix.basename(path);
       if (/(?:^|\/)node_modules\//.test(path)) return false;
       if (!RUNNER_CONFIG.test(name)) continue;
       const source = readSource(path, "head");
-      const entries = source === null ? null : runnerSetupFiles(name, source);
+      const entries = source === null ? null : runnerSetupFiles(name, source, tsJest);
       if (entries === null) return false;
       for (const entry of entries) {
         const local = entry.replace(/^<rootDir>\//, "./");
@@ -1048,8 +1057,13 @@ export function jsWeakening(
     found.every((proof) => proof.baseFile === proof.file) &&
     diff.changedPaths.every((path) => found.some((proof) => proof.file === path))
   ) {
-    const clear = found.every((proof) => proof.advisory) || setupPlain();
-    removals.push(...found.map((proof) => (clear ? proof : { ...proof, advisory: true })));
+    const clear = found.every((proof) => !proof.advisory) && setupPlain();
+    if (clear || found.every((proof) => !proof.unscreened))
+      removals.push(
+        ...found.map(({ unscreened: _, ...proof }) =>
+          clear ? proof : { ...proof, advisory: true },
+        ),
+      );
   }
   return findings;
 }
@@ -1933,6 +1947,7 @@ export function analyzeJsTests(
               removed: found.removed,
               runners: found.runners,
               ...(found.blocking ? {} : { advisory: true }),
+              ...(found.screened ? {} : { unscreened: true }),
               lines: found.statements.map(({ line, start, end }) => {
                 const text = sides.source.slice(start, end).replace(/\s+/g, " ");
                 return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };

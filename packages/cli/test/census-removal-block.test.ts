@@ -630,19 +630,92 @@ describe("round-1 false-block regressions", () => {
   it.each(["ts-jest", "ts-jest/presets/js-with-babel-esm", "ts-jest/presets/default-legacy"])(
     "keeps blocking with the %s preset",
     (preset) => {
-      const before = setupRepo({ jest: { preset } }, { [spec]: jestFile(two) });
+      const before = setupRepo(
+        { jest: { preset }, devDependencies: { "ts-jest": "^29.4.0" } },
+        { [spec]: jestFile(two) },
+      );
       expect(removals(before, { [spec]: jestFile(one) })).toEqual([removal()]);
     },
   );
 
+  it.each([
+    ["an undeclared ts-jest", {}, {}],
+    ["a file: ts-jest", { devDependencies: { "ts-jest": "file:../ts-jest" } }, {}],
+    ["a link: ts-jest", { devDependencies: { "ts-jest": "link:../ts-jest" } }, {}],
+    ["a workspace: ts-jest", { devDependencies: { "ts-jest": "workspace:*" } }, {}],
+    ["an aliased ts-jest", { devDependencies: { "ts-jest": "npm:other-jest@1.0.0" } }, {}],
+    ["a git ts-jest", { devDependencies: { "ts-jest": "github:someone/ts-jest" } }, {}],
+    ["a URL ts-jest", { devDependencies: { "ts-jest": "https://example.com/ts-jest.tgz" } }, {}],
+    ["a dist-tag ts-jest", { devDependencies: { "ts-jest": "latest" } }, {}],
+    [
+      "a workspace package named ts-jest",
+      { devDependencies: { "ts-jest": "^29.4.0" } },
+      { "tools/ts-jest/package.json": JSON.stringify({ name: "ts-jest", version: "29.4.0" }) },
+    ],
+  ])("keeps the ts-jest preset advisory with %s", (_name, pkg, files) => {
+    const before = setupRepo(
+      { jest: { preset: "ts-jest" }, ...pkg },
+      { ...files, [spec]: jestFile(two) },
+    );
+    expect(removals(before, { [spec]: jestFile(one) })).toEqual([]);
+    expect(advisories(before, { [spec]: jestFile(one) })).toHaveLength(1);
+  });
+
   it.each(["ts-jest/presets/other", "ts-jest/legacy", "./ts-jest"])(
     "keeps a %s preset advisory",
     (preset) => {
-      const before = setupRepo({ jest: { preset } }, { [spec]: jestFile(two) });
+      const before = setupRepo(
+        { jest: { preset }, devDependencies: { "ts-jest": "^29.4.0" } },
+        { [spec]: jestFile(two) },
+      );
       expect(removals(before, { [spec]: jestFile(one) })).toEqual([]);
       expect(advisories(before, { [spec]: jestFile(one) })).toHaveLength(1);
     },
   );
+
+  const strictFile = 'test("A", () => {\n  expect(2).toBe(2);\n  expect(1).toBe(1);\n});\n';
+  const assertFile =
+    'const assert = require("node:assert");\ntest("B", () => {\n  assert.ok(true);\n  assert.strictEqual(2, 2);\n});\n';
+  const trimmed = (source: string) =>
+    source.replace("  expect(1).toBe(1);\n", "").replace("  assert.strictEqual(2, 2);\n", "");
+
+  it("keeps warnings only when an advisory file sits beside a strict file (SNIF-8 r7)", () => {
+    const before = { "src/a.test.js": strictFile, "src/b.test.js": assertFile };
+    const after = { "src/a.test.js": trimmed(strictFile), "src/b.test.js": trimmed(assertFile) };
+    expect(removals(before, after)).toEqual([]);
+    expect(advisories(before, after)).toHaveLength(2);
+  });
+
+  it("keeps warnings only when one file mixes a strict and an advisory removal", () => {
+    const mixed = `${assertFile}${strictFile}`;
+    expect(removals({ [spec]: mixed }, { [spec]: trimmed(mixed) })).toEqual([]);
+    expect(advisories({ [spec]: mixed }, { [spec]: trimmed(mixed) })).toHaveLength(2);
+  });
+
+  it("keeps warnings only when a second file mentions globalThis", () => {
+    const opaque = `const host = typeof globalThis;\n${strictFile.replace('"A"', '"C"')}`;
+    const before = { "src/a.test.js": strictFile, "src/c.test.js": opaque };
+    const after = { "src/a.test.js": trimmed(strictFile), "src/c.test.js": trimmed(opaque) };
+    expect(removals(before, after)).toEqual([]);
+    expect(advisories(before, after)).toHaveLength(2);
+  });
+
+  it("blocks every removal when every changed file is strict", () => {
+    const other = strictFile.replace('"A"', '"D"');
+    const before = { "src/a.test.js": strictFile, "src/d.test.js": other };
+    const after = { "src/a.test.js": trimmed(strictFile), "src/d.test.js": trimmed(other) };
+    expect(removals(before, after)).toHaveLength(2);
+    expect(advisories(before, after)).toEqual([]);
+  });
+
+  it("emits nothing where the 1.x screen refused and the strict path is blocked by setup", () => {
+    const extra = 'const assert = require("node:assert");\njest.spyOn(assert, "strictEqual");\n';
+    const before = setupRepo(
+      { jest: { preset: "jest-preset-angular" } },
+      { [spec]: jestFile(two, extra) },
+    );
+    expect(analyze(before, { [spec]: jestFile(one, extra) }).proofs).toEqual([]);
+  });
 
   it("keeps blocking with a plain setup file", () => {
     const before = setupRepo(
