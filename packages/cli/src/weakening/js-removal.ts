@@ -259,11 +259,14 @@ function plain(program: Node): boolean {
   const all = [...parented(program)];
   const parents = new Map(all.map(({ node, parent }) => [node, parent]));
   for (const { node } of all) {
-    const module =
-      node.type === "ImportExpression" && node.source.type === "StringLiteral"
-        ? node.source.value
-        : imported(node);
-    if (module !== null && MATCHER_REGISTRIES.has(module)) return false;
+    if (
+      (node.type === "StringLiteral" && MATCHER_REGISTRIES.has(node.value)) ||
+      (node.type === "TemplateLiteral" &&
+        node.expressions.length === 0 &&
+        MATCHER_REGISTRIES.has(node.quasis.map((quasi) => quasi.value.cooked ?? "").join("")))
+    )
+      return false;
+    const module = imported(node);
     if (module !== null && RUNNER_MODULES.has(module) && node.type !== "ImportDeclaration")
       return false;
     if (

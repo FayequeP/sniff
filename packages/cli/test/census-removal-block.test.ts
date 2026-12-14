@@ -485,6 +485,11 @@ describe("round-1 false-block regressions", () => {
     ],
     ["a mocked chai", "vi.mock('chai');\n"],
     ["a spy naming expect", "jest.spyOn(expect, 'extend');\n"],
+    [
+      "require.resolve of @jest/expect (SNIF-8 r6)",
+      "const where = require.resolve('@jest/expect');\nrequire(where).jestExpect.extend({});\n",
+    ],
+    ["a template literal module name", "const name = `@vitest/expect`;\n"],
   ])("refuses an expect reached through %s", (_name, extra) => {
     expect(removals(...doubled(extra))).toEqual([]);
   });
@@ -507,6 +512,26 @@ describe("round-1 false-block regressions", () => {
       ).toEqual([]);
     },
   );
+
+  it("refuses a TypeScript import-equals of expect in a test or setup file (SNIF-8 r6)", () => {
+    const line = `import registry = require('expect');\nregistry.extend(${tolerance});\n`;
+    const file = (extra: string, body: string) =>
+      `${extra}test("T", () => {\n  expect(2).toBe(2);\n${body}});\n`;
+    const ts = "src/sum.test.ts";
+    expect(
+      removals({ [ts]: file(line, "  expect(1).toBe(0);\n") }, { [ts]: file(line, "") }),
+    ).toEqual([]);
+    const withSetup = (setup: string) =>
+      removals(
+        setupRepo(
+          { jest: { setupFilesAfterEnv: ["<rootDir>/setup.ts"] } },
+          { "setup.ts": setup, [ts]: file("", "  expect(1).toBe(0);\n") },
+        ),
+        { [ts]: file("", "") },
+      );
+    expect(withSetup('process.env.READY = "1";\n')).toHaveLength(1);
+    expect(withSetup(line)).toEqual([]);
+  });
 
   it("refuses a CommonJS expect alias in a setup file (SNIF-8 r4)", () => {
     const [before, after] = doubled("");
