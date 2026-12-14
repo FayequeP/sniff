@@ -396,15 +396,15 @@ describe("runtime identity and the count veto", () => {
     );
 
   it.each(["jest", "vitest", "mocha"] as const)(
-    "warns on a %s removal when counts are unobservable, naming the removed line",
+    "blocks a %s removal for sign-off when counts are unobservable, naming the removed line",
     (runner) => {
       expect(compare(test({ runner }), test({ runner }))).toEqual([
         expect.objectContaining({
           rule: "assertions_removed",
-          severity: "warning",
+          severity: "error",
           test: "sum adds",
           detail: expect.stringMatching(
-            /^1 assertion removed from a test that passed before and after \(base line 6 `expect\(total\)\.toBeGreaterThan\(2\);`\)\..* This is a warning and doesn't fail the check\.$/,
+            /^1 assertion removed from a test that passed before and after \(base line 6 `expect\(total\)\.toBeGreaterThan\(2\);`\)\..* Restore the assertion, or have a maintainer approve the removal by overriding the required check\.$/,
           ),
         }),
       ]);
@@ -422,10 +422,21 @@ describe("runtime identity and the count veto", () => {
     ]);
   });
 
-  it("warns when observable counts drop by exactly the removed calls", () => {
+  it("keeps a count-only drop without a removal proof as a warning", () => {
+    expect(compare(test({ assertions: 3 }), test({ assertions: 2 }), [])).toEqual([
+      expect.objectContaining({
+        rule: "assertions_removed",
+        severity: "warning",
+        detail:
+          "Executed assertions fell from 3 to 2. Static assertion loss could not be verified.",
+      }),
+    ]);
+  });
+
+  it("blocks for sign-off when observable counts drop by exactly the removed calls", () => {
     expect(compare(test({ assertions: 3 }), test({ assertions: 2 }))).toEqual([
       expect.objectContaining({
-        severity: "warning",
+        severity: "error",
         detail: expect.stringContaining("Executed assertions fell from 3 to 2."),
       }),
     ]);
@@ -448,10 +459,10 @@ describe("runtime identity and the count veto", () => {
     },
   );
 
-  it("warns when only one side's count is observable", () => {
+  it("blocks for sign-off when only one side's count is observable", () => {
     expect(compare(test({ assertions: 3 }), test())).toEqual([
       expect.objectContaining({
-        severity: "warning",
+        severity: "error",
         detail: expect.stringContaining("passed before and after (base line 6"),
       }),
     ]);

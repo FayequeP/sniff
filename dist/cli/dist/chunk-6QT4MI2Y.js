@@ -225,24 +225,30 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
       };
       const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      const removalDetail = (() => {
+      const removal = (() => {
         try {
-          const removal = removals.filter(
+          const removal2 = removals.filter(
             (proof) => matchesProof(proof) && proof.runners.some((runner) => runner === before.runner) && proof.runners.some((runner) => runner === after.runner)
           );
-          const removed = removal.length === 1 && unique(base, before) && unique(head, after) ? removal[0] : void 0;
+          const removed = removal2.length === 1 && unique(base, before) && unique(head, after) ? removal2[0] : void 0;
           if (!removed) return void 0;
           const counted = before.assertions !== null && after.assertions !== null;
           const exact = !counted || before.assertions - after.assertions === removed.removed;
           const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
           const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
-          return exact ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.` : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`;
+          return exact ? {
+            severity: "error",
+            detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} Restore the assertion, or have a maintainer approve the removal by overriding the required check.`
+          } : {
+            severity: "warning",
+            detail: `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`
+          };
         } catch {
           return void 0;
         }
       })();
-      if (removalDetail !== void 0 && !(runtimeLoss && staticLoss)) {
-        finding("assertions_removed", after, removalDetail, after.file, "warning");
+      if (removal !== void 0 && !(runtimeLoss && staticLoss)) {
+        finding("assertions_removed", after, removal.detail, after.file, removal.severity);
       } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${staticLoss ? " The test's static assertion loss is corroborated." : " Static assertion loss could not be verified."}` : "The test's static assertion loss was not corroborated by an observable runtime count drop.";
         finding(

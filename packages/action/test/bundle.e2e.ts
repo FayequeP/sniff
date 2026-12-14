@@ -452,18 +452,18 @@ describe("isolated Action bundle integration", () => {
   );
 
   it.each(["inline", "separate"] as const)(
-    "passes the check with a removal-rule warning in %s deletions mode",
+    "keeps a removal-rule sign-off block in the analysis check in %s deletions mode",
     { timeout: 180_000 },
     async (deletions) => {
       const result = await execute(false, "synthetic-jest-setup", "gate", false, true, {
         deletions,
       });
-      expect(result.exit, result.log).toBe(0);
-      expect(output(result.outputs, "status")).toBe("pass");
+      expect(result.exit, result.log).toBe(1);
+      expect(output(result.outputs, "status")).toBe("fail");
       expect(output(result.outputs, "deletion-count")).toBe("0");
       expect(result.calls.at(-1)?.body).toMatchObject({
         status: "completed",
-        conclusion: "success",
+        conclusion: "failure",
       });
       const verdict = JSON.parse(
         readFileSync(output(result.outputs, "verdict-path"), "utf8"),
@@ -473,14 +473,27 @@ describe("isolated Action bundle integration", () => {
       expect(verdict.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertions_removed",
-          severity: "warning",
+          severity: "error",
           test: "adds",
           detail: expect.stringContaining("(base line 1 `expect(-1 + 1).toBe(0);`)"),
         }),
       );
-      expect(verdict.weakening.filter((finding) => finding.severity === "error")).toEqual([]);
+      expect(
+        verdict.weakening
+          .filter((finding) => finding.severity === "error")
+          .map((finding) => finding.rule),
+      ).toEqual(["assertions_removed"]);
     },
   );
+
+  it("marks a removal-rule sign-off block neutral in advisory mode", {
+    timeout: 180_000,
+  }, async () => {
+    const result = await execute(false, "synthetic-jest-setup", "advisory");
+    expect(result.exit, result.log).toBe(0);
+    expect(output(result.outputs, "status")).toBe("fail");
+    expect(result.calls.at(-1)?.body).toMatchObject({ conclusion: "neutral", status: "completed" });
+  });
 
   it("runs a supervised Mocha census and mutation from the copied bundle", {
     timeout: 180_000,

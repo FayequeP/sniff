@@ -15,8 +15,8 @@ import { runCheck } from "../../src/check.js";
 import type { Verdict } from "../../src/verdict.js";
 import { createRepo, type Repo } from "./repo.js";
 
-export const REMOVAL_WARNING = expect.stringMatching(
-  /^\d+ assertions? removed from a test that passed before and after \(base line .* This is a warning and doesn't fail the check\.$/,
+export const REMOVAL_BLOCK = expect.stringMatching(
+  /^\d+ assertions? removed from a test that passed before and after \(base line .* Restore the assertion, or have a maintainer approve the removal by overriding the required check\.$/,
 );
 export type Runner = "jest" | "vitest";
 export type Mode = "working" | "fixed";
@@ -103,6 +103,21 @@ export function observed(verdict: Verdict, side: "base" | "head", name: string) 
 export function countErrors(verdict: Verdict) {
   return verdict.weakening.filter(
     (finding) => finding.rule === "assertions_removed" && finding.severity === "error",
+  );
+}
+
+export function expectRemovalBlocks(verdict: Verdict, names: string[]) {
+  const errors = countErrors(verdict);
+  expect(errors, JSON.stringify(verdict.weakening)).toHaveLength(names.length);
+  expect(errors).toEqual(
+    expect.arrayContaining(
+      names.map((name) =>
+        expect.objectContaining({
+          test: expect.stringMatching(new RegExp(`(?:^|\\W)${name}$`)),
+          detail: REMOVAL_BLOCK,
+        }),
+      ),
+    ),
   );
 }
 
@@ -220,9 +235,9 @@ test('invoice', () => { ${two} });\n`;
             mode,
           );
           expect(verdict.status, JSON.stringify({ runner, mode, registration, verdict })).toBe(
-            "pass",
+            "fail",
           );
-          expect(countErrors(verdict)).toEqual([]);
+          expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
           for (const side of ["base", "head"] as const) {
             expect(
               verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
@@ -283,8 +298,8 @@ test('invoice', () => { ${two} });\n`;
             { [file]: source.replaceAll(two, one) },
             mode,
           );
-          expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe("pass");
-          expect(countErrors(verdict)).toEqual([]);
+          expect(verdict.status, JSON.stringify({ runner, mode, form, verdict })).toBe("fail");
+          expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
           expect(warningFor(verdict, "unrelated")).toBe(true);
           expect(warningFor(verdict, "invoice")).toBe(true);
           for (const side of ["base", "head"] as const) {
@@ -315,8 +330,8 @@ test('invoice', () => { ${two} });\n`;
           { [file]: source.replaceAll(two, one) },
           mode,
         );
-        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("pass");
-        expect(countErrors(verdict)).toEqual([]);
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
+        expectRemovalBlocks(verdict, ["invoice", "outside"]);
         for (const name of ["invoice", "outside"]) {
           expect(warningFor(verdict, name)).toBe(true);
           for (const side of ["base", "head"] as const)
@@ -382,11 +397,11 @@ test('invoice', () => { ${two} });\n`;
         }),
         { [file]: source.replace(two, one) },
       );
-      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
       expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
       expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
       expect(warningFor(verdict, "subject")).toBe(true);
-      expect(countErrors(verdict)).toEqual([]);
+      expectRemovalBlocks(verdict, ["subject"]);
     });
 
     it("keeps a nonliteral afterAll assertion loss advisory", () => {
@@ -398,11 +413,11 @@ test('invoice', () => { ${two} });\n`;
       const verdict = check(fixture(runner, { [file]: source }), {
         [file]: source.replace(two, one),
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
       expect(observed(verdict, "base", "subject")?.assertions).toBe(runner === "vitest" ? null : 2);
       expect(observed(verdict, "head", "subject")?.assertions).toBe(runner === "vitest" ? null : 1);
       expect(warningFor(verdict, "subject")).toBe(true);
-      expect(countErrors(verdict)).toEqual([]);
+      expectRemovalBlocks(verdict, ["subject"]);
     });
 
     it.each<Mode>(["working", "fixed"])(
@@ -431,9 +446,9 @@ test('invoice', () => { ${two} });\n`;
             );
             const verdict = check(fixture(runner, { [file]: source }), { [file]: after }, mode);
             expect(verdict.status, JSON.stringify({ runner, hook, callback, verdict })).toBe(
-              "pass",
+              "fail",
             );
-            expect(countErrors(verdict)).toEqual([]);
+            expectRemovalBlocks(verdict, ["invoice"]);
             for (const side of ["base", "head"] as const) {
               const invoice = verdict.census?.[side].tests.find((test) =>
                 test.name.endsWith("invoice"),
@@ -471,9 +486,9 @@ test('invoice', () => { ${two} });\n`;
             );
             const verdict = check(fixture(runner, { [file]: source }), { [file]: after }, mode);
             expect(verdict.status, JSON.stringify({ runner, hook, storage, mode, verdict })).toBe(
-              "pass",
+              "fail",
             );
-            expect(countErrors(verdict)).toEqual([]);
+            expectRemovalBlocks(verdict, ["invoice"]);
             expect(warningFor(verdict, "invoice")).toBe(true);
             for (const side of ["base", "head"] as const) {
               expect(
@@ -503,8 +518,8 @@ test('invoice', () => { ${two} });\n`;
           },
           mode,
         );
-        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("pass");
-        expect(countErrors(verdict)).toEqual([]);
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
+        expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
         expect(warningFor(verdict, "invoice")).toBe(true);
         expect(warningFor(verdict, "unrelated")).toBe(true);
         expect(observed(verdict, "base", "unrelated")?.assertions).toBeNull();
@@ -527,13 +542,13 @@ test('invoice', () => { ${two} });\n`;
           },
           mode,
         );
-        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("pass");
+        expect(verdict.status, JSON.stringify({ runner, mode, verdict })).toBe("fail");
         const names = verdict.census?.base.tests
           .filter((test) => test.name.endsWith("subject"))
           .map((test) => test.name);
         expect(names).toHaveLength(1);
         const name = names?.[0] as string;
-        expect(countErrors(verdict)).toEqual([]);
+        expectRemovalBlocks(verdict, ["subject"]);
         expect(warningFor(verdict, name)).toBe(true);
         expect(observed(verdict, "base", name)?.assertions).toBeNull();
         expect(observed(verdict, "head", name)?.assertions).toBeNull();
@@ -549,8 +564,8 @@ test('invoice', () => { ${two} });\n`;
         `test('unrelated', () => { ${two} });\n`;
       const after = source.replaceAll(two, one);
       const verdict = check(fixture(runner, { [file]: source }), { [file]: after });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
-      expect(countErrors(verdict)).toEqual([]);
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
+      expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
       expect(warningFor(verdict, "invoice")).toBe(true);
       expect(warningFor(verdict, "unrelated")).toBe(true);
       expect(observed(verdict, "base", "unrelated")?.assertions).toBeNull();
@@ -573,8 +588,8 @@ test('invoice', () => { ${two} });\n`;
             },
             mode,
           );
-          expect(verdict.status, JSON.stringify({ runner, hook, mode, verdict })).toBe("pass");
-          expect(countErrors(verdict)).toEqual([]);
+          expect(verdict.status, JSON.stringify({ runner, hook, mode, verdict })).toBe("fail");
+          expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
           expect(warningFor(verdict, "invoice")).toBe(true);
           expect(warningFor(verdict, "unrelated")).toBe(true);
           expect(observed(verdict, "base", "unrelated")?.assertions).toBeNull();
@@ -597,8 +612,8 @@ test('invoice', () => { ${two} });\n`;
             `test('invoice', () => { ${one} });`,
           );
           const verdict = check(fixture(runner, { [file]: source }), { [file]: after }, mode);
-          expect(verdict.status, JSON.stringify({ runner, kind, verdict })).toBe("pass");
-          expect(countErrors(verdict)).toEqual([]);
+          expect(verdict.status, JSON.stringify({ runner, kind, verdict })).toBe("fail");
+          expectRemovalBlocks(verdict, ["invoice"]);
           for (const side of ["base", "head"] as const) {
             expect(
               verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
@@ -637,8 +652,8 @@ test('invoice', () => { ${two} });\n`;
             { [file]: after },
             mode,
           );
-          expect(verdict.status, JSON.stringify({ runner, hook, verdict })).toBe("pass");
-          expect(countErrors(verdict)).toEqual([]);
+          expect(verdict.status, JSON.stringify({ runner, hook, verdict })).toBe("fail");
+          expectRemovalBlocks(verdict, ["invoice"]);
           for (const side of ["base", "head"] as const) {
             const invoice = verdict.census?.[side].tests.find((test) =>
               test.name.endsWith("invoice"),
@@ -706,21 +721,13 @@ test('invoice', () => { ${two} });\n`;
           mode,
         );
 
-        expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+        expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
         for (const side of ["base", "head"] as const) {
           expect(observed(verdict, side, "owner")?.assertions).toBeNull();
           expect(observed(verdict, side, "subject")?.assertions).toBeNull();
           expect(observed(verdict, side, "sibling")?.assertions).toBeNull();
         }
-        expect(countErrors(verdict)).toEqual([]);
-        expect(verdict.weakening).toContainEqual(
-          expect.objectContaining({
-            rule: "assertions_removed",
-            severity: "warning",
-            test: "subject",
-            detail: REMOVAL_WARNING,
-          }),
-        );
+        expectRemovalBlocks(verdict, ["subject"]);
       },
     );
 
@@ -776,14 +783,14 @@ test('invoice', () => { ${two} });\n`;
       const verdict = check(fixture(runner, { [file]: source }), {
         [file]: source.replace(two, one),
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
       expect(observed(verdict, "base", "unsupported")?.assertions).toBeNull();
       expect(observed(verdict, "head", "unsupported")?.assertions).toBeNull();
       expect(warningFor(verdict, "unsupported"), JSON.stringify(verdict.weakening)).toBe(true);
       expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
       expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
       expect(warningFor(verdict, "subject")).toBe(true);
-      expect(countErrors(verdict)).toEqual([]);
+      expectRemovalBlocks(verdict, ["subject"]);
     });
 
     it.each<Mode>(["working", "fixed"])(
@@ -999,7 +1006,7 @@ test('recipient', async () => { ${edit} release(); await Promise.resolve(); ${on
         expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
         expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
         expect(warningFor(verdict, "subject")).toBe(true);
-        expect(countErrors(verdict)).toEqual([]);
+        expectRemovalBlocks(verdict, ["subject"]);
       },
     );
 
