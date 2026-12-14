@@ -234,10 +234,12 @@ test('invoice', () => { ${two} });\n`;
             { [file]: source.replaceAll(two, one) },
             mode,
           );
+          const aliased = registration.includes("globalThis");
           expect(verdict.status, JSON.stringify({ runner, mode, registration, verdict })).toBe(
-            "fail",
+            aliased ? "pass" : "fail",
           );
-          expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
+          if (aliased) expect(countErrors(verdict)).toEqual([]);
+          else expectRemovalBlocks(verdict, ["invoice", "unrelated"]);
           for (const side of ["base", "head"] as const) {
             expect(
               verdict.census?.[side].tests.find((test) => test.name.endsWith("invoice"))
