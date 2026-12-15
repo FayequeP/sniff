@@ -22,7 +22,7 @@ import {
 } from "../classify.js";
 import { type ChangedFile, git } from "../diff.js";
 import { strykerTargetPath } from "../engines/stryker.js";
-import { adapterFor, adapterForRunner } from "../languages/index.js";
+import { adapterFor, adapterForLanguage, adapterForRunner } from "../languages/index.js";
 import type { AdapterRunner, LanguageAdapter } from "../languages/types.js";
 import {
   ASSERTION_CONTRACT,
@@ -207,6 +207,37 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       }
     }
   }
+  const baseAdapterSources = new Set<string>();
+  const headAdapterSources = new Set<string>();
+  const sourceText = (revision: string, path: string, live: boolean) => {
+    try {
+      return live
+        ? readFileSync(join(options.root, path), "utf8")
+        : git(options.root, ["show", `${revision}:${path}`], options.budget);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return "";
+    }
+  };
+  for (const file of options.files) {
+    const before = file.oldPath ?? file.path;
+    const baseClass = options.classifyBase(before);
+    const headClass = options.classifyHead(file.path);
+    const baseAdapter =
+      baseClass?.role === "source" ? adapterForLanguage(baseClass.language) : undefined;
+    const headAdapter =
+      headClass?.role === "source" ? adapterForLanguage(headClass.language) : undefined;
+    if (
+      file.status !== "A" &&
+      baseAdapter?.mayContainTests?.(sourceText(options.base, before, false))
+    )
+      baseAdapterSources.add(before);
+    if (
+      file.status !== "D" &&
+      headAdapter?.mayContainTests?.(sourceText(options.head, file.path, options.workingTree))
+    )
+      headAdapterSources.add(file.path);
+  }
   baseCandidates.splice(
     0,
     baseCandidates.length,
@@ -249,6 +280,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
     headMochaSources.length === 0 &&
     baseExplicitUnknown.size === 0 &&
     headExplicitUnknown.size === 0 &&
+    baseAdapterSources.size === 0 &&
+    headAdapterSources.size === 0 &&
     configs.size === 0
   )
     return undefined;
@@ -268,9 +301,11 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
                 strykerTargetPath(headAt.root, headAt.cwd, file) !== undefined
               );
             });
+      const baseCensusFiles = new Set([...baseFiles, ...baseAdapterSources]);
+      const headCensusFiles = new Set([...headFiles, ...headAdapterSources]);
       const baseSide = runSide(
         baseAt,
-        baseFiles,
+        baseCensusFiles,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -283,7 +318,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       );
       const headSide = runSide(
         headAt,
-        headFiles,
+        headCensusFiles,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -294,6 +329,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
         options.workingTree ? options.root : undefined,
         options.equivalence,
       );
+      for (const file of baseCensusFiles) if (!baseAdapterSources.has(file)) baseFiles.add(file);
+      for (const file of headCensusFiles) if (!headAdapterSources.has(file)) headFiles.add(file);
       for (const file of baseSide.mochaFiles) baseFiles.add(file);
       for (const file of headSide.mochaFiles) headFiles.add(file);
       if (options.mutation !== false) {
@@ -406,8 +443,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       if (base.state === "ok" && head.state === "ok") {
         for (const changed of options.files) {
           const before = changed.oldPath ?? changed.path;
-          const isBaseTest = baseFiles.has(before);
-          const isHeadTest = headFiles.has(changed.path);
+          const isBaseTest = baseFiles.has(before) || baseAdapterSources.has(before);
+          const isHeadTest = headFiles.has(changed.path) || headAdapterSources.has(changed.path);
           if (!isBaseTest && !isHeadTest) continue;
           const fixture = [before, changed.path].some(
             (path) => path.split("/").at(-1) === "conftest.py",

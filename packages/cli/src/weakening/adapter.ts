@@ -79,14 +79,17 @@ export function adapterWeakening({
     const headAdapter = file.status === "D" ? undefined : adapterFor(file.path);
     const adapter = headAdapter ?? baseAdapter;
     if (!adapter) continue;
+    const baseSource = baseAdapter === adapter ? show(base, before) : null;
+    const headSource = headAdapter ? readHead(file.path) : null;
+    findings.push(...(adapter.sourceFindings?.(file.path, baseSource, headSource) ?? []));
     sources.push({
       adapter,
       path: file.path,
       oldPath: baseAdapter && headAdapter ? file.oldPath : undefined,
       status: baseAdapter && headAdapter ? file.status : baseAdapter ? "D" : "A",
       baseTest: baseAdapter?.classify(before) === "test",
-      base: baseAdapter === adapter ? show(base, before) : null,
-      head: headAdapter ? readHead(file.path) : null,
+      base: baseSource,
+      head: headSource,
     });
   }
   budget?.check();

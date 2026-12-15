@@ -139,8 +139,10 @@ beforeEach(() => {
   mutate.mockReset();
 });
 
+const registered = [...ADAPTERS];
+
 afterEach(() => {
-  ADAPTERS.length = 0;
+  ADAPTERS.splice(0, ADAPTERS.length, ...registered);
   repo.cleanup();
 });
 
@@ -158,7 +160,7 @@ describe("language adapter seam", () => {
 
   describe("with a registered adapter", () => {
     beforeEach(() => {
-      ADAPTERS.push(fakeAdapter);
+      ADAPTERS.splice(0, ADAPTERS.length, fakeAdapter);
       repo.write(
         "tests/api.fk",
         fake({ name: "alpha", status: "passed" }, { name: "beta", status: "passed" }),

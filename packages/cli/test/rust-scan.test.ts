@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Language, Parser } from "web-tree-sitter";
 import { computeDiff } from "../src/diff.js";
-import { ADAPTERS } from "../src/languages/index.js";
 import { rustConfigFindings } from "../src/languages/rust/config.js";
 import { isRustTestPath, rustAdapter } from "../src/languages/rust/index.js";
 import { scanRust } from "../src/languages/rust/scan.js";
@@ -354,7 +353,6 @@ describe("out-of-process Rust scanner", () => {
       repo.write("tests/api.rs", fn("assert!(!v.is_empty());", "#[test]\n#[ignore]"));
       repo.write("Cargo.toml", '[package]\nname = "a"\n\n[lib]\ntest = false\n');
       const head = repo.commit("head");
-      ADAPTERS.push(rustAdapter);
       const result = adapterWeakening({
         root: repo.dir,
         base,
@@ -367,7 +365,6 @@ describe("out-of-process Rust scanner", () => {
         "test_skipped:tests/api.rs",
       ]);
     } finally {
-      ADAPTERS.length = 0;
       repo.cleanup();
     }
   });

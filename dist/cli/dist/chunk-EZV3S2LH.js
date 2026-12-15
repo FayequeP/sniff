@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-XLDY4PE2.js";
+} from "./chunk-OVQLPEAK.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -3990,6 +3990,27 @@ function runCensus(options2) {
       }
     }
   }
+  const baseAdapterSources = /* @__PURE__ */ new Set();
+  const headAdapterSources = /* @__PURE__ */ new Set();
+  const sourceText = (revision, path4, live) => {
+    try {
+      return live ? readFileSync10(join8(options2.root, path4), "utf8") : git(options2.root, ["show", `${revision}:${path4}`], options2.budget);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return "";
+    }
+  };
+  for (const file of options2.files) {
+    const before = file.oldPath ?? file.path;
+    const baseClass = options2.classifyBase(before);
+    const headClass = options2.classifyHead(file.path);
+    const baseAdapter = baseClass?.role === "source" ? adapterForLanguage(baseClass.language) : void 0;
+    const headAdapter = headClass?.role === "source" ? adapterForLanguage(headClass.language) : void 0;
+    if (file.status !== "A" && baseAdapter?.mayContainTests?.(sourceText(options2.base, before, false)))
+      baseAdapterSources.add(before);
+    if (file.status !== "D" && headAdapter?.mayContainTests?.(sourceText(options2.head, file.path, options2.workingTree)))
+      headAdapterSources.add(file.path);
+  }
   baseCandidates.splice(
     0,
     baseCandidates.length,
@@ -4023,7 +4044,7 @@ function runCensus(options2) {
     )
   );
   options2.budget?.check();
-  if (baseFiles.size === 0 && headFiles.size === 0 && baseCandidates.length === 0 && headCandidates.length === 0 && baseMochaSources.length === 0 && headMochaSources.length === 0 && baseExplicitUnknown.size === 0 && headExplicitUnknown.size === 0 && configs.size === 0)
+  if (baseFiles.size === 0 && headFiles.size === 0 && baseCandidates.length === 0 && headCandidates.length === 0 && baseMochaSources.length === 0 && headMochaSources.length === 0 && baseExplicitUnknown.size === 0 && headExplicitUnknown.size === 0 && baseAdapterSources.size === 0 && headAdapterSources.size === 0 && configs.size === 0)
     return void 0;
   const withSnapshot = (head, workingTree, run2) => withCensusWorkspace(options2.root, options2.cwd, head, workingTree, run2, options2.budget);
   return withSnapshot(
@@ -4034,9 +4055,11 @@ function runCensus(options2) {
         const classification = options2.classifyHead(file2.path);
         return classification?.role === "source" && isScriptLanguage(classification.language) && strykerTargetPath(headAt.root, headAt.cwd, file2) !== void 0;
       });
+      const baseCensusFiles = /* @__PURE__ */ new Set([...baseFiles, ...baseAdapterSources]);
+      const headCensusFiles = /* @__PURE__ */ new Set([...headFiles, ...headAdapterSources]);
       const baseSide = runSide(
         baseAt,
-        baseFiles,
+        baseCensusFiles,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -4049,7 +4072,7 @@ function runCensus(options2) {
       );
       const headSide = runSide(
         headAt,
-        headFiles,
+        headCensusFiles,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -4060,6 +4083,8 @@ function runCensus(options2) {
         options2.workingTree ? options2.root : void 0,
         options2.equivalence
       );
+      for (const file2 of baseCensusFiles) if (!baseAdapterSources.has(file2)) baseFiles.add(file2);
+      for (const file2 of headCensusFiles) if (!headAdapterSources.has(file2)) headFiles.add(file2);
       for (const file2 of baseSide.mochaFiles) baseFiles.add(file2);
       for (const file2 of headSide.mochaFiles) headFiles.add(file2);
       if (options2.mutation !== false) {
@@ -4160,8 +4185,8 @@ function runCensus(options2) {
       if (base.state === "ok" && head.state === "ok") {
         for (const changed of options2.files) {
           const before = changed.oldPath ?? changed.path;
-          const isBaseTest = baseFiles.has(before);
-          const isHeadTest = headFiles.has(changed.path);
+          const isBaseTest = baseFiles.has(before) || baseAdapterSources.has(before);
+          const isHeadTest = headFiles.has(changed.path) || headAdapterSources.has(changed.path);
           if (!isBaseTest && !isHeadTest) continue;
           const fixture = [before, changed.path].some(
             (path4) => path4.split("/").at(-1) === "conftest.py"
@@ -5458,14 +5483,17 @@ function adapterWeakening({
     const headAdapter = file.status === "D" ? void 0 : adapterFor(file.path);
     const adapter = headAdapter ?? baseAdapter;
     if (!adapter) continue;
+    const baseSource = baseAdapter === adapter ? show(base, before) : null;
+    const headSource = headAdapter ? readHead(file.path) : null;
+    findings.push(...adapter.sourceFindings?.(file.path, baseSource, headSource) ?? []);
     sources.push({
       adapter,
       path: file.path,
       oldPath: baseAdapter && headAdapter ? file.oldPath : void 0,
       status: baseAdapter && headAdapter ? file.status : baseAdapter ? "D" : "A",
       baseTest: baseAdapter?.classify(before) === "test",
-      base: baseAdapter === adapter ? show(base, before) : null,
-      head: headAdapter ? readHead(file.path) : null
+      base: baseSource,
+      head: headSource
     });
   }
   budget?.check();
@@ -5912,7 +5940,8 @@ function runCheck(options2) {
     const needsPythonWeakening = diff.files.some(
       (file) => file.path.endsWith(".py") || isPythonConfig(file.path) || file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))
     );
-    if (mutate && sources.length > 0 || needsPythonWeakening) {
+    const mutable = scripts.length > 0 || python.length > 0 || [...adapterSources.keys()].some((adapter) => adapter.mutate !== void 0);
+    if (mutate && mutable || needsPythonWeakening) {
       withWorkspace(
         diff.root,
         options2.cwd,
