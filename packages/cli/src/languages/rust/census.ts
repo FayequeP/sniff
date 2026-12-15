@@ -79,17 +79,6 @@ const Metadata = z.object({
 type Suite = z.infer<typeof ListSummary>["rust-suites"][string];
 type Outcome = "passed" | "failed" | "skipped";
 
-let sharedTarget: string | undefined;
-
-function targetDirectory(): string {
-  if (!sharedTarget) {
-    sharedTarget = mkdtempSync(join(tmpdir(), "sniff-cargo-target-"));
-    const directory = sharedTarget;
-    process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
-  }
-  return sharedTarget;
-}
-
 export function findRustProject(at: Workspace, file: string): { cwd: string } | string {
   let dir = dirname(join(at.root, file));
   for (;;) {
@@ -250,7 +239,6 @@ export function runRustCensus(request: CensusRequest): RustRun {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("NEXTEST_")),
   ) as NodeJS.ProcessEnv;
-  env.CARGO_TARGET_DIR = targetDirectory();
   env.CARGO_TERM_COLOR = "never";
   const cargo = (args: string[], budget?: RunBudget) =>
     spawnWithBudget(
@@ -280,6 +268,7 @@ export function runRustCensus(request: CensusRequest): RustRun {
     const configFile = join(scratch, "nextest.toml");
     const store = join(scratch, "store");
     writeFileSync(configFile, toolConfig(store));
+    env.CARGO_TARGET_DIR = join(scratch, "target");
     const common = [
       "--workspace",
       "--tool-config-file",

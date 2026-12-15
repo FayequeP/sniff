@@ -872,15 +872,6 @@ var Metadata = external_exports.object({
     })
   )
 });
-var sharedTarget;
-function targetDirectory() {
-  if (!sharedTarget) {
-    sharedTarget = mkdtempSync(join(tmpdir(), "sniff-cargo-target-"));
-    const directory = sharedTarget;
-    process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
-  }
-  return sharedTarget;
-}
 function findRustProject(at, file) {
   let dir = dirname(join(at.root, file));
   for (; ; ) {
@@ -1017,7 +1008,6 @@ function runRustCensus(request) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("NEXTEST_"))
   );
-  env.CARGO_TARGET_DIR = targetDirectory();
   env.CARGO_TERM_COLOR = "never";
   const cargo = (args, budget) => spawnWithBudget(
     "cargo",
@@ -1043,6 +1033,7 @@ function runRustCensus(request) {
     const configFile = join(scratch, "nextest.toml");
     const store = join(scratch, "store");
     writeFileSync(configFile, toolConfig(store));
+    env.CARGO_TARGET_DIR = join(scratch, "target");
     const common = [
       "--workspace",
       "--tool-config-file",
