@@ -856,7 +856,7 @@ var ListSummary = external_exports.object({
         external_exports.string(),
         external_exports.object({
           ignored: external_exports.boolean(),
-          "filter-match": external_exports.object({ status: external_exports.string() }).optional()
+          "filter-match": external_exports.object({ status: external_exports.string(), reason: external_exports.string().optional() }).optional()
         })
       )
     })
@@ -1082,7 +1082,8 @@ function runRustCensus(request) {
     const expected = /* @__PURE__ */ new Set();
     for (const suite of suites) {
       for (const [name2, testcase] of Object.entries(suite.testcases)) {
-        if (testcase["filter-match"] && testcase["filter-match"].status !== "matches") continue;
+        const match2 = testcase["filter-match"];
+        if (match2 && match2.status !== "matches" && match2.reason !== "ignored") continue;
         const key = `${suite["binary-id"]}\0${name2}`;
         expected.add(key);
         const outcome = outcomes.get(key);
