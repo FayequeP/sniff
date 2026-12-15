@@ -1,10 +1,15 @@
 import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);
 import {
+  ADAPTERS,
+  adapterFor,
+  adapterForLanguage,
+  adapterForRunner,
   createClassifier,
   createTestMatcher,
   isDefaultJsTest,
+  isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-7YUSURJ2.js";
+} from "./chunk-XLDY4PE2.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -21,7 +26,7 @@ import {
 import {
   ASSERTION_CONTRACT,
   buildVerdict
-} from "./chunk-EC4UFBLX.js";
+} from "./chunk-VOM3DJ3U.js";
 import {
   rememberSourceTitles
 } from "./chunk-N66VKODG.js";
@@ -32,7 +37,10 @@ import {
   compoundFindings,
   jsWeakening,
   scanCensusFacts
-} from "./chunk-LYY2U4TH.js";
+} from "./chunk-TYVMWCH5.js";
+import {
+  looseningPatterns
+} from "./chunk-ZOTJJ5X5.js";
 import {
   parse,
   parseExpression
@@ -50,8 +58,8 @@ import {
 } from "./chunk-VYCLKLQG.js";
 
 // ../cli/src/check.ts
-import { readFileSync as readFileSync11, statSync as statSync4 } from "node:fs";
-import { join as join10, posix as posix3 } from "node:path";
+import { readFileSync as readFileSync12, statSync as statSync4 } from "node:fs";
+import { join as join11, posix as posix3 } from "node:path";
 
 // ../cli/src/census/compare.ts
 var identity = (test) => test.identity ?? test.name;
@@ -3920,15 +3928,15 @@ function fingerprintCheckout(root, budget, record) {
 }
 
 // ../cli/src/census/index.ts
+function wireRunner(runner) {
+  if (runner === "vitest" || runner === "jest" || runner === "pytest") return { runner };
+  return adapterForRunner(runner) ? { framework: runner } : {};
+}
 function wireRun(run2) {
   return {
     ...run2,
-    tests: run2.tests.map(
-      ({ runner, ...test }) => runner === "mocha" ? test : { ...test, ...runner ? { runner } : {} }
-    ),
-    focused: run2.focused.map(
-      ({ runner, ...focus }) => runner === "mocha" ? focus : { ...focus, ...runner ? { runner } : {} }
-    )
+    tests: run2.tests.map(({ runner, ...test }) => ({ ...test, ...wireRunner(runner) })),
+    focused: run2.focused.map(({ runner, ...focus }) => ({ ...focus, ...wireRunner(runner) }))
   };
 }
 function runCensus(options2) {
@@ -3954,14 +3962,14 @@ function runCensus(options2) {
     const baseClass = options2.classifyBase(before);
     const headClass = options2.classifyHead(file.path);
     if (!baseConfig && !headConfig && [baseClass, headClass].some(
-      (item) => item?.language !== "py" && (item?.role === "source" || (file.status === "A" || file.status === "D") && item?.role === "test")
+      (item) => isScriptLanguage(item?.language) && (item?.role === "source" || (file.status === "A" || file.status === "D") && item?.role === "test")
     )) {
       baseMochaSources.push(before);
       headMochaSources.push(file.path);
     }
     if (file.status !== "A" && (baseClass?.role === "test" || before.split("/").at(-1) === "conftest.py"))
       baseFiles.add(before);
-    else if (file.status !== "A" && !baseConfig && options2.discoverJsBase && baseClass?.role === "source" && baseClass.language !== "py")
+    else if (file.status !== "A" && !baseConfig && options2.discoverJsBase && baseClass?.role === "source" && isScriptLanguage(baseClass.language))
       baseCandidates.push(before);
     else if (file.status !== "A" && !baseConfig && !baseClass && (options2.matchesUnknownBase?.(before) || options2.discoverJsBase && !isEmbeddedMetadata(before))) {
       if (options2.matchesUnknownBase?.(before)) baseExplicitUnknown.add(before);
@@ -3972,7 +3980,7 @@ function runCensus(options2) {
     }
     if (file.status !== "D" && (headClass?.role === "test" || file.path.split("/").at(-1) === "conftest.py"))
       headFiles.add(file.path);
-    else if (file.status !== "D" && !headConfig && options2.discoverJsHead && headClass?.role === "source" && headClass.language !== "py")
+    else if (file.status !== "D" && !headConfig && options2.discoverJsHead && headClass?.role === "source" && isScriptLanguage(headClass.language))
       headCandidates.push(file.path);
     else if (file.status !== "D" && !headConfig && !headClass && (options2.matchesUnknownHead?.(file.path) || options2.discoverJsHead && !isEmbeddedMetadata(file.path))) {
       if (options2.matchesUnknownHead?.(file.path)) headExplicitUnknown.add(file.path);
@@ -4024,7 +4032,7 @@ function runCensus(options2) {
     (baseAt) => withSnapshot(options2.head, options2.workingTree, (headAt) => {
       const candidates = options2.mutation === false ? [] : options2.files.filter((file2) => {
         const classification = options2.classifyHead(file2.path);
-        return classification?.role === "source" && classification.language !== "py" && strykerTargetPath(headAt.root, headAt.cwd, file2) !== void 0;
+        return classification?.role === "source" && isScriptLanguage(classification.language) && strykerTargetPath(headAt.root, headAt.cwd, file2) !== void 0;
       });
       const baseSide = runSide(
         baseAt,
@@ -4475,6 +4483,21 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     }
     reasons.push(reason);
   };
+  const runAdapter = (adapter, request) => {
+    let run2;
+    try {
+      run2 = adapter.census(request);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      mark("unverified", `${adapter.runner}: ${error.message}`);
+      return;
+    }
+    for (const file of request.files) consideredFiles.add(file);
+    result.tests.push(...run2.tests.map((test) => ({ ...test, runner: adapter.runner })));
+    result.focused.push(...run2.focused.map((focus) => ({ ...focus, runner: adapter.runner })));
+    if (run2.state !== "ok") mark(run2.state, `${adapter.runner}: ${run2.reason ?? "incomplete run"}`);
+    else if (run2.reason) reasons.push(`${adapter.runner}: ${run2.reason}`);
+  };
   for (const file of explicitUnsupported) {
     discoveryUnverified = true;
     mark("unverified", `Configured test file ${file} has an unsupported extension.`);
@@ -4639,7 +4662,9 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
   for (const [key, group] of mochaSuites) groups.set(key, group);
   for (const file of [...files].sort()) {
     budget?.check();
-    const project = discoveredProjects.get(file) ?? findProject(at, file);
+    const adapter = adapterFor(file);
+    const located = adapter?.findProject(at, file);
+    const project = discoveredProjects.get(file) ?? (adapter ? typeof located === "string" || located === void 0 ? located ?? `Cannot identify a project for ${file}.` : { runner: adapter.runner, cwd: located.cwd } : findProject(at, file));
     if (typeof project === "string") {
       if (project.includes("Mocha")) discoveryUnverified = true;
       mark("unverified", project);
@@ -4650,7 +4675,13 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
     if (!group.files.includes(file)) group.files.push(file);
     groups.set(key, group);
   }
-  for (const group of groups.values()) {
+  for (const entry of groups.values()) {
+    const adapter = adapterForRunner(entry.runner);
+    if (adapter) {
+      runAdapter(adapter, { root: at.root, cwd: entry.cwd, files: entry.files, budget });
+      continue;
+    }
+    const group = entry;
     let run2;
     if (group.runner === "mocha") for (const file of group.files) mochaFiles.add(file);
     try {
@@ -5380,6 +5411,229 @@ function tail(run2) {
   return `${run2.stdout ?? ""}${run2.stderr ?? ""}`.trim().split("\n").slice(-20).join("\n");
 }
 
+// ../cli/src/weakening/adapter.ts
+import { readFileSync as readFileSync11 } from "node:fs";
+import { join as join10 } from "node:path";
+function adapterWeakening({
+  root,
+  base,
+  head,
+  files,
+  budget
+}) {
+  if (ADAPTERS.length === 0) return [];
+  budget?.check();
+  const show = (rev, path4) => {
+    try {
+      return git(root, ["show", `${rev}:${path4}`], budget);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return null;
+    }
+  };
+  const readHead = (path4) => {
+    if (head) return show(head, path4);
+    try {
+      return readFileSync11(join10(root, path4), "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const findings = [];
+  const sources = [];
+  for (const file of files) {
+    const before = file.oldPath ?? file.path;
+    for (const adapter2 of ADAPTERS) {
+      if (!adapter2.config) continue;
+      if (!adapter2.config.matches(before) && !adapter2.config.matches(file.path)) continue;
+      findings.push(
+        ...adapter2.config.findings(
+          file.path,
+          file.status === "A" ? null : show(base, before),
+          file.status === "D" ? null : readHead(file.path)
+        )
+      );
+    }
+    const baseAdapter = file.status === "A" ? void 0 : adapterFor(before);
+    const headAdapter = file.status === "D" ? void 0 : adapterFor(file.path);
+    const adapter = headAdapter ?? baseAdapter;
+    if (!adapter) continue;
+    sources.push({
+      adapter,
+      path: file.path,
+      oldPath: baseAdapter && headAdapter ? file.oldPath : void 0,
+      status: baseAdapter && headAdapter ? file.status : baseAdapter ? "D" : "A",
+      base: baseAdapter === adapter ? show(base, before) : null,
+      head: headAdapter ? readHead(file.path) : null
+    });
+  }
+  budget?.check();
+  findings.push(...testFindings(sources));
+  return findings.sort(
+    (a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.line - b.line || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0)
+  );
+}
+function testFindings(sources) {
+  const findings = [];
+  const pairs = [];
+  const gone = [];
+  const added = /* @__PURE__ */ new Map();
+  for (const source of sources) {
+    const baseFile = source.oldPath ?? source.path;
+    if (source.status === "D" && source.adapter.classify(baseFile) === "test") {
+      findings.push({
+        rule: "test_file_deleted",
+        severity: "error",
+        file: source.path,
+        line: 1,
+        test: null,
+        detail: `test file ${source.path} was deleted`
+      });
+    }
+    const baseTests = source.base === null ? [] : source.adapter.scan(baseFile, source.base);
+    const headTests = source.head === null ? [] : source.adapter.scan(source.path, source.head);
+    if (typeof baseTests === "string" || typeof headTests === "string") {
+      if (source.status === "D") continue;
+      const failed = [
+        typeof baseTests === "string" ? `base: ${baseTests}` : null,
+        typeof headTests === "string" ? `head: ${headTests}` : null
+      ].filter((reason) => reason !== null);
+      const count = typeof baseTests === "string" ? null : baseTests.length;
+      findings.push({
+        rule: "test_parse_failed",
+        severity: "warning",
+        file: source.path,
+        line: 1,
+        test: null,
+        detail: `could not parse ${failed.join("; ")}; ${count === null ? "its tests" : `${count} base test${count === 1 ? "" : "s"}`} could not be verified`
+      });
+      continue;
+    }
+    const before = new Map(baseTests.map((test) => [test.name, test]));
+    for (const test of headTests) {
+      const old = before.get(test.name);
+      const located = { file: source.path, test };
+      if (old) {
+        pairs.push([{ file: baseFile, test: old }, located]);
+        before.delete(test.name);
+      } else {
+        added.set(test.hash, [...added.get(test.hash) ?? [], located]);
+      }
+    }
+    for (const test of before.values()) gone.push({ source, located: { file: baseFile, test } });
+  }
+  for (const { source, located } of gone) {
+    const renamed = added.get(located.test.hash)?.shift();
+    if (renamed) {
+      pairs.push([located, renamed]);
+    } else if (source.status !== "D") {
+      findings.push({
+        rule: "test_deleted",
+        severity: "error",
+        file: located.file,
+        line: located.test.line,
+        test: `${located.file}::${located.test.name}`,
+        detail: `test ${located.test.name} was removed and not moved to another changed test file`
+      });
+    }
+  }
+  for (const { file, test } of [...added.values()].flat()) {
+    if (test.assertions === 0) findings.push(noAssertions(file, test));
+  }
+  for (const [before, after] of pairs) {
+    const { file, test } = after;
+    const id = `${file}::${test.name}`;
+    const skipped = (skips, what, target) => {
+      if (skips.length === 0) return;
+      findings.push({
+        rule: "test_skipped",
+        severity: "error",
+        file,
+        line: test.line,
+        test: target,
+        detail: `${what} is newly skipped by ${[...new Set(skips)].join(", ")}`
+      });
+    };
+    skipped(newItems(before.test.skips, test.skips), "test", id);
+    for (const [old, row] of pairRows(before.test.params, test.params)) {
+      if (row) {
+        skipped(newItems(old.skips, row.skips), `parameter row [${row.key}]`, `${id}[${row.key}]`);
+      } else {
+        findings.push({
+          rule: "test_deleted",
+          severity: "error",
+          file,
+          line: test.line,
+          test: `${id}[${old.key}]`,
+          detail: `parameter row [${old.key}] of ${test.name} was removed`
+        });
+      }
+    }
+    if (test.assertions < before.test.assertions) {
+      findings.push({
+        rule: "assertions_removed",
+        severity: "warning",
+        file,
+        line: test.line,
+        test: id,
+        detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`
+      });
+    }
+    const patterns = looseningPatterns(before.test.patterns, test.patterns);
+    if (patterns.length > 0) {
+      findings.push({
+        rule: "assertion_loosened",
+        severity: "warning",
+        file,
+        line: test.line,
+        test: id,
+        detail: patterns.join("; ")
+      });
+    }
+    if (test.hash !== before.test.hash && test.assertions === 0) {
+      findings.push(noAssertions(file, test));
+    }
+  }
+  return findings;
+}
+function newItems(before, after) {
+  const remaining = [...before];
+  return after.filter((item) => {
+    const at = remaining.indexOf(item);
+    if (at === -1) return true;
+    remaining.splice(at, 1);
+    return false;
+  });
+}
+function pairRows(before, after) {
+  const pairs = [];
+  const remaining = [...after];
+  for (const { group, rows } of before) {
+    const at = remaining.findIndex((other) => other.group === group);
+    const found = at === -1 ? [] : remaining.splice(at, 1)[0]?.rows;
+    if (!rows || !found) continue;
+    const pool = [...found];
+    const unmatched = rows.filter((row) => {
+      const match = pool.findIndex((other) => other.key === row.key);
+      if (match === -1) return true;
+      pairs.push([row, pool.splice(match, 1)[0]]);
+      return false;
+    });
+    for (const row of unmatched) pairs.push([row, pool.shift()]);
+  }
+  return pairs;
+}
+function noAssertions(file, test) {
+  return {
+    rule: "no_assertions",
+    severity: "warning",
+    file,
+    line: test.line,
+    test: `${file}::${test.name}`,
+    detail: "added or changed test has no assertions"
+  };
+}
+
 // ../cli/src/check.ts
 var DEFAULT_BASE = "origin/HEAD";
 var PackageConfig = external_exports.object({
@@ -5530,6 +5784,8 @@ function runCheck(options2) {
   let uncollected = [];
   let stryker;
   let mutmut;
+  const adapterEngines = [];
+  let adapterFindings = [];
   let weakening;
   let jsFindings = [];
   let jsLosses = [];
@@ -5619,7 +5875,14 @@ function runCheck(options2) {
     );
     const mutate = options2.mutation !== false && !census?.unsafeToMutate;
     const python = sources.filter((file) => classify2(file.path)?.language === "py");
-    const scripts = sources.filter((file) => !python.includes(file));
+    const adapterSources = /* @__PURE__ */ new Map();
+    for (const file of sources) {
+      const adapter = adapterForLanguage(classify2(file.path)?.language);
+      if (adapter) adapterSources.set(adapter, [...adapterSources.get(adapter) ?? [], file]);
+    }
+    const scripts = sources.filter(
+      (file) => !python.includes(file) && !adapterForLanguage(classify2(file.path)?.language)
+    );
     const needsPythonWeakening = diff.files.some(
       (file) => file.path.endsWith(".py") || isPythonConfig(file.path) || file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))
     );
@@ -5660,11 +5923,31 @@ function runCheck(options2) {
                 budget
               });
             }
+            for (const [adapter, files] of adapterSources) {
+              if (!adapter.mutate) continue;
+              adapterEngines.push({
+                adapter,
+                result: adapter.mutate({
+                  root: at.root,
+                  cwd: at.cwd,
+                  files,
+                  concurrency: options2.concurrency,
+                  budget
+                })
+              });
+            }
           }
         },
         budget
       );
     }
+    adapterFindings = adapterWeakening({
+      root: diff.root,
+      base: diff.base,
+      head: options2.head ? diff.head : void 0,
+      files: diff.files,
+      budget
+    });
     try {
       const staticClassify = (path4) => {
         const classification = classify2(path4) ?? classifyBase(path4);
@@ -5701,18 +5984,26 @@ function runCheck(options2) {
       });
     } else throw error;
   }
-  const results = [stryker, mutmut].filter((result) => result !== void 0);
+  const results = [stryker, mutmut, ...adapterEngines.map(({ result }) => result)].filter(
+    (result) => result !== void 0
+  );
   const engines = Object.fromEntries(
     [
       ["stryker", stryker?.version],
-      ["mutmut", mutmut?.version]
+      ["mutmut", mutmut?.version],
+      ...adapterEngines.map(({ adapter, result }) => [
+        adapter.engine ?? adapter.id,
+        result.version
+      ])
     ].filter(([, version]) => version)
   );
   const total = (key) => results.reduce((sum, result) => sum + result.counts[key], 0);
-  const staticFindings = [...weakening?.findings ?? [], ...jsFindings].map((finding) => ({
-    ...finding,
-    severity: finding.severity === "error" ? "warning" : finding.severity
-  }));
+  const staticFindings = [...weakening?.findings ?? [], ...jsFindings, ...adapterFindings].map(
+    (finding) => ({
+      ...finding,
+      severity: finding.severity === "error" ? "warning" : finding.severity
+    })
+  );
   const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
   const censusFindings = census?.findings ?? [];
   const compared = census?.census.base.state === "ok" && census.census.head.state === "ok" ? [
@@ -5782,7 +6073,7 @@ function runCheck(options2) {
 function readTestGlobs(root, head, budget) {
   let raw;
   try {
-    const text = head ? git(root, ["show", `${head}:package.json`], budget) : readFileSync11(join10(root, "package.json"), "utf8");
+    const text = head ? git(root, ["show", `${head}:package.json`], budget) : readFileSync12(join11(root, "package.json"), "utf8");
     raw = JSON.parse(text);
   } catch (error) {
     if (error instanceof BudgetExceeded) throw error;
@@ -5803,7 +6094,7 @@ function withPytestFiles(root, head, classify2, budget) {
         for (const name of PYTEST_CONFIGS) {
           const file = posix3.join(dir, name);
           try {
-            configs[name] = head ? git(root, ["show", `${head}:${file}`], budget) : readFileSync11(join10(root, file), "utf8");
+            configs[name] = head ? git(root, ["show", `${head}:${file}`], budget) : readFileSync12(join11(root, file), "utf8");
           } catch (error) {
             if (error instanceof BudgetExceeded) throw error;
           }

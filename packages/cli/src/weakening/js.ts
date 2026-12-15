@@ -393,7 +393,7 @@ export function jsWeakening(
   const gitBudget = supervisedGroup ? undefined : budget;
   const isJsTest = (path: string | undefined): path is string => {
     const kind = path === undefined ? undefined : classify(path);
-    return kind?.role === "test" && kind.language !== "py";
+    return kind?.role === "test" && (kind.language === "ts" || kind.language === "js");
   };
   const physicalRoot = realpathSync(diff.root);
   const readTestSource = (path: string, side: "base" | "head"): string | null => {

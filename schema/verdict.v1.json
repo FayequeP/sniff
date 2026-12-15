@@ -300,6 +300,10 @@
                       "pytest"
                     ]
                   },
+                  "framework": {
+                    "description": "Test framework for runners outside the runner enum, such as nextest.",
+                    "type": "string"
+                  },
                   "status": {
                     "type": "string",
                     "enum": [
@@ -367,6 +371,10 @@
                       "jest",
                       "pytest"
                     ]
+                  },
+                  "framework": {
+                    "description": "Test framework for runners outside the runner enum, such as nextest.",
+                    "type": "string"
                   },
                   "line": {
                     "anyOf": [
@@ -441,6 +449,10 @@
                       "pytest"
                     ]
                   },
+                  "framework": {
+                    "description": "Test framework for runners outside the runner enum, such as nextest.",
+                    "type": "string"
+                  },
                   "status": {
                     "type": "string",
                     "enum": [
@@ -508,6 +520,10 @@
                       "jest",
                       "pytest"
                     ]
+                  },
+                  "framework": {
+                    "description": "Test framework for runners outside the runner enum, such as nextest.",
+                    "type": "string"
                   },
                   "line": {
                     "anyOf": [

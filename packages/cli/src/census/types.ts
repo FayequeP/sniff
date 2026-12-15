@@ -1,14 +1,17 @@
 import type { RunBudget } from "../budget.js";
+import type { AdapterRunner } from "../languages/types.js";
 import type { Equivalence } from "./script.js";
 
-export type CensusRunner = "vitest" | "jest" | "mocha" | "pytest";
-type WireRunner = Exclude<CensusRunner, "mocha">;
+export type BuiltinRunner = "vitest" | "jest" | "mocha" | "pytest";
+export type CensusRunner = BuiltinRunner | AdapterRunner;
+type WireRunner = "vitest" | "jest" | "pytest";
 
 export interface CensusCase<Runner extends CensusRunner = WireRunner> {
   file: string;
   name: string;
   identity?: string;
   runner?: Runner;
+  framework?: string;
   status: "passed" | "failed" | "skipped" | "todo";
   assertions: number | null;
   line: number | null;
@@ -19,6 +22,7 @@ export interface FocusedCase<Runner extends CensusRunner = WireRunner> {
   name: string | null;
   identity?: string;
   runner?: Runner;
+  framework?: string;
   line: number | null;
 }
 

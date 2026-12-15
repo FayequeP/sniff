@@ -1541,6 +1541,7 @@ Input: @sniffci/cli@1.1.1/src/gate-workflow.ts
 Input: @sniffci/cli@1.1.1/src/gate.ts
 Input: @sniffci/cli@1.1.1/src/hook.ts
 Input: @sniffci/cli@1.1.1/src/init.ts
+Input: @sniffci/cli@1.1.1/src/languages/index.ts
 Input: @sniffci/cli@1.1.1/src/main.ts
 Input: @sniffci/cli@1.1.1/src/mcp.ts
 Input: @sniffci/cli@1.1.1/src/presentation.ts
@@ -1550,6 +1551,7 @@ Input: @sniffci/cli@1.1.1/src/render.ts
 Input: @sniffci/cli@1.1.1/src/source-titles.ts
 Input: @sniffci/cli@1.1.1/src/verdict.ts
 Input: @sniffci/cli@1.1.1/src/version.ts
+Input: @sniffci/cli@1.1.1/src/weakening/adapter.ts
 Input: @sniffci/cli@1.1.1/src/weakening/compound.ts
 Input: @sniffci/cli@1.1.1/src/weakening/js-removal.ts
 Input: @sniffci/cli@1.1.1/src/weakening/js.ts
