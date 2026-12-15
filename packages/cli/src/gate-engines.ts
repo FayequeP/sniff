@@ -39,7 +39,15 @@ const MUTMUT_SELECTION = new Set([
 ]);
 
 type RecordValue = Record<string, unknown>;
-type Surface = "stryker" | "mutmut";
+type Surface = "stryker" | "mutmut" | "cargo-mutants";
+const CARGO_MUTANTS_SELECTION = [
+  "exclude_globs",
+  "exclude_re",
+  "examine_globs",
+  "examine_re",
+  "skip_calls",
+  "skip_calls_defaults",
+] as const;
 
 function advisory(surface: Surface, path: string, detail: string): GateFinding[] {
   return [{ kind: "advisory", surface, path, detail }];
@@ -455,17 +463,66 @@ function compareMutmut(
   ];
 }
 
+function compareCargoMutants(comparison: GateComparison, path: string): GateFinding[] {
+  if (!present(comparison.base, path) || !present(comparison.candidate, path)) {
+    return advisory(
+      "cargo-mutants",
+      path,
+      "A cargo-mutants configuration was added or removed; mutant selection is unverified.",
+    );
+  }
+  const beforeText = text(comparison.base, path);
+  const afterText = text(comparison.candidate, path);
+  if (beforeText === undefined || afterText === undefined) {
+    return advisory(
+      "cargo-mutants",
+      path,
+      "cargo-mutants configuration is unreadable or exceeds the text limit.",
+    );
+  }
+  let before: RecordValue;
+  let after: RecordValue;
+  try {
+    before = parseToml(beforeText) as RecordValue;
+    after = parseToml(afterText) as RecordValue;
+  } catch {
+    return advisory("cargo-mutants", path, "cargo-mutants TOML is invalid.");
+  }
+  const selection = CARGO_MUTANTS_SELECTION.filter(
+    (key) => !isDeepStrictEqual(before[key], after[key]),
+  );
+  if (selection.length > 0) {
+    return advisory(
+      "cargo-mutants",
+      path,
+      `${selection.join(", ")} changed; cargo-mutants may skip mutants in the changed code.`,
+    );
+  }
+  const ignored = new Set<string>(CARGO_MUTANTS_SELECTION);
+  if (!isDeepStrictEqual(without(before, ignored), without(after, ignored))) {
+    return advisory(
+      "cargo-mutants",
+      path,
+      "Other cargo-mutants settings changed, so the effective mutation run is unverified.",
+    );
+  }
+  return [];
+}
+
 export function compareEngines(comparison: GateComparison): GateFinding[] {
   const stryker = new Map<string, string>();
   const mutmut = new Map<string, string>();
+  const cargoMutants: string[] = [];
   for (const path of [...comparison.changed].sort()) {
     const name = posix.basename(path);
     const directory = posix.dirname(path);
     if (STRYKER_NAMES.includes(name)) stryker.set(directory, path);
     if (name === "pyproject.toml" || name === "setup.cfg") mutmut.set(directory, path);
+    if (/(?:^|\/)\.cargo\/mutants\.toml$/.test(path)) cargoMutants.push(path);
   }
   return [
     ...[...stryker].flatMap(([directory, path]) => compareStryker(comparison, directory, path)),
     ...[...mutmut].flatMap(([directory, path]) => compareMutmut(comparison, directory, path)),
+    ...cargoMutants.flatMap((path) => compareCargoMutants(comparison, path)),
   ];
 }

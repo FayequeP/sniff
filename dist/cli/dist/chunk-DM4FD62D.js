@@ -1164,6 +1164,223 @@ function testSettings(text) {
   return JSON.stringify(settings);
 }
 
+// ../cli/src/languages/rust/mutate.ts
+import { existsSync as existsSync2, mkdtempSync as mkdtempSync2, readFileSync as readFileSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { tmpdir as tmpdir2 } from "node:os";
+import { dirname as dirname2, join as join2, relative as relative2, sep as sep2 } from "node:path";
+var CARGO_MUTANTS_INSTALL = "cargo install --locked cargo-mutants@27.1.0";
+var MAJOR = "27";
+var Position = external_exports.object({ line: external_exports.int().positive(), column: external_exports.int().nonnegative() });
+var MutantRecord = external_exports.object({
+  name: external_exports.string(),
+  package: external_exports.string(),
+  file: external_exports.string(),
+  span: external_exports.object({ start: Position, end: Position }),
+  replacement: external_exports.string(),
+  genre: external_exports.string()
+});
+var Outcomes = external_exports.object({
+  cargo_mutants_version: external_exports.string(),
+  outcomes: external_exports.array(
+    external_exports.object({
+      scenario: external_exports.union([external_exports.literal("Baseline"), external_exports.object({ Mutant: MutantRecord })]),
+      summary: external_exports.enum([
+        "Success",
+        "CaughtMutant",
+        "MissedMutant",
+        "Unviable",
+        "Timeout",
+        "Failure"
+      ])
+    })
+  )
+});
+function inDiff(projectRoot, workspaceRoot, files) {
+  const hunks = [];
+  for (const file of files) {
+    if (file.ranges.length === 0) continue;
+    const absolute = join2(workspaceRoot, file.path);
+    const path = relative2(projectRoot, absolute).split(sep2).join("/");
+    if (path.startsWith("..") || !existsSync2(absolute)) continue;
+    const lines = readFileSync2(absolute, "utf8").split(/\r?\n/);
+    hunks.push(`--- a/${path}
++++ b/${path}
+`);
+    for (const { start, end } of file.ranges) {
+      const added = lines.slice(start - 1, end);
+      hunks.push(
+        `@@ -${start - 1},0 +${start},${added.length} @@
+${added.map((line) => `+${line}
+`).join("")}`
+      );
+    }
+  }
+  return hunks.join("");
+}
+function parseOutcomes(text, projectRoot, workspaceRoot) {
+  const parsed = Outcomes.safeParse(JSON.parse(text));
+  const empty = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
+  if (!parsed.success)
+    return {
+      version: null,
+      counts: empty,
+      mutants: [],
+      error: {
+        code: "engine_failed",
+        message: "cargo-mutants outcomes.json has an unexpected format."
+      }
+    };
+  const counts = { ...empty };
+  const mutants = [];
+  const sources = /* @__PURE__ */ new Map();
+  for (const outcome of parsed.data.outcomes) {
+    if (outcome.scenario === "Baseline") {
+      if (outcome.summary !== "Success")
+        return {
+          version: parsed.data.cargo_mutants_version,
+          counts: empty,
+          mutants: [],
+          error: {
+            code: "engine_failed",
+            message: "The unmutated Rust tests failed under cargo-mutants."
+          }
+        };
+      continue;
+    }
+    const mutant = outcome.scenario.Mutant;
+    if (outcome.summary === "CaughtMutant" || outcome.summary === "Timeout") counts.killed++;
+    else if (outcome.summary === "Unviable") counts.excluded++;
+    else if (outcome.summary === "MissedMutant") {
+      counts.survived++;
+      const absolute = join2(projectRoot, mutant.file);
+      const file = relative2(workspaceRoot, absolute).split(sep2).join("/");
+      let lines = sources.get(absolute);
+      if (!lines) {
+        lines = existsSync2(absolute) ? readFileSync2(absolute, "utf8").split(/\r?\n/) : [];
+        sources.set(absolute, lines);
+      }
+      const { start, end } = mutant.span;
+      const endLine = Math.max(start.line, end.line);
+      const original = start.line === end.line ? (lines[start.line - 1] ?? "").slice(start.column - 1, end.column - 1) : lines.slice(start.line - 1, end.line).join("\n").trim();
+      mutants.push({
+        file,
+        line: start.line,
+        endLine,
+        status: "survived",
+        mutator: mutant.genre,
+        original,
+        replacement: mutant.replacement,
+        tests: []
+      });
+    } else
+      return {
+        version: parsed.data.cargo_mutants_version,
+        counts: empty,
+        mutants: [],
+        error: {
+          code: "engine_failed",
+          message: `cargo-mutants reported ${outcome.summary} for ${mutant.name}.`
+        }
+      };
+  }
+  return { version: parsed.data.cargo_mutants_version, counts, mutants, error: null };
+}
+function runCargoMutants(options) {
+  const empty = { killed: 0, survived: 0, noCoverage: 0, excluded: 0 };
+  const failure = (code, message) => ({
+    version: null,
+    counts: empty,
+    mutants: [],
+    skipped: [],
+    error: { code, message }
+  });
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("NEXTEST_"))
+  );
+  env.NEXTEST_RETRIES = "0";
+  env.CARGO_TERM_COLOR = "never";
+  const version = spawnWithBudget(
+    "cargo",
+    ["mutants", "--version"],
+    { cwd: options.cwd, env, encoding: "utf8" },
+    options.budget
+  );
+  const match = /cargo-mutants (\d+)\.(\d+)\.(\d+)/.exec(version.stdout ?? "");
+  if (version.error || version.status !== 0 || !match)
+    return failure(
+      "engine_missing",
+      `cargo-mutants is not installed; run: ${CARGO_MUTANTS_INSTALL}`
+    );
+  if (match[1] !== MAJOR)
+    return failure(
+      "engine_missing",
+      `cargo-mutants ${match[1]}.${match[2]}.${match[3]} is not supported; run: ${CARGO_MUTANTS_INSTALL}`
+    );
+  const projects = /* @__PURE__ */ new Map();
+  for (const file of options.files) {
+    let dir = dirname2(join2(options.root, file.path));
+    while (!existsSync2(join2(dir, "Cargo.lock")) && relative2(options.root, dir) && !relative2(options.root, dir).startsWith(".."))
+      dir = dirname2(dir);
+    if (!existsSync2(join2(dir, "Cargo.lock"))) continue;
+    projects.set(dir, [...projects.get(dir) ?? [], file]);
+  }
+  const counts = { ...empty };
+  const mutants = [];
+  let reported = `${match[1]}.${match[2]}.${match[3]}`;
+  for (const [project, files] of projects) {
+    const scratch = mkdtempSync2(join2(tmpdir2(), "sniff-cargo-mutants-"));
+    try {
+      const diff = inDiff(project, options.root, files);
+      if (!diff) continue;
+      const diffPath = join2(scratch, "changes.diff");
+      writeFileSync2(diffPath, diff);
+      const output = join2(scratch, "out");
+      const run = spawnWithBudget(
+        "cargo",
+        [
+          "mutants",
+          "--in-diff",
+          diffPath,
+          "--test-tool",
+          "nextest",
+          "--output",
+          output,
+          "--no-shuffle",
+          "--jobs",
+          String(Math.max(1, options.concurrency ?? 1)),
+          "--colors",
+          "never"
+        ],
+        { cwd: project, env, encoding: "utf8", maxBuffer: 1 << 28 },
+        options.budget
+      );
+      if (run.error)
+        return failure("engine_failed", `cargo-mutants failed to start: ${run.error.message}`);
+      const outcomes = join2(output, "mutants.out", "outcomes.json");
+      if (![0, 2, 3, 4].includes(run.status ?? -1) || !existsSync2(outcomes)) {
+        if (run.status === 0 && !existsSync2(outcomes)) continue;
+        return failure(
+          "engine_failed",
+          `cargo-mutants exited with ${run.status}: ${(run.stderr ?? "").trim().split("\n").at(-1) ?? ""}`
+        );
+      }
+      const result = parseOutcomes(readFileSync2(outcomes, "utf8"), project, options.root);
+      if (result.error) return { ...result, skipped: [] };
+      reported = result.version ?? reported;
+      counts.killed += result.counts.killed;
+      counts.survived += result.counts.survived;
+      counts.excluded += result.counts.excluded;
+      mutants.push(...result.mutants);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return failure("engine_failed", `cargo-mutants failed: ${error.message}`);
+    } finally {
+      rmSync2(scratch, { recursive: true, force: true });
+    }
+  }
+  return { version: reported, counts, mutants, skipped: [], error: null };
+}
+
 // ../cli/src/languages/rust/index.ts
 function isRustTestPath(path) {
   if (/(?:^|\/)benches\//.test(path)) return false;
@@ -1212,7 +1429,8 @@ var rustAdapter = {
   mayContainTests: (source) => /#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|(?:[\w:]*::)?test\b|rstest|test_case)/.test(source),
   sourceFindings: doctestFindings,
   scan: (files, budget) => scanWithGrammar("rust", files, budget),
-  config: { matches: isRustConfig, findings: rustConfigFindings }
+  config: { matches: isRustConfig, findings: rustConfigFindings },
+  mutate: runCargoMutants
 };
 
 // ../cli/src/languages/index.ts

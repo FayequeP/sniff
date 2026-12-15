@@ -3,6 +3,7 @@ import { scanWithGrammar } from "../tree-sitter.js";
 import type { LanguageAdapter } from "../types.js";
 import { findRustProject, runRustCensus } from "./census.js";
 import { isNextestConfig, isRustConfig, rustConfigFindings } from "./config.js";
+import { runCargoMutants } from "./mutate.js";
 
 export function isRustTestPath(path: string): boolean {
   if (/(?:^|\/)benches\//.test(path)) return false;
@@ -64,4 +65,5 @@ export const rustAdapter: LanguageAdapter = {
   sourceFindings: doctestFindings,
   scan: (files, budget) => scanWithGrammar("rust", files, budget),
   config: { matches: isRustConfig, findings: rustConfigFindings },
+  mutate: runCargoMutants,
 };

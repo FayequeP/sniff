@@ -163,7 +163,15 @@ var GateTamperEvidence = external_exports.object({
   findings: external_exports.array(
     external_exports.object({
       kind: external_exports.enum(["violation", "advisory"]),
-      surface: external_exports.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
+      surface: external_exports.enum([
+        "policy",
+        "sniff",
+        "stryker",
+        "mutmut",
+        "cargo-mutants",
+        "test_selection",
+        "workflow"
+      ]),
       path: external_exports.string(),
       detail: external_exports.string()
     })

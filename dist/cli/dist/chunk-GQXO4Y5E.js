@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-OVQLPEAK.js";
+} from "./chunk-DM4FD62D.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -26,7 +26,7 @@ import {
 import {
   ASSERTION_CONTRACT,
   buildVerdict
-} from "./chunk-VOM3DJ3U.js";
+} from "./chunk-P56GOWJD.js";
 import {
   rememberSourceTitles
 } from "./chunk-N66VKODG.js";

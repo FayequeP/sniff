@@ -185,7 +185,15 @@ export const GateTamperEvidence = z.object({
   findings: z.array(
     z.object({
       kind: z.enum(["violation", "advisory"]),
-      surface: z.enum(["policy", "sniff", "stryker", "mutmut", "test_selection", "workflow"]),
+      surface: z.enum([
+        "policy",
+        "sniff",
+        "stryker",
+        "mutmut",
+        "cargo-mutants",
+        "test_selection",
+        "workflow",
+      ]),
       path: z.string(),
       detail: z.string(),
     }),
