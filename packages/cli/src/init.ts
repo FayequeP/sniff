@@ -30,6 +30,11 @@ const SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca
 const SETUP_PNPM = "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1";
 const SETUP_BUN = "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0";
 const UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
+const RUST_TOOLCHAIN =
+  "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10";
+const INSTALL_ACTION = "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1";
+export const NEXTEST_VERSION = "0.9.152";
+export const CARGO_MUTANTS_VERSION = "27.1.0";
 const LOCKFILES = {
   npm: ["package-lock.json", "npm-shrinkwrap.json"],
   pnpm: ["pnpm-lock.yaml"],
@@ -53,7 +58,8 @@ const MUTMUT_PROBE = "import importlib.metadata as m; print(m.version('mutmut'))
 
 type PackageManager = keyof typeof LOCKFILES;
 type JsRunner = "vitest" | "jest" | "mocha";
-type Runner = JsRunner | "pytest";
+type Runner = JsRunner | "pytest" | "nextest";
+const JS_RUNNERS: readonly string[] = ["vitest", "jest", "mocha"];
 
 export interface InitOptions {
   cwd: string;
@@ -120,6 +126,7 @@ interface Plan {
   checkCwd: string;
   checkPath?: string;
   localNodeOk: boolean;
+  localRustOk: boolean;
 }
 
 class Stop extends Error {}
@@ -315,9 +322,10 @@ export function checkWorkflow(input: {
     bunVersion?: string;
   };
   python?: { version: string; install: string };
+  rust?: boolean;
   separateDeletions?: boolean;
 }): string {
-  const { node, python, separateDeletions } = input;
+  const { node, python, rust, separateDeletions } = input;
   const workdir = (dir: string) => (dir === "." ? "" : `\n        working-directory: ${dir}`);
   const steps: string[] = [
     `      - uses: ${CHECKOUT}
@@ -383,6 +391,16 @@ ${install}
           done
           test "$(python3 -c 'import sys; print(sys.prefix)')" = "$RUNNER_TEMP/sniff-venv"
           python3 -c "import importlib.metadata as m, sys; sys.exit(m.version('mutmut') != '${MUTMUT_VERSION}')"`,
+    );
+  }
+  if (rust) {
+    steps.push(
+      `      - uses: ${RUST_TOOLCHAIN}
+        with:
+          toolchain: stable`,
+      `      - uses: ${INSTALL_ACTION}
+        with:
+          tool: cargo-nextest@${NEXTEST_VERSION},cargo-mutants@${CARGO_MUTANTS_VERSION}`,
     );
   }
   steps.push(
@@ -602,13 +620,21 @@ function planInit(options: InitOptions, io: InitIO, allowProbe: boolean): Plan {
   if (js?.includes(" ")) blockers.push(js);
   else if (js) runners.push(js as JsRunner);
   if (hasPytestConfig(pyConfigs)) runners.push("pytest");
+  if (existsSync(join(workspace, "Cargo.toml"))) {
+    if (ancestors(workspace, root).some((dir) => existsSync(join(dir, "Cargo.lock"))))
+      runners.push("nextest");
+    else
+      blockers.push(
+        `No Cargo.lock was found from ${workspaceRel} up to the repository root. Commit Cargo.lock so CI tests exactly what you tested.`,
+      );
+  }
   if (runners.length === 0 && blockers.length === 0) {
     const workspaces =
       pkg?.workspaces !== undefined || existsSync(join(workspace, "pnpm-workspace.yaml"));
     blockers.push(
       workspaces
         ? "This is a workspace root without its own test runner. Run sniff init from the package to check, or pass --workspace <dir>."
-        : `No supported test runner was found in ${workspaceRel}. Sniff supports Vitest, Jest, Mocha, and pytest.`,
+        : `No supported test runner was found in ${workspaceRel}. Sniff supports Vitest, Jest, Mocha, pytest, and cargo-nextest.`,
     );
   }
   if (
@@ -629,10 +655,11 @@ function planInit(options: InitOptions, io: InitIO, allowProbe: boolean): Plan {
       options: ["all"],
     });
   }
-  const jsRunner = runners.find((name): name is JsRunner => name !== "pytest");
+  const jsRunner = runners.find((name): name is JsRunner => JS_RUNNERS.includes(name));
 
   let checkPath: string | undefined;
   let localNodeOk = true;
+  let localRustOk = true;
   let node: Parameters<typeof checkWorkflow>[0]["node"];
   let python: Parameters<typeof checkWorkflow>[0]["python"];
 
@@ -985,6 +1012,21 @@ function planInit(options: InitOptions, io: InitIO, allowProbe: boolean): Plan {
     }
   }
 
+  if (runners.includes("nextest")) {
+    for (const [tool, install] of [
+      ["nextest", `cargo install --locked cargo-nextest@${NEXTEST_VERSION}`],
+      ["mutants", `cargo install --locked cargo-mutants@${CARGO_MUTANTS_VERSION}`],
+    ] as const) {
+      const result = probe("cargo", [tool, "--version"], workspace);
+      if (result && result.status !== 0) {
+        localRustOk = false;
+        warnings.push(
+          `cargo-${tool} is not available locally, so init will not run a local check. Sniff never installs Rust tools; to check locally, run: ${install}`,
+        );
+      }
+    }
+  }
+
   const files = [
     {
       path: CHECK_WORKFLOW,
@@ -993,6 +1035,7 @@ function planInit(options: InitOptions, io: InitIO, allowProbe: boolean): Plan {
         workspace: workspaceRel,
         node,
         python,
+        rust: runners.includes("nextest"),
         separateDeletions: deletions === "separate",
       }),
     },
@@ -1041,6 +1084,7 @@ function planInit(options: InitOptions, io: InitIO, allowProbe: boolean): Plan {
     checkCwd: workspace,
     checkPath,
     localNodeOk,
+    localRustOk,
   };
 }
 
@@ -1219,7 +1263,7 @@ function firstCheck(plan: Plan, io: InitIO): number {
     );
     return 0;
   }
-  if (!plan.localNodeOk) return 0;
+  if (!plan.localNodeOk || !plan.localRustOk) return 0;
   io.out(
     `Running a first check against ${plan.base}. A clean tree or config-only change is reported as skipped, not as a mutation result.\n`,
   );

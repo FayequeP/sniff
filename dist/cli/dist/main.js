@@ -15,7 +15,7 @@ var USAGE = `Usage:
               [--equivalence auto|native|off] [--witness-diagnostics <dir>]
   sniff guard --base <sha> --head <sha> --candidate <sha>
               [--repository <owner/repo> --pull-request <number>] [--require-policy]
-  sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|all]
+  sniff init [--yes] [--workspace <dir>] [--runner vitest|jest|mocha|pytest|nextest|all]
              [--package-manager npm|pnpm|yarn|bun]
              [--python <path>] [--python-install <command>] [--base <ref>]
              [--runs-on <label>] [--deletions inline|separate] [--check]
@@ -136,7 +136,7 @@ async function init(argv) {
     process.stderr.write("Running Sniff under Bun is unsupported; run it with Node.\n");
     return 2;
   }
-  const { defaultInitIO, runInit } = await import("./chunk-G5LDBGB3.js");
+  const { defaultInitIO, runInit } = await import("./chunk-YZNKXSAU.js");
   return runInit(
     {
       cwd: process.cwd(),

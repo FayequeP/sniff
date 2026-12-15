@@ -45,6 +45,10 @@ var SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e
 var SETUP_PNPM = "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1";
 var SETUP_BUN = "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0";
 var UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
+var RUST_TOOLCHAIN = "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10";
+var INSTALL_ACTION = "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1";
+var NEXTEST_VERSION = "0.9.152";
+var CARGO_MUTANTS_VERSION = "27.1.0";
 var LOCKFILES = {
   npm: ["package-lock.json", "npm-shrinkwrap.json"],
   pnpm: ["pnpm-lock.yaml"],
@@ -64,6 +68,7 @@ var STRYKER_CONFIGS = [
 ].flatMap((name) => ["json", "js", "mjs", "cjs"].map((ext) => `${name}.${ext}`));
 var PYTHON_PROBE = "import json, os, sys; print(json.dumps({'executable': sys.executable, 'prefix': sys.prefix, 'base': sys.base_prefix, 'version': list(sys.version_info[:2])}))";
 var MUTMUT_PROBE = "import importlib.metadata as m; print(m.version('mutmut'))";
+var JS_RUNNERS = ["vitest", "jest", "mocha"];
 var Stop = class extends Error {
 };
 var ACTION_NODE = [
@@ -217,7 +222,7 @@ function venvPython(env) {
   return existsSync(join(env, "Scripts", "python.exe")) ? join(env, "Scripts", "python.exe") : join(env, "python.exe");
 }
 function checkWorkflow(input) {
-  const { node, python, separateDeletions } = input;
+  const { node, python, rust, separateDeletions } = input;
   const workdir = (dir) => dir === "." ? "" : `
         working-directory: ${dir}`;
   const steps = [
@@ -286,6 +291,16 @@ ${install}
           done
           test "$(python3 -c 'import sys; print(sys.prefix)')" = "$RUNNER_TEMP/sniff-venv"
           python3 -c "import importlib.metadata as m, sys; sys.exit(m.version('mutmut') != '${MUTMUT_VERSION}')"`
+    );
+  }
+  if (rust) {
+    steps.push(
+      `      - uses: ${RUST_TOOLCHAIN}
+        with:
+          toolchain: stable`,
+      `      - uses: ${INSTALL_ACTION}
+        with:
+          tool: cargo-nextest@${NEXTEST_VERSION},cargo-mutants@${CARGO_MUTANTS_VERSION}`
     );
   }
   steps.push(
@@ -489,10 +504,18 @@ function planInit(options, io, allowProbe) {
   if (js?.includes(" ")) blockers.push(js);
   else if (js) runners.push(js);
   if (hasPytestConfig(pyConfigs)) runners.push("pytest");
+  if (existsSync(join(workspace, "Cargo.toml"))) {
+    if (ancestors(workspace, root).some((dir) => existsSync(join(dir, "Cargo.lock"))))
+      runners.push("nextest");
+    else
+      blockers.push(
+        `No Cargo.lock was found from ${workspaceRel} up to the repository root. Commit Cargo.lock so CI tests exactly what you tested.`
+      );
+  }
   if (runners.length === 0 && blockers.length === 0) {
     const workspaces = pkg?.workspaces !== void 0 || existsSync(join(workspace, "pnpm-workspace.yaml"));
     blockers.push(
-      workspaces ? "This is a workspace root without its own test runner. Run sniff init from the package to check, or pass --workspace <dir>." : `No supported test runner was found in ${workspaceRel}. Sniff supports Vitest, Jest, Mocha, and pytest.`
+      workspaces ? "This is a workspace root without its own test runner. Run sniff init from the package to check, or pass --workspace <dir>." : `No supported test runner was found in ${workspaceRel}. Sniff supports Vitest, Jest, Mocha, pytest, and cargo-nextest.`
     );
   }
   if (options.runner !== void 0 && options.runner !== "all" && (runners.length !== 1 || options.runner !== runners[0])) {
@@ -507,9 +530,10 @@ function planInit(options, io, allowProbe) {
       options: ["all"]
     });
   }
-  const jsRunner = runners.find((name) => name !== "pytest");
+  const jsRunner = runners.find((name) => JS_RUNNERS.includes(name));
   let checkPath;
   let localNodeOk = true;
+  let localRustOk = true;
   let node;
   let python;
   if (jsRunner && pkg) {
@@ -806,6 +830,20 @@ function planInit(options, io, allowProbe) {
       }
     }
   }
+  if (runners.includes("nextest")) {
+    for (const [tool, install] of [
+      ["nextest", `cargo install --locked cargo-nextest@${NEXTEST_VERSION}`],
+      ["mutants", `cargo install --locked cargo-mutants@${CARGO_MUTANTS_VERSION}`]
+    ]) {
+      const result = probe("cargo", [tool, "--version"], workspace);
+      if (result && result.status !== 0) {
+        localRustOk = false;
+        warnings.push(
+          `cargo-${tool} is not available locally, so init will not run a local check. Sniff never installs Rust tools; to check locally, run: ${install}`
+        );
+      }
+    }
+  }
   const files = [
     {
       path: CHECK_WORKFLOW,
@@ -814,6 +852,7 @@ function planInit(options, io, allowProbe) {
         workspace: workspaceRel,
         node,
         python,
+        rust: runners.includes("nextest"),
         separateDeletions: deletions === "separate"
       })
     },
@@ -859,7 +898,8 @@ function planInit(options, io, allowProbe) {
     base,
     checkCwd: workspace,
     checkPath,
-    localNodeOk
+    localNodeOk,
+    localRustOk
   };
 }
 function flagsFor(options) {
@@ -1046,7 +1086,7 @@ function firstCheck(plan, io) {
     );
     return 0;
   }
-  if (!plan.localNodeOk) return 0;
+  if (!plan.localNodeOk || !plan.localRustOk) return 0;
   io.out(
     `Running a first check against ${plan.base}. A clean tree or config-only change is reported as skipped, not as a mutation result.
 `
@@ -1124,7 +1164,9 @@ Choose 1-${options.length}: `
   };
 }
 export {
+  CARGO_MUTANTS_VERSION,
   MUTMUT_VERSION,
+  NEXTEST_VERSION,
   SNIFF_ACTION_SHA,
   STRYKER_VERSION,
   checkWorkflow,

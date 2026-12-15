@@ -955,3 +955,75 @@ it("stops with instructions from the built CLI when no terminal is attached", ()
   );
   expect(dirname(bin)).toBeTruthy();
 });
+
+describe("sniff init for Rust", () => {
+  const cargo = (available: boolean) => {
+    const calls: string[][] = [];
+    const io = fake({
+      exec(command, args) {
+        calls.push([command, ...args]);
+        return available
+          ? { status: 0, stdout: `cargo-${args[0]} 1.0.0\n`, stderr: "" }
+          : { status: 101, stdout: "", stderr: "no such command" };
+      },
+    });
+    return { ...io, calls };
+  };
+  const crate = (lock = true) => {
+    repo.write("Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n');
+    if (lock) repo.write("Cargo.lock", "version = 4\n");
+    repo.write("src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n");
+    repo.commit("base");
+  };
+
+  it("writes the pinned toolchain and install steps and runs the first check with the tools present", async () => {
+    crate();
+    const run = cargo(true);
+    expect(await init({ base: "HEAD", yes: true, runsOn: "self-hosted-linux" }, run.io)).toBe(0);
+    expect(run.calls).toEqual([
+      ["cargo", "nextest", "--version"],
+      ["cargo", "mutants", "--version"],
+    ]);
+    const workflow = read(CHECK);
+    expect(workflow).toContain(
+      "      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10\n        with:\n          toolchain: stable\n",
+    );
+    expect(workflow).toContain(
+      "      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1\n        with:\n          tool: cargo-nextest@0.9.152,cargo-mutants@27.1.0\n",
+    );
+    expect(workflow).toContain("runs-on: self-hosted-linux");
+    expect(workflow.indexOf("taiki-e/install-action")).toBeLessThan(workflow.indexOf("id: sniff"));
+    expect(parse(workflow).jobs.analysis.steps).toHaveLength(6);
+    expect(run.installs).toEqual([]);
+    expect(run.checks).toHaveLength(1);
+  });
+
+  it("warns with install lines and skips the local check when the Rust tools are missing", async () => {
+    crate();
+    const run = cargo(false);
+    expect(await init({ base: "HEAD", yes: true }, run.io)).toBe(0);
+    expect(run.output()).toContain("cargo install --locked cargo-nextest@0.9.152");
+    expect(run.output()).toContain("cargo install --locked cargo-mutants@27.1.0");
+    expect(run.checks).toEqual([]);
+    expect(read(CHECK)).toContain("tool: cargo-nextest@0.9.152,cargo-mutants@27.1.0");
+  });
+
+  it("blocks a crate without Cargo.lock and leaves non-Rust workflows unchanged", async () => {
+    crate(false);
+    const run = cargo(true);
+    expect(await init({ base: "HEAD", yes: true }, run.io)).toBe(2);
+    expect(run.output()).toContain("No Cargo.lock was found");
+    expect(existsSync(join(repo.dir, CHECK))).toBe(false);
+    const plain = checkWorkflow({ runsOn: "ubuntu-latest", workspace: "." });
+    expect(checkWorkflow({ runsOn: "ubuntu-latest", workspace: ".", rust: false })).toBe(plain);
+    expect(plain).not.toContain("rust-toolchain");
+  });
+
+  it("accepts --runner nextest and asks before probing without a terminal", async () => {
+    crate();
+    const run = cargo(true);
+    expect(await init({ base: "HEAD", runner: "nextest" }, run.io)).toBe(2);
+    expect(run.calls).toEqual([]);
+    expect(run.output()).toContain("cargo nextest --version");
+  });
+});
