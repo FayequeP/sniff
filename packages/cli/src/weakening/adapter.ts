@@ -86,7 +86,28 @@ export function adapterWeakening({
     });
   }
   budget?.check();
-  findings.push(...testFindings(sources));
+  const scanned = new Map<
+    AdapterSource,
+    { base: TestFacts[] | string; head: TestFacts[] | string }
+  >();
+  for (const adapter of new Set(sources.map((source) => source.adapter))) {
+    const own = sources.filter((source) => source.adapter === adapter);
+    const requests = own.flatMap((source) => [
+      ...(source.base === null
+        ? []
+        : [{ path: source.oldPath ?? source.path, source: source.base }]),
+      ...(source.head === null ? [] : [{ path: source.path, source: source.head }]),
+    ]);
+    const results = requests.length ? adapter.scan(requests, budget) : [];
+    let next = 0;
+    for (const source of own) {
+      scanned.set(source, {
+        base: source.base === null ? [] : (results[next++] ?? "no scan result"),
+        head: source.head === null ? [] : (results[next++] ?? "no scan result"),
+      });
+    }
+  }
+  findings.push(...testFindings(sources, scanned));
   return findings.sort(
     (a, b) =>
       (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) ||
@@ -95,7 +116,10 @@ export function adapterWeakening({
   );
 }
 
-function testFindings(sources: readonly AdapterSource[]): WeakeningFinding[] {
+function testFindings(
+  sources: readonly AdapterSource[],
+  scanned: Map<AdapterSource, { base: TestFacts[] | string; head: TestFacts[] | string }>,
+): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const pairs: [Located, Located][] = [];
   const gone: { source: AdapterSource; located: Located }[] = [];
@@ -113,8 +137,7 @@ function testFindings(sources: readonly AdapterSource[]): WeakeningFinding[] {
         detail: `test file ${source.path} was deleted`,
       });
     }
-    const baseTests = source.base === null ? [] : source.adapter.scan(baseFile, source.base);
-    const headTests = source.head === null ? [] : source.adapter.scan(source.path, source.head);
+    const { base: baseTests = [], head: headTests = [] } = scanned.get(source) ?? {};
     if (typeof baseTests === "string" || typeof headTests === "string") {
       if (source.status === "D") continue;
       const failed = [

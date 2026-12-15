@@ -37,7 +37,10 @@ export interface LanguageAdapter {
   isRunnerConfig(path: string): boolean;
   findProject(at: Workspace, file: string): { cwd: string } | string;
   census(request: CensusRequest): CensusRun<AdapterRunner>;
-  scan(path: string, source: string): TestFacts[] | string;
+  scan(
+    files: readonly { path: string; source: string }[],
+    budget?: RunBudget,
+  ): (TestFacts[] | string)[];
   config?: {
     matches(path: string): boolean;
     findings(path: string, base: string | null, head: string | null): WeakeningFinding[];

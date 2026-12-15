@@ -27,6 +27,24 @@ interface FakeTest {
 const parse = (source: string): FakeTest[] => (JSON.parse(source) as { tests: FakeTest[] }).tests;
 const fake = (...tests: FakeTest[]) => JSON.stringify({ tests });
 
+function scanFake(source: string): TestFacts[] | string {
+  try {
+    return parse(source).map((test, index) => ({
+      name: test.name,
+      line: index + 1,
+      hash: test.name,
+      assertions: test.assertions ?? 1,
+      skips: test.skips ?? [],
+      params: test.rows
+        ? [{ group: "case", rows: test.rows.map((key) => ({ key, skips: [] })) }]
+        : [],
+      patterns: test.patterns ?? [],
+    }));
+  } catch {
+    return "invalid fake source";
+  }
+}
+
 const mutate = vi.fn();
 const fakeAdapter: LanguageAdapter = {
   id: "rust",
@@ -55,23 +73,7 @@ const fakeAdapter: LanguageAdapter = {
       reason: failed ? "a test failed" : null,
     };
   },
-  scan(_path, source): TestFacts[] | string {
-    try {
-      return parse(source).map((test, index) => ({
-        name: test.name,
-        line: index + 1,
-        hash: test.name,
-        assertions: test.assertions ?? 1,
-        skips: test.skips ?? [],
-        params: test.rows
-          ? [{ group: "case", rows: test.rows.map((key) => ({ key, skips: [] })) }]
-          : [],
-        patterns: test.patterns ?? [],
-      }));
-    } catch {
-      return "invalid fake source";
-    }
-  },
+  scan: (files) => files.map(({ source }) => scanFake(source)),
   config: {
     matches: (path) => path.split("/").at(-1) === "fake-project.toml",
     findings: (path) => [
@@ -253,6 +255,18 @@ describe("language adapter seam", () => {
         ]),
       );
       expect(rules.filter((rule) => rule.endsWith(":error"))).toEqual([]);
+    });
+
+    it("reports an unparsable adapter test file as a parse warning", () => {
+      repo.write("tests/api.fk", "{");
+      const verdict = check();
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "test_parse_failed",
+          severity: "warning",
+          file: "tests/api.fk",
+        }),
+      );
     });
 
     it("treats a changed adapter runner config as an unverified census", () => {
