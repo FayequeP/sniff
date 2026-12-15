@@ -48,7 +48,14 @@ function scanWithGrammar(language, files, budget) {
 }
 
 // ../cli/src/languages/rust/census.ts
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 
@@ -928,6 +935,13 @@ function decode(text) {
     );
   });
 }
+function canonical(path) {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
 function modulePath(targetRoot, file) {
   if (file === targetRoot) return "";
   const base = dirname(targetRoot);
@@ -1042,7 +1056,7 @@ function runRustCensus(request) {
         for (const kind of target.kind)
           targets.set(
             `${pkg.name}\0${target.name}\0${LIBRARY_KINDS.has(kind) ? "lib" : kind}`,
-            target.src_path
+            canonical(target.src_path)
           );
     const list = cargo(["nextest", "list", ...common, "--message-format", "json"], request.budget);
     if (list.error || list.status !== 0)
@@ -1101,7 +1115,7 @@ function runRustCensus(request) {
       suites,
       targets,
       outcomes,
-      request.root
+      canonical(request.root)
     );
     problems.push(...attributed.problems);
     if (problems.length) return { ...unverified(problems.join("; ")), tests: attributed.tests };
