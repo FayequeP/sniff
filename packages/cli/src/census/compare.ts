@@ -284,7 +284,7 @@ export function compareCensus(
       };
       const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      const removalDetail = (() => {
+      const removal = (() => {
         try {
           const removal = removals.filter(
             (proof) =>
@@ -305,19 +305,34 @@ export function compareCensus(
           const lines = removed.lines
             .map(({ line, text }) => `line ${line} \`${text}\``)
             .join(", ");
-          return exact
-            ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
+          if (exact && removed.advisory === true)
+            return {
+              severity: "warning" as const,
+              detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
                 counted
                   ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
                   : ""
-              } This is a warning and doesn't fail the check.`
-            : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`;
+              } This is a warning and doesn't fail the check.`,
+            };
+          return exact
+            ? {
+                severity: "error" as const,
+                detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${
+                  counted
+                    ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.`
+                    : ""
+                } Restore the assertion, or have a maintainer approve the removal by overriding the required check.`,
+              }
+            : {
+                severity: "warning" as const,
+                detail: `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`,
+              };
         } catch {
           return undefined;
         }
       })();
-      if (removalDetail !== undefined && !(runtimeLoss && staticLoss)) {
-        finding("assertions_removed", after, removalDetail, after.file, "warning");
+      if (removal !== undefined && !(runtimeLoss && staticLoss)) {
+        finding("assertions_removed", after, removal.detail, after.file, removal.severity);
       } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss
           ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${

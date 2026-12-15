@@ -22,9 +22,6 @@ import { runCheck } from "../src/check.js";
 import type { AssertionLossProof } from "../src/weakening/assertion-loss.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
-const REMOVAL_WARNING = expect.stringMatching(
-  /^\d+ assertions? removed from a test that passed before and after \(base line .* This is a warning and doesn't fail the check\.$/,
-);
 type Runner = "vitest" | "jest";
 type Mode = "working" | "fixed";
 
@@ -103,6 +100,9 @@ function nativeTest(runner: Runner) {
 
 const supported = "test('supported', () => { expect(4).toBe(4); expect(5).toBe(5); });\n";
 const weakened = supported.replace(" expect(5).toBe(5);", "");
+const REMOVAL_BLOCK = expect.stringMatching(
+  /^\d+ assertions? removed from a test that passed before and after \(base line .* Restore the assertion, or have a maintainer approve the removal by overriding the required check\.$/,
+);
 
 describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) => {
   describe.skipIf(!packages[runner])("real runner", { timeout: 120_000 }, () => {
@@ -152,7 +152,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
           verdict,
           JSON.stringify({ runner, mode, binding, externalFirst, verdict }),
         ).toMatchObject({
-          status: "pass",
+          status: "fail",
           census: { base: { state: "ok" }, head: { state: "ok" } },
         });
         for (const side of ["base", "head"] as const) {
@@ -169,9 +169,9 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         expect(verdict.weakening).toContainEqual(
           expect.objectContaining({
             rule: "assertions_removed",
-            severity: "warning",
+            severity: "error",
             test: "supported",
-            detail: REMOVAL_WARNING,
+            detail: REMOVAL_BLOCK,
           }),
         );
       },
@@ -274,7 +274,7 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
               verdict,
               JSON.stringify({ runner, mode, reverse, moved, verdict }),
             ).toMatchObject({
-              status: moved ? "fail" : "pass",
+              status: "fail",
               census: { base: { state: "ok" }, head: { state: "ok" } },
             });
             for (const [side, count] of [
@@ -290,8 +290,9 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
             expect(verdict.weakening).toContainEqual(
               expect.objectContaining({
                 rule: "assertions_removed",
-                severity: moved ? "error" : "warning",
+                severity: "error",
                 test: "supported",
+                ...(moved ? {} : { detail: REMOVAL_BLOCK }),
               }),
             );
           }
@@ -383,13 +384,13 @@ describe.each<Runner>(["vitest", "jest"])("%s assertion attribution", (runner) =
         state: "ok",
         tests: [{ assertions: null }, { assertions: null }],
       });
-      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
       expect(verdict.weakening).toContainEqual(
         expect.objectContaining({
           rule: "assertions_removed",
-          severity: "warning",
+          severity: "error",
           test: "supported",
-          detail: REMOVAL_WARNING,
+          detail: REMOVAL_BLOCK,
         }),
       );
     });

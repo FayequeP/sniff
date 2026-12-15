@@ -22,8 +22,16 @@ import type { Classification } from "../classify.js";
 import { type ChangedFile, type Diff, git } from "../diff.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "./assertion-loss.js";
-import { type Removal, type RemovalSide, removedAssertions } from "./js-removal.js";
-import { jsLooseningFacts, looseningPatterns } from "./loosening.js";
+import { type CompoundCandidate, compoundCandidate } from "./compound.js";
+import {
+  plainSetup,
+  type Removal,
+  type RemovalSide,
+  removedAssertions,
+  runnerSetupFiles,
+  trustsTsJest,
+} from "./js-removal.js";
+import { jsLooseningFacts, looseningPatterns, looseningSites } from "./loosening.js";
 
 export interface TestFileVersions {
   path: string;
@@ -295,6 +303,8 @@ const CONTEXT_ASSERTIONS = new Set([
 ]);
 const CONFIG_FILE =
   /^\.?(?:jest\.config|vitest\.config|vitest\.workspace|stryker\.config|stryker\.conf)\.(?:[cm]?[jt]s|json)$/;
+const RUNNER_CONFIG =
+  /^(?:package\.json|\.mocharc(?:\.[^/]+)?|(?:jest|vitest|vite)\.config\.[^/]+|vitest\.(?:workspace|projects)\.[^/]+)$/;
 const MODULE_FILE = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
 const TS_CONFIG = /^(?:tsconfig|jsconfig)(?:\.[^.]+)*\.json$/;
 const LOADER_CONFIG =
@@ -377,6 +387,7 @@ export function jsWeakening(
     head: Readonly<Record<string, boolean>>;
   },
   removals?: AssertionRemovalProof[],
+  compounds?: CompoundCandidate[],
 ): WeakeningFinding[] {
   budget?.check();
   const gitBudget = supervisedGroup ? undefined : budget;
@@ -984,6 +995,43 @@ export function jsWeakening(
     }
     return null;
   };
+  const setupPlain = (): boolean => {
+    try {
+      return setupClear();
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return false;
+    }
+  };
+  const setupClear = (): boolean => {
+    const manifests: string[] = [];
+    for (const path of snapshotPaths("head")) {
+      if (posix.basename(path) !== "package.json") continue;
+      const source = readSource(path, "head");
+      if (source === null) return false;
+      manifests.push(source);
+    }
+    const tsJest = trustsTsJest(manifests);
+    for (const path of snapshotPaths("head")) {
+      const name = posix.basename(path);
+      if (/(?:^|\/)node_modules\//.test(path)) return false;
+      if (!RUNNER_CONFIG.test(name)) continue;
+      const source = readSource(path, "head");
+      const entries = source === null ? null : runnerSetupFiles(name, source, tsJest);
+      if (entries === null) return false;
+      for (const entry of entries) {
+        const local = entry.replace(/^<rootDir>\//, "./");
+        if (!local.startsWith("./") && !local.startsWith("../")) return false;
+        const target = posix.normalize(posix.join(posix.dirname(path), local));
+        const resolved = ["", ".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]
+          .map((extension) => `${target}${extension}`)
+          .find((candidate) => snapshotPaths("head").has(candidate));
+        const setup = resolved === undefined ? null : readSource(resolved, "head");
+        if (resolved === undefined || setup === null || !plainSetup(setup, resolved)) return false;
+      }
+    }
+    return true;
+  };
   const provenLosses: AssertionLossProof[] | undefined = losses ? [] : undefined;
   const found: AssertionRemovalProof[] = [];
   const findings = [
@@ -1000,6 +1048,7 @@ export function jsWeakening(
             vitest: (path, side) => runnerIdentity?.[side][path] === true,
           }
         : undefined,
+      compounds,
     ),
     ...configFindings(diff.files),
   ].sort(
@@ -1015,8 +1064,15 @@ export function jsWeakening(
     diff.changedPaths.length > 0 &&
     found.every((proof) => proof.baseFile === proof.file) &&
     diff.changedPaths.every((path) => found.some((proof) => proof.file === path))
-  )
-    removals.push(...found);
+  ) {
+    const clear = found.every((proof) => !proof.advisory) && setupPlain();
+    if (clear || found.every((proof) => !proof.unscreened))
+      removals.push(
+        ...found.map(({ unscreened: _, ...proof }) =>
+          clear ? proof : { ...proof, advisory: true },
+        ),
+      );
+  }
   return findings;
 }
 
@@ -1036,6 +1092,7 @@ export function analyzeJsTests(
   readProofConfig?: ProofConfigLookup,
   losses?: AssertionLossProof[],
   removal?: RemovalOptions,
+  compounds?: CompoundCandidate[],
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const report = (
@@ -1897,6 +1954,8 @@ export function analyzeJsTests(
               ...proof,
               removed: found.removed,
               runners: found.runners,
+              ...(found.blocking ? {} : { advisory: true }),
+              ...(found.screened ? {} : { unscreened: true }),
               lines: found.statements.map(({ line, start, end }) => {
                 const text = sides.source.slice(start, end).replace(/\s+/g, " ");
                 return { line, text: text.length > 120 ? `${text.slice(0, 119)}…` : text };
@@ -2021,6 +2080,28 @@ export function analyzeJsTests(
           if (group !== undefined) reportedTestGroups.add(key);
           report(path, "assertion_loosened", "warning", test.line, test.id, patterns.join("; "));
         }
+      }
+      if (
+        compounds &&
+        sides &&
+        previous?.callback &&
+        test.callback &&
+        previous.id === test.id &&
+        !test.virtual &&
+        !previous.virtual &&
+        !test.parameterized &&
+        !test.conditional &&
+        !isDefinitelySkipped(test)
+      ) {
+        const sites = looseningSites(
+          jsLooseningFacts(previous.callback),
+          jsLooseningFacts(test.callback),
+        );
+        const found = sites.length
+          ? compoundCandidate(sides.head.program, test.callback, sites)
+          : null;
+        if (found && (found.paired.length > 0 || found.isolated.length > 0))
+          compounds.push({ file: path, test: `${path} › ${test.id}`, line: test.line, ...found });
       }
     }
   }

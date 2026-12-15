@@ -12,7 +12,7 @@ import {
   isCollected,
   isPythonConfig,
   pythonWeakening
-} from "./chunk-5IPH7DGB.js";
+} from "./chunk-36BKY4Q2.js";
 import {
   matchCensusFacts,
   readCensusModule,
@@ -29,9 +29,10 @@ import {
   external_exports
 } from "./chunk-EBUMQO4B.js";
 import {
+  compoundFindings,
   jsWeakening,
   scanCensusFacts
-} from "./chunk-RVURPMSY.js";
+} from "./chunk-LYY2U4TH.js";
 import {
   parse,
   parseExpression
@@ -225,24 +226,35 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
       };
       const proofMatches = losses.filter(matchesProof);
       const staticLoss = proofMatches.length === 1 && unique(base, before) && unique(head, after);
-      const removalDetail = (() => {
+      const removal = (() => {
         try {
-          const removal = removals.filter(
+          const removal2 = removals.filter(
             (proof) => matchesProof(proof) && proof.runners.some((runner) => runner === before.runner) && proof.runners.some((runner) => runner === after.runner)
           );
-          const removed = removal.length === 1 && unique(base, before) && unique(head, after) ? removal[0] : void 0;
+          const removed = removal2.length === 1 && unique(base, before) && unique(head, after) ? removal2[0] : void 0;
           if (!removed) return void 0;
           const counted = before.assertions !== null && after.assertions !== null;
           const exact = !counted || before.assertions - after.assertions === removed.removed;
           const calls = removed.removed === 1 ? "1 assertion" : `${removed.removed} assertions`;
           const lines = removed.lines.map(({ line, text }) => `line ${line} \`${text}\``).join(", ");
-          return exact ? `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.` : `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`;
+          if (exact && removed.advisory === true)
+            return {
+              severity: "warning",
+              detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} This is a warning and doesn't fail the check.`
+            };
+          return exact ? {
+            severity: "error",
+            detail: `${calls} removed from a test that passed before and after (base ${lines}). The rest of the test body is unchanged, and every path the pull request changes is a test file at the same path on both sides whose source differs from its base only by whole assertion statements removed from test bodies.${counted ? ` Executed assertions fell from ${before.assertions} to ${after.assertions}.` : ""} Restore the assertion, or have a maintainer approve the removal by overriding the required check.`
+          } : {
+            severity: "warning",
+            detail: `${calls} removed (base ${lines}), but executed assertions went from ${before.assertions} to ${after.assertions}, so the removal could not be confirmed.`
+          };
         } catch {
           return void 0;
         }
       })();
-      if (removalDetail !== void 0 && !(runtimeLoss && staticLoss)) {
-        finding("assertions_removed", after, removalDetail, after.file, "warning");
+      if (removal !== void 0 && !(runtimeLoss && staticLoss)) {
+        finding("assertions_removed", after, removal.detail, after.file, removal.severity);
       } else if (runtimeLoss || staticLoss) {
         const detail = runtimeLoss ? `Executed assertions fell from ${before.assertions} to ${after.assertions}.${staticLoss ? " The test's static assertion loss is corroborated." : " Static assertion loss could not be verified."}` : "The test's static assertion loss was not corroborated by an observable runtime count drop.";
         finding(
@@ -5385,8 +5397,9 @@ const classifications = new Map(input.classifications);
 try {
   const losses = [];
   const removals = [];
-  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals);
-  process.stdout.write(JSON.stringify({ findings, losses, removals }));
+  const compounds = [];
+  const findings = jsWeakening(input.diff, (path) => classifications.get(path) ?? undefined, input.workingTree, budget, process.pid, losses, input.runnerIdentity, removals, compounds);
+  process.stdout.write(JSON.stringify({ findings, losses, removals, compounds }));
 } catch (error) {
   if (error instanceof BudgetExceeded) process.stdout.write(JSON.stringify({ budgetError: error.message }));
   else if (error instanceof GitError) process.stdout.write(JSON.stringify({ gitError: error.message }));
@@ -5398,6 +5411,7 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   const git2 = new URL("../dist/diff.js", import.meta.url);
   const losses = [];
   const removals = [];
+  const compounds = [];
   const inline = () => ({
     findings: jsWeakening(
       diff,
@@ -5407,10 +5421,12 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
       void 0,
       losses,
       runnerIdentity,
-      removals
+      removals,
+      compounds
     ),
     losses,
-    removals
+    removals,
+    compounds
   });
   if (!budget) return inline();
   let compiled = true;
@@ -5418,6 +5434,8 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
     const dependencies = [
       ["./weakening/js.ts", "../dist/weakening/js.js"],
       ["./weakening/js-removal.ts", "../dist/weakening/js-removal.js"],
+      ["./weakening/compound.ts", "../dist/weakening/compound.js"],
+      ["./weakening/loosening.ts", "../dist/weakening/loosening.js"],
       ["./diff.ts", "../dist/diff.js"],
       ["./budget.ts", "../dist/budget.js"]
     ];
@@ -5462,7 +5480,8 @@ function javascriptWeakening(diff, classify2, workingTree, budget, runnerIdentit
   return {
     findings: result.findings,
     losses: result.losses,
-    removals: Array.isArray(result.removals) ? result.removals : []
+    removals: Array.isArray(result.removals) ? result.removals : [],
+    compounds: Array.isArray(result.compounds) ? result.compounds : []
   };
 }
 function runCheck(options2) {
@@ -5515,6 +5534,7 @@ function runCheck(options2) {
   let jsFindings = [];
   let jsLosses = [];
   let jsRemovals = [];
+  let jsCompounds = [];
   const pyLosses = [];
   let budgetError;
   let analyzerError;
@@ -5660,6 +5680,7 @@ function runCheck(options2) {
       jsFindings = javascript.findings;
       jsLosses = javascript.losses;
       jsRemovals = javascript.removals;
+      jsCompounds = javascript.compounds;
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       analyzerError = error instanceof GitError ? { code: "git", message: error.message } : { code: "engine_failed", message: "JavaScript weakening analysis failed." };
@@ -5718,7 +5739,11 @@ function runCheck(options2) {
     },
     mutants: results.flatMap((result) => result.mutants),
     skipped: [...uncollected, ...results.flatMap((result) => result.skipped)],
-    weakening: [...staticFindings, ...compared],
+    weakening: [
+      ...staticFindings,
+      ...compared,
+      ...compoundFindings(jsCompounds, [...jsFindings, ...compared])
+    ],
     census: census?.census,
     error: budgetError ?? analyzerError ?? (census?.error?.code === "test_failed" ? census.error : engineError ?? census?.error ?? null),
     durationMs: elapsed()

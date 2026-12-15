@@ -7,6 +7,7 @@ import {
   check,
   cleanupRepos,
   countErrors,
+  expectRemovalBlocks,
   file,
   fixture,
   imports,
@@ -83,13 +84,13 @@ describe.skipIf(!runners.jest)("Jest counter interference", { timeout: 120_000 }
         mode,
       );
 
-      expect(verdict.status, JSON.stringify(verdict)).toBe("pass");
+      expect(verdict.status, JSON.stringify(verdict)).toBe("fail");
       expect(observed(verdict, "base", "subject")?.assertions).toBeNull();
       expect(observed(verdict, "head", "subject")?.assertions).toBeNull();
       expect(observed(verdict, "base", "sibling")?.assertions).toBeNull();
       expect(observed(verdict, "head", "sibling")?.assertions).toBeNull();
       expect(warningFor(verdict, "subject")).toBe(true);
-      expect(countErrors(verdict)).toEqual([]);
+      expectRemovalBlocks(verdict, ["subject"]);
     },
   );
 
@@ -153,9 +154,8 @@ describe("Vitest TypeScript and test-owned completion", { timeout: 120_000 }, ()
     });
     expect(observed(verdict, "base", "subject")?.assertions).toBe(2);
     expect(observed(verdict, "head", "subject")?.assertions).toBe(1);
-    expect(countErrors(verdict)).toEqual([]);
-    expect(warningFor(verdict, "subject"), JSON.stringify(verdict.weakening)).toBe(true);
-    expect(verdict.status).toBe("pass");
+    expectRemovalBlocks(verdict, ["subject"]);
+    expect(verdict.status).toBe("fail");
   });
 
   describe.each(["genuine", "fake"] as const)("nested %s Vitest project", (kind) => {
