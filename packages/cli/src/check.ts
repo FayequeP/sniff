@@ -7,7 +7,7 @@ import { type CensusResult, calibrateCensus, runCensus } from "./census/index.js
 import type { Equivalence } from "./census/script.js";
 import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
-import { runMutmut } from "./engines/mutmut.js";
+import { type EngineResult, runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
 import { adapterForLanguage } from "./languages/index.js";
 import type { LanguageAdapter } from "./languages/types.js";
@@ -401,16 +401,29 @@ export function runCheck(options: CheckOptions): Verdict {
             }
             for (const [adapter, files] of adapterSources) {
               if (!adapter.mutate) continue;
-              adapterEngines.push({
-                adapter,
-                result: adapter.mutate({
+              let result: EngineResult;
+              try {
+                result = adapter.mutate({
                   root: at.root,
                   cwd: at.cwd,
                   files,
                   concurrency: options.concurrency,
                   budget,
-                }),
-              });
+                });
+              } catch (error) {
+                if (error instanceof BudgetExceeded) throw error;
+                result = {
+                  version: null,
+                  counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
+                  mutants: [],
+                  skipped: [],
+                  error: {
+                    code: "engine_failed",
+                    message: `${adapter.engine ?? adapter.id} failed.`,
+                  },
+                };
+              }
+              adapterEngines.push({ adapter, result });
             }
           }
         },
