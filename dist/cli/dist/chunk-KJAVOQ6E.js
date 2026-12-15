@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-L3PHMBUS.js";
+} from "./chunk-3MFQB4RY.js";
 import {
   PYTEST_CONFIGS,
   discover,
