@@ -134,6 +134,7 @@ beforeEach(() => {
       assertions: null,
       line: 1,
     })),
+    consideredFiles: request.files,
   }));
   mutate.mockReset();
 });
