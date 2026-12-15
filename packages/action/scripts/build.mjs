@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -28,9 +28,11 @@ const wrapper = await build({
 });
 cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
 cpSync(`${cli}/grammars`, `${dist}/grammars`, { recursive: true });
-cpSync(
-  createRequire(`${cli}/package.json`).resolve("web-tree-sitter/web-tree-sitter.wasm"),
+writeFileSync(
   `${dist}/grammars/web-tree-sitter.wasm`,
+  readFileSync(
+    createRequire(`${cli}/package.json`).resolve("web-tree-sitter/web-tree-sitter.wasm"),
+  ),
 );
 const shared = await build({
   ...common,
