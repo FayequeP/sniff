@@ -820,7 +820,10 @@ var HAS_WELLFORMED = !!"".isWellFormed;
 // ../cli/src/languages/rust/census.ts
 var MINIMUM_PATCH = 143;
 var PROFILE = "sniff";
-var TOOL_CONFIG = `[profile.${PROFILE}]
+var toolConfig = (store) => `[store]
+dir = ${JSON.stringify(store.split(sep).join("/"))}
+
+[profile.${PROFILE}]
 retries = 0
 fail-fast = false
 
@@ -904,6 +907,8 @@ function nextestConfigRefusal(text) {
     return `the repository's default nextest profile sets ${found.join(", ")}, which can change which tests run or how outcomes are reported`;
   if (config.scripts !== void 0 || config.script !== void 0)
     return "the repository's nextest configuration defines scripts";
+  if (config.store !== void 0)
+    return "the repository's nextest configuration sets the store directory Sniff reads the JUnit report from";
   return null;
 }
 function parseJunit(xml) {
@@ -1035,12 +1040,13 @@ function runRustCensus(request) {
   if (refusal) return unverified(refusal);
   const scratch = mkdtempSync(join(tmpdir(), "sniff-nextest-"));
   try {
-    const toolConfig = join(scratch, "nextest.toml");
-    writeFileSync(toolConfig, TOOL_CONFIG);
+    const configFile = join(scratch, "nextest.toml");
+    const store = join(scratch, "store");
+    writeFileSync(configFile, toolConfig(store));
     const common = [
       "--workspace",
       "--tool-config-file",
-      `sniff:${toolConfig}`,
+      `sniff:${configFile}`,
       "--profile",
       PROFILE,
       "--ignore-default-filter"
@@ -1075,7 +1081,7 @@ function runRustCensus(request) {
       request.budget
     );
     if (run.error) return unverified(`cargo nextest run failed to start: ${run.error.message}`);
-    const junitPath = join(env.CARGO_TARGET_DIR, "nextest", PROFILE, "junit.xml");
+    const junitPath = join(store, PROFILE, "junit.xml");
     if (!existsSync(junitPath))
       return failed("cargo nextest run produced no JUnit report; the build may have failed");
     const outcomes = parseJunit(readFileSync(junitPath, "utf8"));

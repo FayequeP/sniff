@@ -8,6 +8,7 @@ import {
   modulePath,
   nextestConfigRefusal,
   parseJunit,
+  toolConfig,
 } from "../src/languages/rust/census.js";
 import { docTests, rustAdapter } from "../src/languages/rust/index.js";
 import type { TestFacts } from "../src/languages/types.js";
@@ -73,6 +74,13 @@ describe("nextest JUnit parsing", () => {
   });
 });
 
+describe("nextest tool configuration", () => {
+  it("points the store at Sniff's scratch directory as a TOML string", () => {
+    const text = toolConfig('/tmp/sniff/st"ore');
+    expect(text.split("\n").slice(0, 2)).toEqual(["[store]", 'dir = "/tmp/sniff/st\\"ore"']);
+  });
+});
+
 describe("nextest configuration refusals", () => {
   it.each([
     ["[profile.sniff]\nretries = 0\n", /defines a sniff profile/],
@@ -82,6 +90,7 @@ describe("nextest configuration refusals", () => {
     ['[profile.default.junit]\npath = "x.xml"\n', /sets junit/],
     ["[[profile.default.overrides]]\nfilter = 'test(x)'\nretries = 3\n", /sets overrides/],
     ['[scripts.setup.db]\ncommand = "x"\n', /defines scripts/],
+    ['[store]\ndir = "out"\n', /store directory/],
     ["not = [toml", /cannot be parsed/],
   ])("refuses %s", (text, pattern) => {
     expect(nextestConfigRefusal(text)).toMatch(pattern);
