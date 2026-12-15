@@ -20,9 +20,12 @@ interface AdapterSource {
   path: string;
   oldPath?: string;
   status: ChangedFile["status"];
+  baseTest: boolean;
   base: string | null;
   head: string | null;
 }
+
+type Scanned = { base: TestFacts[] | string; head: TestFacts[] | string };
 
 interface Located {
   file: string;
@@ -81,15 +84,13 @@ export function adapterWeakening({
       path: file.path,
       oldPath: baseAdapter && headAdapter ? file.oldPath : undefined,
       status: baseAdapter && headAdapter ? file.status : baseAdapter ? "D" : "A",
+      baseTest: baseAdapter?.classify(before) === "test",
       base: baseAdapter === adapter ? show(base, before) : null,
       head: headAdapter ? readHead(file.path) : null,
     });
   }
   budget?.check();
-  const scanned = new Map<
-    AdapterSource,
-    { base: TestFacts[] | string; head: TestFacts[] | string }
-  >();
+  const scanned = new Map<AdapterSource, Scanned>();
   for (const adapter of new Set(sources.map((source) => source.adapter))) {
     const own = sources.filter((source) => source.adapter === adapter);
     const requests = own.flatMap((source) => [
@@ -116,18 +117,27 @@ export function adapterWeakening({
   );
 }
 
+export function compareTestFacts(
+  file: string,
+  base: TestFacts[] | string,
+  head: TestFacts[] | string,
+): WeakeningFinding[] {
+  const source = { path: file, status: "M" as const, baseTest: true, base: "", head: "" };
+  return testFindings([source], new Map([[source, { base, head }]]));
+}
+
 function testFindings(
-  sources: readonly AdapterSource[],
-  scanned: Map<AdapterSource, { base: TestFacts[] | string; head: TestFacts[] | string }>,
+  sources: readonly Omit<AdapterSource, "adapter">[],
+  scanned: Map<Omit<AdapterSource, "adapter">, Scanned>,
 ): WeakeningFinding[] {
   const findings: WeakeningFinding[] = [];
   const pairs: [Located, Located][] = [];
-  const gone: { source: AdapterSource; located: Located }[] = [];
+  const gone: { source: Omit<AdapterSource, "adapter">; located: Located }[] = [];
   const added = new Map<string, Located[]>();
 
   for (const source of sources) {
     const baseFile = source.oldPath ?? source.path;
-    if (source.status === "D" && source.adapter.classify(baseFile) === "test") {
+    if (source.status === "D" && source.baseTest) {
       findings.push({
         rule: "test_file_deleted",
         severity: "error",
@@ -226,6 +236,16 @@ function testFindings(
         line: test.line,
         test: id,
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`,
+      });
+    }
+    if (test.expectsPanic && !before.test.expectsPanic) {
+      findings.push({
+        rule: "assertion_loosened",
+        severity: "warning",
+        file,
+        line: test.line,
+        test: id,
+        detail: "the test now expects a panic, which can hide a failing assertion",
       });
     }
     const patterns = looseningPatterns(before.test.patterns, test.patterns);

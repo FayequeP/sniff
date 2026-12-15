@@ -53,6 +53,9 @@ it("packs the release CLI and its runtime helpers", () => {
       "py/sniff_census_child.py",
       "py/sniff_mutmut.py",
       "py/sniff_pyscan.py",
+      "dist/languages/worker.js",
+      "grammars/tree-sitter-rust.wasm",
+      "grammars/tree-sitter-rust.LICENSE",
     ]),
   );
 });

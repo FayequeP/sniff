@@ -1,4 +1,5 @@
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { thirdPartyNotices } from "./notices.mjs";
@@ -26,6 +27,11 @@ const wrapper = await build({
   external: ["./action.js", "./comment.js", "./deletions.js", "./gate.js"],
 });
 cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
+cpSync(`${cli}/grammars`, `${dist}/grammars`, { recursive: true });
+cpSync(
+  createRequire(`${cli}/package.json`).resolve("web-tree-sitter/web-tree-sitter.wasm"),
+  `${dist}/grammars/web-tree-sitter.wasm`,
+);
 const shared = await build({
   ...common,
   entryPoints: {
@@ -39,6 +45,7 @@ const shared = await build({
     "cli/dist/weakening/js": `${cli}/src/weakening/js.ts`,
     "dist/weakening/js": `${cli}/src/weakening/js.ts`,
     "dist/census/js-attribution": `${cli}/src/census/js-attribution.ts`,
+    "dist/languages/worker": `${cli}/src/languages/worker.ts`,
     "census/vitest-driver": `${cli}/census/vitest-driver.mjs`,
   },
   outdir: dist,
