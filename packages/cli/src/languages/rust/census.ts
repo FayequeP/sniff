@@ -21,7 +21,10 @@ type RustCase = CensusCase<AdapterRunner>;
 
 const MINIMUM_PATCH = 143;
 export const PROFILE = "sniff";
-export const TOOL_CONFIG = `[profile.${PROFILE}]
+export const toolConfig = (store: string) => `[store]
+dir = ${JSON.stringify(store.split(sep).join("/"))}
+
+[profile.${PROFILE}]
 retries = 0
 fail-fast = false
 
@@ -114,6 +117,8 @@ export function nextestConfigRefusal(text: string | null): string | null {
     return `the repository's default nextest profile sets ${found.join(", ")}, which can change which tests run or how outcomes are reported`;
   if (config.scripts !== undefined || config.script !== undefined)
     return "the repository's nextest configuration defines scripts";
+  if (config.store !== undefined)
+    return "the repository's nextest configuration sets the store directory Sniff reads the JUnit report from";
   return null;
 }
 
@@ -272,12 +277,13 @@ export function runRustCensus(request: CensusRequest): RustRun {
 
   const scratch = mkdtempSync(join(tmpdir(), "sniff-nextest-"));
   try {
-    const toolConfig = join(scratch, "nextest.toml");
-    writeFileSync(toolConfig, TOOL_CONFIG);
+    const configFile = join(scratch, "nextest.toml");
+    const store = join(scratch, "store");
+    writeFileSync(configFile, toolConfig(store));
     const common = [
       "--workspace",
       "--tool-config-file",
-      `sniff:${toolConfig}`,
+      `sniff:${configFile}`,
       "--profile",
       PROFILE,
       "--ignore-default-filter",
@@ -314,7 +320,7 @@ export function runRustCensus(request: CensusRequest): RustRun {
       request.budget,
     );
     if (run.error) return unverified(`cargo nextest run failed to start: ${run.error.message}`);
-    const junitPath = join(env.CARGO_TARGET_DIR, "nextest", PROFILE, "junit.xml");
+    const junitPath = join(store, PROFILE, "junit.xml");
     if (!existsSync(junitPath))
       return failed("cargo nextest run produced no JUnit report; the build may have failed");
     const outcomes = parseJunit(readFileSync(junitPath, "utf8"));
