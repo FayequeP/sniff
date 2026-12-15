@@ -68,7 +68,7 @@ cargo install --locked cargo-mutants@27.1.0
 
 - **Test files:** `tests/**/*.rs`, `tests.rs` and `*_test.rs`/`*_tests.rs`, plus source files with inline `#[cfg(test)]` or `#[test]` tests.
 - **Census:** `cargo nextest list --message-format json` for identities and a JUnit run for outcomes, at the merge base and the head; removed tests and newly ignored tests fail the gate.
-- **Refused nextest settings:** A repository `.config/nextest.toml` that defines a `sniff` profile, sets `default-filter`, `retries`, `flaky-result`, `junit`, `overrides` or `scripts` on the default profile, defines scripts, or cannot be parsed makes the census unverified; `NEXTEST_*` variables are ignored.
+- **Refused nextest settings:** A repository `.config/nextest.toml` that defines a `sniff` profile, sets `default-filter`, `retries`, `flaky-result`, `junit`, `overrides` or `scripts` on the default profile, defines scripts, sets the store directory, or cannot be parsed makes the census unverified; `NEXTEST_*` variables are ignored.
 - **Assertion counts:** not observed. Rust census entries report `assertions: null`, and removed or loosened assertions are always advisory warnings.
 - **Doc tests:** Not run (nextest does not run them); a change to a doc test is a `census_unverified` warning.
 - **Mutation:** cargo-mutants with `--in-diff` on the changed lines and `--test-tool nextest`; a missing or unsupported version is `engine_missing`, and a failing unmutated baseline is `engine_failed`.
