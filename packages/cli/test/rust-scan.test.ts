@@ -49,6 +49,12 @@ describe("Rust loosening patterns", () => {
       MEMBER,
     ],
     [
+      "Some equality to bound matches!",
+      "assert_eq!(o, Some(3));",
+      "assert!(matches!(o, Some(n)));",
+      MEMBER,
+    ],
+    [
       "variant equality to assert_matches!",
       "assert_eq!(e, Kind::A(1));",
       "assert_matches!(e, Kind::A(_));",
@@ -130,6 +136,13 @@ describe("Rust loosening patterns", () => {
     ["turbofish", "assert_eq!(x, Vec::<u8>::new());", "assert_eq!(x, Vec::<u16>::new());"],
     ["comment only", "assert_eq!(x, 1); // one", "assert_eq!(x, 1); // uno"],
     ["swallow removed", "let _ = std::panic::catch_unwind(|| { assert!(x); });", "assert!(x);"],
+    ["exact matches! payload", "assert_eq!(o, Some(3));", "assert!(matches!(o, Some(3)));"],
+    ["guarded matches!", "assert_eq!(o, Some(3));", "assert!(matches!(o, Some(x) if x == 3));"],
+    [
+      "exact assert_matches! payload",
+      "assert_eq!(e, Kind::A(1));",
+      "assert_matches!(e, Kind::A(1));",
+    ],
   ])("no finding for %s", (_name, before, after) => {
     expect(findings(fn(before), fn(after))).toEqual([]);
   });
@@ -215,8 +228,59 @@ describe("Rust skips and test inventory", () => {
     const rows = (cases: string) =>
       `#[rstest]\n${cases}fn parses(#[case] input: &str) {\n    assert!(parse(input).is_ok());\n}\n`;
     expect(findings(rows('#[case("a")]\n#[case::named("b")]\n'), rows('#[case("a")]\n'))).toEqual([
-      "test_deleted:error:parameter row [case_2_named] of parses was removed",
+      "test_deleted:error:parameter row [named] of parses was removed",
     ]);
+  });
+
+  it("keys unnamed rstest cases by their arguments and recognises #[rstest::rstest]", () => {
+    const rows = (cases: string, attribute = "#[rstest]") =>
+      `${attribute}\n${cases}fn parses(#[case] input: &str) {\n    assert!(parse(input).is_ok());\n}\n`;
+    const three = '#[case("a")]\n#[case("b")]\n#[case("c")]\n';
+    expect(findings(rows(three), rows('#[case("a")]\n#[case("c")]\n'))).toEqual([
+      'test_deleted:error:parameter row [("b")] of parses was removed',
+    ]);
+    expect(
+      findings(
+        rows(three, "#[rstest::rstest]"),
+        rows('#[case("a")]\n#[case("c")]\n', "#[rstest::rstest]"),
+      ),
+    ).toEqual(['test_deleted:error:parameter row [("b")] of parses was removed']);
+    expect(findings(rows(three), rows(three, "#[rstest::rstest]"))).toEqual([]);
+  });
+
+  it("does not treat #[cfg(test)] on a test function as a skip", () => {
+    expect(findings(fn(body), fn(body, "#[cfg(test)]\n#[test]"))).toEqual([]);
+    expect(findings(fn(body), fn(body, "#[cfg(unix)]\n#[test]"))).toEqual([
+      "test_skipped:error:test is newly skipped by #[cfg(unix)]",
+    ]);
+  });
+
+  it("keeps string contents that look like comments in the test body hash", () => {
+    const test = (name: string, url: string) =>
+      fn(`assert_eq!(url(), "https://${url}.invalid/");`, "#[test]", name);
+    expect(findings(test("old", "alpha"), test("new", "beta"))).toEqual([
+      "test_deleted:error:test old was removed and not moved to another changed test file",
+    ]);
+    expect(findings(test("old", "alpha"), test("new", "alpha"))).toEqual([]);
+    expect(
+      findings(
+        test("old", "alpha"),
+        fn('assert_eq!(url(), "https://alpha.invalid/"); // moved', "#[test]", "new"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses #[path] modules and locally generated tests instead of reporting none", () => {
+    expect(scanRust(parser, '#[path = "alternate.rs"]\nmod relocated;\n')).toMatch(/#\[path\]/);
+    expect(scanRust(parser, "mod plain;\n")).toEqual([]);
+    const generated =
+      "macro_rules! mk {\n    () => {\n        #[test]\n        fn t() {}\n    };\n}\nmk!();\n";
+    expect(scanRust(parser, generated)).toMatch(/macro_rules! mk/);
+    expect(scanRust(parser, "macro_rules! helper {\n    () => { 1 };\n}\n")).toEqual([]);
+    expect(findings(fn(body), generated)).toEqual([
+      expect.stringContaining("test_parse_failed:warning:could not parse head"),
+    ]);
+    expect(scanRust(parser, "make_tests! {\n    // #[test]\n    fn a() {}\n}\n")).toEqual([]);
   });
 
   it("reports removed test_case rows", () => {
@@ -241,6 +305,30 @@ describe("Rust skips and test inventory", () => {
     expect(findings(block(one + two), block(one))).toEqual([
       "test_deleted:error:test large was removed and not moved to another changed test file",
     ]);
+  });
+
+  it("reads proptest! attributes and assertions from tokens, not comments", () => {
+    const block = (head: string, inner = "prop_assert!(x > 0);") =>
+      `proptest! {\n    ${head}\n    fn p(x in 1..10u32) {\n        ${inner}\n    }\n}\n`;
+    expect(findings(block("#[test]"), block("#[test]\n    #[ignore]"))).toEqual([
+      "test_skipped:error:test is newly skipped by #[ignore]",
+    ]);
+    expect(findings(block("#[test]"), block("#[ignore]\n    #[test]"))).toEqual([
+      "test_skipped:error:test is newly skipped by #[ignore]",
+    ]);
+    expect(findings(block("#[test]"), block("#[test]\n    // explains p"))).toEqual([]);
+    expect(
+      findings(
+        block("#[test]", "prop_assert!(x > 0);\n        // prop_assert!(true);"),
+        block("#[test]"),
+      ),
+    ).toEqual([]);
+    expect(
+      scanRust(parser, block("#[test]", 'prop_assert!(x > 0); let s = "prop_assert!(no)";')),
+    ).toMatchObject([{ name: "p", assertions: 1 }]);
+    expect(scanRust(parser, "proptest! {\n    #[test]\n    const X: u32 = 1;\n}\n")).toMatch(
+      /not followed by a function/,
+    );
   });
 
   it("refuses tests generated by other macros", () => {
