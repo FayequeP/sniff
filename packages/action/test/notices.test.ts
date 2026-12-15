@@ -62,6 +62,7 @@ it("includes every bundled package and its complete license and notice files", a
         "cli/dist/weakening/js": join(cli, "src/weakening/js.ts"),
         "dist/weakening/js": join(cli, "src/weakening/js.ts"),
         "dist/census/js-attribution": join(cli, "src/census/js-attribution.ts"),
+        "dist/languages/worker": join(cli, "src/languages/worker.ts"),
         "census/vitest-driver": join(cli, "census/vitest-driver.mjs"),
       },
       outdir: join(root, "dist"),
