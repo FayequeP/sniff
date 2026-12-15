@@ -55,6 +55,18 @@ describe("Rust loosening patterns", () => {
       MEMBER,
     ],
     [
+      "Some(true) to bound matches!",
+      "assert_eq!(o, Some(true));",
+      "assert!(matches!(o, Some(b)));",
+      MEMBER,
+    ],
+    [
+      "Some(true) to ref binding",
+      "assert_eq!(o, Some(true));",
+      "assert!(matches!(o, Some(ref b)));",
+      MEMBER,
+    ],
+    [
       "variant equality to assert_matches!",
       "assert_eq!(e, Kind::A(1));",
       "assert_matches!(e, Kind::A(_));",
@@ -137,6 +149,19 @@ describe("Rust loosening patterns", () => {
     ["comment only", "assert_eq!(x, 1); // one", "assert_eq!(x, 1); // uno"],
     ["swallow removed", "let _ = std::panic::catch_unwind(|| { assert!(x); });", "assert!(x);"],
     ["exact matches! payload", "assert_eq!(o, Some(3));", "assert!(matches!(o, Some(3)));"],
+    ["boolean matches! payload", "assert_eq!(o, Some(true));", "assert!(matches!(o, Some(true)));"],
+    [
+      "false assert_matches! payload",
+      "assert_eq!(o, Some(false));",
+      "assert_matches!(o, Some(false));",
+    ],
+    ["char payload", "assert_eq!(o, Some('a'));", "assert!(matches!(o, Some('a')));"],
+    ["unit payload", "assert_eq!(r, Ok(()));", "assert!(matches!(r, Ok(())));"],
+    [
+      "const path payload",
+      "assert_eq!(o, Some(LIMIT));",
+      "assert!(matches!(o, Some(Self::LIMIT)));",
+    ],
     ["guarded matches!", "assert_eq!(o, Some(3));", "assert!(matches!(o, Some(x) if x == 3));"],
     [
       "exact assert_matches! payload",
