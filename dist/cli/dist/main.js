@@ -49,7 +49,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-EI2DZ3EN.js");
+      const { runHook } = await import("./chunk-KE7AU5LX.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -62,7 +62,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-RL7KGLET.js");
+      const { serveMcp } = await import("./chunk-4R3HND5X.js");
       await serveMcp();
       return 0;
     } catch {
@@ -217,7 +217,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-ZEBPKVZJ.js"),
+    import("./chunk-5S44WX45.js"),
     import("./chunk-FQGCMAHB.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-VPUJPLQO.js"),

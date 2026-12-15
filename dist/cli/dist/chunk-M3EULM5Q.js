@@ -6,7 +6,7 @@ import {
   safeText,
   setFailed,
   summary
-} from "./chunk-5WT4F7PN.js";
+} from "./chunk-SPJDMKH6.js";
 
 // src/deletions.ts
 import { createHash } from "node:crypto";

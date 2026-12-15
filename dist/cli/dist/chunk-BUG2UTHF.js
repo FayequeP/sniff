@@ -5443,30 +5443,57 @@ function adapterWeakening({
   const sources = [];
   for (const file of files) {
     const before = file.oldPath ?? file.path;
-    for (const adapter2 of ADAPTERS) {
-      if (!adapter2.config) continue;
-      if (!adapter2.config.matches(before) && !adapter2.config.matches(file.path)) continue;
-      findings.push(
-        ...adapter2.config.findings(
-          file.path,
-          file.status === "A" ? null : show(base, before),
-          file.status === "D" ? null : readHead(file.path)
-        )
-      );
+    for (const adapter of ADAPTERS) {
+      if (!adapter.config) continue;
+      if (!adapter.config.matches(before) && !adapter.config.matches(file.path)) continue;
+      const baseText = file.status === "A" ? null : show(base, before);
+      const headText = file.status === "D" ? null : readHead(file.path);
+      try {
+        findings.push(...adapter.config.findings(file.path, baseText, headText));
+      } catch (error) {
+        if (error instanceof BudgetExceeded) throw error;
+        findings.push({
+          rule: "test_config_changed",
+          severity: "warning",
+          file: file.path,
+          line: 1,
+          test: null,
+          detail: `the ${adapter.id} test configuration change could not be analyzed`
+        });
+      }
     }
     const baseAdapter = file.status === "A" ? void 0 : adapterFor(before);
     const headAdapter = file.status === "D" ? void 0 : adapterFor(file.path);
-    const adapter = headAdapter ?? baseAdapter;
-    if (!adapter) continue;
-    sources.push({
-      adapter,
-      path: file.path,
-      oldPath: baseAdapter && headAdapter ? file.oldPath : void 0,
-      status: baseAdapter && headAdapter ? file.status : baseAdapter ? "D" : "A",
-      baseTest: baseAdapter?.classify(before) === "test",
-      base: baseAdapter === adapter ? show(base, before) : null,
-      head: headAdapter ? readHead(file.path) : null
-    });
+    if (baseAdapter && baseAdapter === headAdapter) {
+      sources.push({
+        adapter: baseAdapter,
+        path: file.path,
+        oldPath: file.oldPath,
+        status: file.status,
+        baseTest: baseAdapter.classify(before) === "test",
+        base: show(base, before),
+        head: readHead(file.path)
+      });
+      continue;
+    }
+    if (baseAdapter)
+      sources.push({
+        adapter: baseAdapter,
+        path: before,
+        status: "D",
+        baseTest: baseAdapter.classify(before) === "test",
+        base: show(base, before),
+        head: null
+      });
+    if (headAdapter)
+      sources.push({
+        adapter: headAdapter,
+        path: file.path,
+        status: "A",
+        baseTest: false,
+        base: null,
+        head: readHead(file.path)
+      });
   }
   budget?.check();
   const scanned = /* @__PURE__ */ new Map();
@@ -5476,7 +5503,13 @@ function adapterWeakening({
       ...source.base === null ? [] : [{ path: source.oldPath ?? source.path, source: source.base }],
       ...source.head === null ? [] : [{ path: source.path, source: source.head }]
     ]);
-    const results = requests.length ? adapter.scan(requests, budget) : [];
+    let results = [];
+    try {
+      if (requests.length) results = adapter.scan(requests, budget);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      results = requests.map(() => `the ${adapter.id} scanner failed`);
+    }
     let next = 0;
     for (const source of own) {
       scanned.set(source, {
@@ -5951,16 +5984,29 @@ function runCheck(options2) {
             }
             for (const [adapter, files] of adapterSources) {
               if (!adapter.mutate) continue;
-              adapterEngines.push({
-                adapter,
-                result: adapter.mutate({
+              let result;
+              try {
+                result = adapter.mutate({
                   root: at.root,
                   cwd: at.cwd,
                   files,
                   concurrency: options2.concurrency,
                   budget
-                })
-              });
+                });
+              } catch (error) {
+                if (error instanceof BudgetExceeded) throw error;
+                result = {
+                  version: null,
+                  counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
+                  mutants: [],
+                  skipped: [],
+                  error: {
+                    code: "engine_failed",
+                    message: `${adapter.engine ?? adapter.id} failed.`
+                  }
+                };
+              }
+              adapterEngines.push({ adapter, result });
             }
           }
         },
