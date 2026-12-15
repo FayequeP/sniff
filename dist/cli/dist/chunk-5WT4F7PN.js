@@ -25052,6 +25052,7 @@ var CensusTest = external_exports.object({
   name: external_exports.string(),
   identity: external_exports.string().optional(),
   runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
+  framework: external_exports.string().optional().describe("Test framework for runners outside the runner enum, such as nextest."),
   status: external_exports.enum(["passed", "failed", "skipped", "todo"]),
   assertions: count.nullable(),
   line: lineNumber.nullable()
@@ -25063,6 +25064,7 @@ var CensusRun = external_exports.object({
     name: external_exports.string().nullable(),
     identity: external_exports.string().optional(),
     runner: external_exports.enum(["vitest", "jest", "pytest"]).optional(),
+    framework: external_exports.string().optional().describe("Test framework for runners outside the runner enum, such as nextest."),
     line: lineNumber.nullable()
   })),
   state: external_exports.enum(["ok", "failed", "unverified"]),

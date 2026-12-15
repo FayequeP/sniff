@@ -26134,7 +26134,7 @@ function jsWeakening(diff, classify, workingTree, budget, supervisedGroup, losse
   const gitBudget = supervisedGroup ? void 0 : budget;
   const isJsTest = (path) => {
     const kind = path === void 0 ? void 0 : classify(path);
-    return kind?.role === "test" && kind.language !== "py";
+    return kind?.role === "test" && (kind.language === "ts" || kind.language === "js");
   };
   const physicalRoot = realpathSync(diff.root);
   const readTestSource = (path, side) => {

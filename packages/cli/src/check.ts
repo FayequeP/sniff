@@ -7,8 +7,10 @@ import { type CensusResult, calibrateCensus, runCensus } from "./census/index.js
 import type { Equivalence } from "./census/script.js";
 import { type Classification, createClassifier, createTestMatcher } from "./classify.js";
 import { computeDiff, GitError, git } from "./diff.js";
-import { runMutmut } from "./engines/mutmut.js";
+import { type EngineResult, runMutmut } from "./engines/mutmut.js";
 import { runStryker } from "./engines/stryker.js";
+import { adapterForLanguage } from "./languages/index.js";
+import type { LanguageAdapter } from "./languages/types.js";
 import { rememberSourceTitles } from "./source-titles.js";
 import {
   ASSERTION_CONTRACT,
@@ -17,6 +19,7 @@ import {
   type Verdict,
   type VerdictInput,
 } from "./verdict.js";
+import { adapterWeakening } from "./weakening/adapter.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "./weakening/assertion-loss.js";
 import { type CompoundCandidate, compoundFindings } from "./weakening/compound.js";
 import { jsWeakening } from "./weakening/js.js";
@@ -227,6 +230,8 @@ export function runCheck(options: CheckOptions): Verdict {
   let uncollected: Skipped[] = [];
   let stryker: ReturnType<typeof runStryker> | undefined;
   let mutmut: ReturnType<typeof runMutmut> | undefined;
+  const adapterEngines: { adapter: LanguageAdapter; result: ReturnType<typeof runMutmut> }[] = [];
+  let adapterFindings: ReturnType<typeof adapterWeakening> = [];
   let weakening: ReturnType<typeof pythonWeakening> | undefined;
   let jsFindings: ReturnType<typeof jsWeakening> = [];
   let jsLosses: AssertionLossProof[] = [];
@@ -339,7 +344,14 @@ export function runCheck(options: CheckOptions): Verdict {
     );
     const mutate = options.mutation !== false && !census?.unsafeToMutate;
     const python = sources.filter((file) => classify(file.path)?.language === "py");
-    const scripts = sources.filter((file) => !python.includes(file));
+    const adapterSources = new Map<LanguageAdapter, typeof sources>();
+    for (const file of sources) {
+      const adapter = adapterForLanguage(classify(file.path)?.language);
+      if (adapter) adapterSources.set(adapter, [...(adapterSources.get(adapter) ?? []), file]);
+    }
+    const scripts = sources.filter(
+      (file) => !python.includes(file) && !adapterForLanguage(classify(file.path)?.language),
+    );
     const needsPythonWeakening = diff.files.some(
       (file) =>
         file.path.endsWith(".py") ||
@@ -383,11 +395,44 @@ export function runCheck(options: CheckOptions): Verdict {
                 budget,
               });
             }
+            for (const [adapter, files] of adapterSources) {
+              if (!adapter.mutate) continue;
+              let result: EngineResult;
+              try {
+                result = adapter.mutate({
+                  root: at.root,
+                  cwd: at.cwd,
+                  files,
+                  concurrency: options.concurrency,
+                  budget,
+                });
+              } catch (error) {
+                if (error instanceof BudgetExceeded) throw error;
+                result = {
+                  version: null,
+                  counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
+                  mutants: [],
+                  skipped: [],
+                  error: {
+                    code: "engine_failed",
+                    message: `${adapter.engine ?? adapter.id} failed.`,
+                  },
+                };
+              }
+              adapterEngines.push({ adapter, result });
+            }
           }
         },
         budget,
       );
     }
+    adapterFindings = adapterWeakening({
+      root: diff.root,
+      base: diff.base,
+      head: options.head ? diff.head : undefined,
+      files: diff.files,
+      budget,
+    });
     try {
       const staticClassify = (path: string): Classification | undefined => {
         const classification = classify(path) ?? classifyBase(path);
@@ -430,19 +475,27 @@ export function runCheck(options: CheckOptions): Verdict {
       });
     } else throw error;
   }
-  const results = [stryker, mutmut].filter((result) => result !== undefined);
+  const results = [stryker, mutmut, ...adapterEngines.map(({ result }) => result)].filter(
+    (result) => result !== undefined,
+  );
   const engines = Object.fromEntries(
     [
       ["stryker", stryker?.version],
       ["mutmut", mutmut?.version],
+      ...adapterEngines.map(({ adapter, result }) => [
+        adapter.engine ?? adapter.id,
+        result.version,
+      ]),
     ].filter(([, version]) => version),
   );
   const total = (key: "killed" | "survived" | "noCoverage" | "excluded") =>
     results.reduce((sum, result) => sum + result.counts[key], 0);
-  const staticFindings = [...(weakening?.findings ?? []), ...jsFindings].map((finding) => ({
-    ...finding,
-    severity: finding.severity === "error" ? ("warning" as const) : finding.severity,
-  }));
+  const staticFindings = [...(weakening?.findings ?? []), ...jsFindings, ...adapterFindings].map(
+    (finding) => ({
+      ...finding,
+      severity: finding.severity === "error" ? ("warning" as const) : finding.severity,
+    }),
+  );
   const engineError = weakening?.error ?? results.find((result) => result.error)?.error ?? null;
   const censusFindings = census?.findings ?? [];
   const compared =

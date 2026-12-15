@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { parse } from "@babel/parser";
-import type { AnyCensusCase, AnyCensusRun, CensusRunner } from "./types.js";
+import type { AnyCensusCase, AnyCensusRun, BuiltinRunner } from "./types.js";
 
 export interface PlantedControl {
   file: string;
@@ -24,7 +24,7 @@ function controlName(file: string, nonce: string): string {
   return dot < 0 ? `${nonce}-${name}` : `${name.slice(0, dot)}-${nonce}${name.slice(dot)}`;
 }
 
-function controlSource(runner: CensusRunner, module: boolean, pass: string, fail: string): string {
+function controlSource(runner: BuiltinRunner, module: boolean, pass: string, fail: string): string {
   const value = Number.parseInt(hex(4), 16);
   const other = value + 1 + Number.parseInt(hex(2), 16);
   if (runner === "pytest") {
@@ -90,7 +90,7 @@ function esModuleSibling(root: string, sibling: string): boolean {
 
 export function plantControls(
   root: string,
-  runner: CensusRunner,
+  runner: BuiltinRunner,
   files: readonly string[],
 ): PlantedControl[] {
   const siblings = new Map<string, string>();
@@ -127,7 +127,7 @@ export function removeControls(root: string, planted: readonly PlantedControl[])
 }
 
 export interface CalibrationTarget {
-  runner: CensusRunner;
+  runner: BuiltinRunner;
   project: string;
   files: string[];
 }

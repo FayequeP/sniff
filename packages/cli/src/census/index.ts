@@ -14,9 +14,16 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BudgetExceeded, RunBudget, spawnWithBudget } from "../budget.js";
-import { type Classification, isDefaultJsTest, isTestRunnerConfig } from "../classify.js";
+import {
+  type Classification,
+  isDefaultJsTest,
+  isScriptLanguage,
+  isTestRunnerConfig,
+} from "../classify.js";
 import { type ChangedFile, git } from "../diff.js";
 import { strykerTargetPath } from "../engines/stryker.js";
+import { adapterFor, adapterForRunner } from "../languages/index.js";
+import type { AdapterRunner, LanguageAdapter } from "../languages/types.js";
 import {
   ASSERTION_CONTRACT,
   type Calibration,
@@ -54,7 +61,7 @@ import {
   vitestOptions,
 } from "./script.js";
 import { fingerprintCheckout } from "./snapshot-guard.js";
-import type { AnyCensusCase, AnyCensusRun as CensusRun } from "./types.js";
+import type { AnyCensusCase, CensusRequest, AnyCensusRun as CensusRun } from "./types.js";
 
 type Classifier = (path: string) => Classification | undefined;
 type JsRunner = "vitest" | "jest" | "mocha";
@@ -99,15 +106,16 @@ export interface CensusResult {
   calibrationTargets: { base: CalibrationTarget[]; head: CalibrationTarget[] };
 }
 
+function wireRunner(runner: CensusRun["tests"][number]["runner"]) {
+  if (runner === "vitest" || runner === "jest" || runner === "pytest") return { runner };
+  return adapterForRunner(runner) ? { framework: runner } : {};
+}
+
 function wireRun(run: CensusRun): Census["base"] {
   return {
     ...run,
-    tests: run.tests.map(({ runner, ...test }) =>
-      runner === "mocha" ? test : { ...test, ...(runner ? { runner } : {}) },
-    ),
-    focused: run.focused.map(({ runner, ...focus }) =>
-      runner === "mocha" ? focus : { ...focus, ...(runner ? { runner } : {}) },
-    ),
+    tests: run.tests.map(({ runner, ...test }) => ({ ...test, ...wireRunner(runner) })),
+    focused: run.focused.map(({ runner, ...focus }) => ({ ...focus, ...wireRunner(runner) })),
   };
 }
 
@@ -138,7 +146,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       !headConfig &&
       [baseClass, headClass].some(
         (item) =>
-          item?.language !== "py" &&
+          isScriptLanguage(item?.language) &&
           (item?.role === "source" ||
             ((file.status === "A" || file.status === "D") && item?.role === "test")),
       )
@@ -156,7 +164,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       !baseConfig &&
       options.discoverJsBase &&
       baseClass?.role === "source" &&
-      baseClass.language !== "py"
+      isScriptLanguage(baseClass.language)
     )
       baseCandidates.push(before);
     else if (
@@ -182,7 +190,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       !headConfig &&
       options.discoverJsHead &&
       headClass?.role === "source" &&
-      headClass.language !== "py"
+      isScriptLanguage(headClass.language)
     )
       headCandidates.push(file.path);
     else if (
@@ -256,7 +264,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
               const classification = options.classifyHead(file.path);
               return (
                 classification?.role === "source" &&
-                classification.language !== "py" &&
+                isScriptLanguage(classification.language) &&
                 strykerTargetPath(headAt.root, headAt.cwd, file) !== undefined
               );
             });
@@ -805,7 +813,10 @@ function runSide(
   const mochaFiles = new Set<string>();
   const witnesses: Witness[] = [];
   const calibrationTargets: CalibrationTarget[] = [];
-  const groups = new Map<string, { runner: Runner; cwd: string; files: string[] }>();
+  const groups = new Map<
+    string,
+    { runner: Runner | AdapterRunner; cwd: string; files: string[] }
+  >();
   const reasons: string[] = [];
   let discoveryUnverified = false;
   const mark = (state: CensusRun["state"], reason: string) => {
@@ -815,6 +826,21 @@ function runSide(
       result.unverified.push(reason);
     }
     reasons.push(reason);
+  };
+  const runAdapter = (adapter: LanguageAdapter, request: CensusRequest) => {
+    let run: CensusRun;
+    try {
+      run = adapter.census(request);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      mark("unverified", `${adapter.runner}: ${(error as Error).message}`);
+      return;
+    }
+    for (const file of request.files) consideredFiles.add(file);
+    result.tests.push(...run.tests.map((test) => ({ ...test, runner: adapter.runner })));
+    result.focused.push(...run.focused.map((focus) => ({ ...focus, runner: adapter.runner })));
+    if (run.state !== "ok") mark(run.state, `${adapter.runner}: ${run.reason ?? "incomplete run"}`);
+    else if (run.reason) reasons.push(`${adapter.runner}: ${run.reason}`);
   };
   for (const file of explicitUnsupported) {
     discoveryUnverified = true;
@@ -984,7 +1010,15 @@ function runSide(
   for (const [key, group] of mochaSuites) groups.set(key, group);
   for (const file of [...files].sort()) {
     budget?.check();
-    const project = discoveredProjects.get(file) ?? findProject(at, file);
+    const adapter = adapterFor(file);
+    const located = adapter?.findProject(at, file);
+    const project =
+      discoveredProjects.get(file) ??
+      (adapter
+        ? typeof located === "string" || located === undefined
+          ? (located ?? `Cannot identify a project for ${file}.`)
+          : { runner: adapter.runner, cwd: located.cwd }
+        : findProject(at, file));
     if (typeof project === "string") {
       if (project.includes("Mocha")) discoveryUnverified = true;
       mark("unverified", project);
@@ -995,7 +1029,13 @@ function runSide(
     if (!group.files.includes(file)) group.files.push(file);
     groups.set(key, group);
   }
-  for (const group of groups.values()) {
+  for (const entry of groups.values()) {
+    const adapter = adapterForRunner(entry.runner);
+    if (adapter) {
+      runAdapter(adapter, { root: at.root, cwd: entry.cwd, files: entry.files, budget });
+      continue;
+    }
+    const group = entry as { runner: Runner; cwd: string; files: string[] };
     let run: CensusRun;
     if (group.runner === "mocha") for (const file of group.files) mochaFiles.add(file);
     try {

@@ -1,6 +1,8 @@
 import picomatch from "picomatch";
+import { adapterFor, isAdapterRunnerConfig } from "./languages/index.js";
+import type { AdapterLanguage } from "./languages/types.js";
 
-export type Language = "ts" | "js" | "py";
+export type Language = "ts" | "js" | "py" | AdapterLanguage;
 export type Role = "source" | "test" | "config";
 
 export interface Classification {
@@ -31,9 +33,14 @@ export function createTestMatcher(testGlobs: readonly string[]): (path: string) 
   return picomatch([...testGlobs], { dot: true });
 }
 
+export function isScriptLanguage(language: Language | undefined): boolean {
+  return language === "ts" || language === "js";
+}
+
 export function isTestRunnerConfig(path: string): boolean {
   const name = path.split("/").at(-1) ?? "";
   return (
+    isAdapterRunnerConfig(path) ||
     /^\.?pytest\.(?:ini|toml)$/.test(name) ||
     name === "mocha.opts" ||
     /^\.mocharc\.(?:[cm]?js|jsonc?|ya?ml)$/.test(name) ||
@@ -61,6 +68,11 @@ export function createClassifier(
   const isTest = createTestMatcher(testGlobs);
   return (path) => {
     if (/\.d\.[mc]?ts$/.test(path)) return undefined;
+    const adapter = adapterFor(path);
+    if (adapter) {
+      const role = adapter.classify(path);
+      return role ? { language: adapter.id, role } : undefined;
+    }
     const language = LANGUAGES[path.slice(path.lastIndexOf(".") + 1)];
     if (!language || !path.includes(".")) return undefined;
     if (

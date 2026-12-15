@@ -77,6 +77,10 @@ const CensusTest = z.object({
   name: z.string(),
   identity: z.string().optional(),
   runner: z.enum(["vitest", "jest", "pytest"]).optional(),
+  framework: z
+    .string()
+    .optional()
+    .describe("Test framework for runners outside the runner enum, such as nextest."),
   status: z.enum(["passed", "failed", "skipped", "todo"]),
   assertions: count.nullable(),
   line: lineNumber.nullable(),
@@ -90,6 +94,10 @@ const CensusRun = z.object({
       name: z.string().nullable(),
       identity: z.string().optional(),
       runner: z.enum(["vitest", "jest", "pytest"]).optional(),
+      framework: z
+        .string()
+        .optional()
+        .describe("Test framework for runners outside the runner enum, such as nextest."),
       line: lineNumber.nullable(),
     }),
   ),
