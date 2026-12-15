@@ -6,7 +6,7 @@ import {
   MAX_MANIFEST_BYTES,
   deletionManifest,
   waivableDeletions
-} from "./cli/dist/chunk-6ZMZN7KJ.js";
+} from "./cli/dist/chunk-M3EULM5Q.js";
 import {
   Verdict,
   context,
@@ -19,7 +19,7 @@ import {
   setOutput,
   summary,
   warning
-} from "./cli/dist/chunk-5WT4F7PN.js";
+} from "./cli/dist/chunk-SPJDMKH6.js";
 import "./cli/dist/chunk-EBUMQO4B.js";
 import "./cli/dist/chunk-WX5NAWU6.js";
 
