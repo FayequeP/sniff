@@ -4479,9 +4479,11 @@ function variant(pattern) {
   if (!head?.[1]) return value;
   if (!head[2]) return head[1];
   const payload = splitArgs(`(${head[3] ?? ""})`);
-  const open = payload.every(
-    (part) => part === ".." || /^(?:[a-z_][A-Za-z0-9_]*\s*:\s*)?(?:_|[a-z_][A-Za-z0-9_]*)$/.test(part)
-  );
+  const open = payload.every((part) => {
+    if (part === "..") return true;
+    const binding = /^(?:[a-z_][A-Za-z0-9_]*\s*:\s*)?(?:ref\s+|mut\s+)*(_|[a-z_][A-Za-z0-9_]*)$/.exec(part);
+    return binding !== null && binding[1] !== "true" && binding[1] !== "false";
+  });
   return open ? head[1] : value;
 }
 function hash(node) {
