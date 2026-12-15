@@ -58,7 +58,9 @@ const ListSummary = z.object({
         z.string(),
         z.object({
           ignored: z.boolean(),
-          "filter-match": z.object({ status: z.string() }).optional(),
+          "filter-match": z
+            .object({ status: z.string(), reason: z.string().optional() })
+            .optional(),
         }),
       ),
     }),
@@ -320,7 +322,8 @@ export function runRustCensus(request: CensusRequest): RustRun {
     const expected = new Set<string>();
     for (const suite of suites) {
       for (const [name, testcase] of Object.entries(suite.testcases)) {
-        if (testcase["filter-match"] && testcase["filter-match"].status !== "matches") continue;
+        const match = testcase["filter-match"];
+        if (match && match.status !== "matches" && match.reason !== "ignored") continue;
         const key = `${suite["binary-id"]}\0${name}`;
         expected.add(key);
         const outcome = outcomes.get(key);
