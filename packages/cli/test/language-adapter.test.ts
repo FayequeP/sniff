@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BudgetExceeded } from "../src/budget.js";
 import type { CensusRequest, CensusRun } from "../src/census/types.js";
 import { runCheck } from "../src/check.js";
 import { createClassifier, isTestRunnerConfig } from "../src/classify.js";
@@ -278,6 +279,117 @@ describe("language adapter seam", () => {
       expect(verdict.weakening).toContainEqual(
         expect.objectContaining({ rule: "census_unverified", file: "fake-runner.toml" }),
       );
+    });
+
+    it.each([
+      { to: "src/api.js", scanned: ["tests/api.fk"] },
+      { to: "tests/api.js", scanned: ["tests/api.fk"] },
+      { to: "tests/moved.fk", scanned: ["tests/api.fk", "tests/moved.fk"] },
+    ])("scans and reports a rename to $to from each side's own path", ({ to, scanned }) => {
+      const scan = vi.spyOn(fakeAdapter, "scan");
+      repo.write(to, readFileSync(join(repo.dir, "tests/api.fk"), "utf8"));
+      repo.remove("tests/api.fk");
+      const verdict = check();
+      expect(scan.mock.calls.flatMap(([files]) => files.map((file) => file.path))).toEqual(scanned);
+      const deleted = verdict.weakening
+        .filter((finding) => finding.rule === "test_file_deleted")
+        .map((finding) => finding.file);
+      expect(deleted).toEqual(to.endsWith(".fk") ? [] : ["tests/api.fk"]);
+      expect(
+        verdict.weakening.filter(
+          (finding) => finding.file === to && finding.rule === "test_file_deleted",
+        ),
+      ).toEqual([]);
+      scan.mockRestore();
+    });
+
+    it("reports a throwing scanner as a parse warning instead of escaping", () => {
+      const scan = vi.spyOn(fakeAdapter, "scan").mockImplementation(() => {
+        throw new Error("scanner unavailable");
+      });
+      repo.write(
+        "tests/api.fk",
+        fake(
+          { name: "alpha", status: "passed" },
+          { name: "beta", status: "passed" },
+          { name: "gamma", status: "passed" },
+        ),
+      );
+      const verdict = check();
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "test_parse_failed",
+          severity: "warning",
+          file: "tests/api.fk",
+          detail: expect.stringContaining("the rust scanner failed"),
+        }),
+      );
+      expect(JSON.stringify(verdict)).not.toContain("scanner unavailable");
+      scan.mockRestore();
+    });
+
+    it("reports a throwing config hook as an advisory config change", () => {
+      const findings = vi
+        .spyOn(fakeAdapter.config as NonNullable<LanguageAdapter["config"]>, "findings")
+        .mockImplementation(() => {
+          throw new Error("config parser crashed");
+        });
+      repo.write("fake-project.toml", "x = 1\n");
+      const verdict = check();
+      expect(verdict.weakening).toContainEqual(
+        expect.objectContaining({
+          rule: "test_config_changed",
+          severity: "warning",
+          file: "fake-project.toml",
+        }),
+      );
+      findings.mockRestore();
+    });
+
+    it("reports a throwing source hook as an unverified file", () => {
+      fakeAdapter.sourceFindings = () => {
+        throw new Error("source hook crashed");
+      };
+      mutate.mockReturnValue({
+        version: null,
+        counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
+        mutants: [],
+        skipped: [],
+        error: null,
+      });
+      try {
+        repo.write("src/lib.fk", "1\n");
+        const verdict = check();
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "census_unverified",
+            severity: "warning",
+            file: "src/lib.fk",
+          }),
+        );
+        expect(JSON.stringify(verdict)).not.toContain("source hook crashed");
+      } finally {
+        delete fakeAdapter.sourceFindings;
+      }
+    });
+
+    it("reports a throwing mutation engine as engine_failed and keeps budget errors", () => {
+      repo.write("src/lib.fk", "1\n");
+      base = repo.commit("base");
+      mutate.mockImplementation(() => {
+        throw new Error("engine crashed");
+      });
+      repo.write("src/lib.fk", "2\n");
+      const verdict = check();
+      expect(verdict.error).toEqual({ code: "engine_failed", message: expect.any(String) });
+      expect(JSON.stringify(verdict)).not.toContain("engine crashed");
+      expect(verdict.tool.engines).toEqual({});
+
+      mutate.mockImplementation(() => {
+        throw new BudgetExceeded("budget spent");
+      });
+      repo.write("src/lib.fk", "3\n");
+      expect(check().error?.code).toBe("budget_exceeded");
     });
 
     it("merges adapter mutation results into counts and engines", () => {
