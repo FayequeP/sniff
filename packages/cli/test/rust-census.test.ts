@@ -1,7 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCheck } from "../src/check.js";
+import { PROFILE, TOOL_CONFIG } from "../src/languages/rust/census.js";
 import type { Verdict } from "../src/verdict.js";
 import { createRepo, type Repo } from "./helpers/repo.js";
 
@@ -88,7 +92,7 @@ describe.skipIf(!available && !required)(
         API(`${INTEGRATION.creates}${INTEGRATION.zeros}// trailing comment\n`),
       );
       const verdict = check();
-      expect(verdict.error).toBeNull();
+      expect(verdict.error, JSON.stringify(verdict.census?.head.reason)).toBeNull();
       expect(verdict.census?.head.state).toBe("ok");
       expect(
         verdict.census?.head.tests
@@ -121,6 +125,33 @@ describe.skipIf(!available && !required)(
         true,
       );
       expect(verdict.status).toBe("fail");
+    });
+
+    it("accepts Sniff's nextest invocation on a plain crate", () => {
+      const scratch = mkdtempSync(join(tmpdir(), "sniff-nextest-tool-"));
+      try {
+        const config = join(scratch, "nextest.toml");
+        writeFileSync(config, TOOL_CONFIG);
+        const env = { ...process.env, CARGO_TARGET_DIR: join(scratch, "target") };
+        const common = [
+          "--workspace",
+          "--tool-config-file",
+          `sniff:${config}`,
+          "--profile",
+          PROFILE,
+          "--ignore-default-filter",
+        ];
+        for (const args of [
+          ["nextest", "list", ...common, "--message-format", "json"],
+          ["nextest", "run", ...common, "--no-fail-fast", "--retries", "0", "--no-tests", "pass"],
+        ]) {
+          const run = spawnSync("cargo", args, { cwd: repo.dir, env, encoding: "utf8" });
+          expect(run.status, `cargo ${args.join(" ")}\n${run.stderr}`).toBe(0);
+        }
+        expect(existsSync(join(scratch, "target", "nextest", PROFILE, "junit.xml"))).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
     });
 
     it("reports failing head tests", () => {

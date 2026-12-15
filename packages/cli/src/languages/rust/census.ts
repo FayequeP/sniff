@@ -1,4 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -13,8 +20,8 @@ type RustRun = CensusRun<AdapterRunner>;
 type RustCase = CensusCase<AdapterRunner>;
 
 const MINIMUM_PATCH = 143;
-const PROFILE = "sniff";
-const TOOL_CONFIG = `[profile.${PROFILE}]
+export const PROFILE = "sniff";
+export const TOOL_CONFIG = `[profile.${PROFILE}]
 retries = 0
 fail-fast = false
 
@@ -144,6 +151,14 @@ function decode(text: string): string {
       code.startsWith("#x") ? Number.parseInt(code.slice(2), 16) : Number(code.slice(1)),
     );
   });
+}
+
+function canonical(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
 }
 
 export function modulePath(targetRoot: string, file: string): string | null {
@@ -278,7 +293,7 @@ export function runRustCensus(request: CensusRequest): RustRun {
         for (const kind of target.kind)
           targets.set(
             `${pkg.name}\0${target.name}\0${LIBRARY_KINDS.has(kind) ? "lib" : kind}`,
-            target.src_path,
+            canonical(target.src_path),
           );
 
     const list = cargo(["nextest", "list", ...common, "--message-format", "json"], request.budget);
@@ -341,7 +356,7 @@ export function runRustCensus(request: CensusRequest): RustRun {
       suites,
       targets,
       outcomes,
-      request.root,
+      canonical(request.root),
     );
     problems.push(...attributed.problems);
     if (problems.length) return { ...unverified(problems.join("; ")), tests: attributed.tests };
