@@ -146,12 +146,44 @@ describe("Rust test attribution", () => {
     );
     expect(result.problems).toEqual([]);
     expect(
-      result.tests.map(({ file, identity, status }) => `${file} ${identity} ${status}`),
+      result.tests.map(
+        ({ file, name, identity, status }) => `${file} ${name} ${identity} ${status}`,
+      ),
     ).toEqual([
-      "src/parser.rs tests::lexes passed",
-      "src/parser.rs tests::slow skipped",
-      "tests/api.rs creates passed",
-      "tests/api.rs deletes failed",
+      'src/parser.rs tests::lexes ["demo","parser::tests::lexes"] passed',
+      'src/parser.rs tests::slow ["demo","parser::tests::slow"] skipped',
+      'tests/api.rs creates ["demo::api","creates"] passed',
+      'tests/api.rs deletes ["demo::api","deletes"] failed',
+    ]);
+  });
+
+  it("attributes each generated row to its test function", () => {
+    const result = attributeTests(
+      ["tests/api.rs"],
+      [facts("kept", "check", "tests::check")],
+      [
+        suite("demo::api", "test", {
+          kept: false,
+          "check::one": false,
+          "check::two": true,
+          "tests::check": false,
+          "tests::check::inner": false,
+        }),
+      ],
+      new Map([["demo\0api\0test", at("tests/api.rs")]]),
+      new Map([
+        ["demo::api\0kept", "passed" as const],
+        ["demo::api\0check::one", "failed" as const],
+        ["demo::api\0tests::check", "passed" as const],
+      ]),
+      root,
+    );
+    expect(result.problems).toEqual([]);
+    expect(result.tests.map(({ name, status }) => `${name} ${status}`)).toEqual([
+      "kept passed",
+      "check::one failed",
+      "check::two skipped",
+      "tests::check passed",
     ]);
   });
 
@@ -206,14 +238,6 @@ describe("Rust census helpers", () => {
     rmSync(join(directory, "Cargo.lock"));
     expect(findRustProject({ root: directory, cwd: directory }, "crates/a/src/lib.rs")).toMatch(
       /Cargo\.lock/,
-    );
-  });
-
-  it("detects source files that may contain tests", () => {
-    expect(rustAdapter.mayContainTests?.("#[cfg(test)]\nmod tests {}")).toBe(true);
-    expect(rustAdapter.mayContainTests?.("#[tokio::test]\nasync fn a() {}")).toBe(true);
-    expect(rustAdapter.mayContainTests?.("pub fn add() {}\n#[derive(Debug)]\nstruct A;")).toBe(
-      false,
     );
   });
 

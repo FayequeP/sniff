@@ -177,6 +177,33 @@ describe.skipIf(!available && !required)(
       ]);
     });
 
+    it("does not pair a deleted test with a same-named test in another binary", () => {
+      repo.write("tests/peer.rs", API("#[test]\nfn peers() {\n    assert_eq!(add(1, 1), 2);\n}\n"));
+      base = repo.commit("peer");
+      repo.write("tests/api.rs", API(INTEGRATION.creates));
+      repo.write(
+        "tests/peer.rs",
+        API(
+          "#[test]\nfn peers() {\n    assert_eq!(add(1, 1), 2);\n}\n\n#[test]\nfn zeros() {\n    assert!(true);\n}\n",
+        ),
+      );
+      const verdict = check();
+      expect(rules(verdict)).toContain("test_deleted:error:tests/api.rs:zeros");
+      expect(verdict.status).toBe("fail");
+    });
+
+    it("leaves a source change outside the census when its scan finds no tests", () => {
+      const source = (body: string) =>
+        `pub fn add(a: i32, b: i32) -> i32 {\n    ${body}\n}\n\n// Unit tests use #[test] in src/tests.rs.\n#[cfg(test)]\nmod tests;\n\n#[cfg(test)]\nfn helper() -> i32 {\n    1\n}\n`;
+      repo.write("src/lib.rs", source("a + b"));
+      repo.write("src/tests.rs", `use super::*;\n\n${UNIT.adds}`);
+      base = repo.commit("external tests");
+      repo.write("src/lib.rs", source("b + a"));
+      const verdict = check();
+      expect(verdict.error).toBeNull();
+      expect(rules(verdict).filter((rule) => rule.includes(":error:"))).toEqual([]);
+    });
+
     it("refuses a repository nextest profile that can rewrite outcomes", () => {
       repo.write(".config/nextest.toml", "[profile.default]\nretries = 2\n");
       base = repo.commit("config");

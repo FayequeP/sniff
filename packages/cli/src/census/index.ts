@@ -219,25 +219,45 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       return "";
     }
   };
-  for (const file of options.files) {
-    const before = file.oldPath ?? file.path;
-    const baseClass = options.classifyBase(before);
-    const headClass = options.classifyHead(file.path);
-    const baseAdapter =
-      baseClass?.role === "source" ? adapterForLanguage(baseClass.language) : undefined;
-    const headAdapter =
-      headClass?.role === "source" ? adapterForLanguage(headClass.language) : undefined;
-    if (
-      file.status !== "A" &&
-      baseAdapter?.mayContainTests?.(sourceText(options.base, before, false))
-    )
-      baseAdapterSources.add(before);
-    if (
-      file.status !== "D" &&
-      headAdapter?.mayContainTests?.(sourceText(options.head, file.path, options.workingTree))
-    )
-      headAdapterSources.add(file.path);
-  }
+  const selectAdapterSources = (
+    revision: string,
+    live: boolean,
+    paths: string[],
+    classify: Classifier,
+    into: Set<string>,
+  ) => {
+    const byAdapter = new Map<LanguageAdapter, string[]>();
+    for (const path of paths) {
+      const classification = classify(path);
+      const adapter =
+        classification?.role === "source" ? adapterForLanguage(classification.language) : undefined;
+      if (adapter) byAdapter.set(adapter, [...(byAdapter.get(adapter) ?? []), path]);
+    }
+    for (const [adapter, files] of byAdapter) {
+      const scanned = adapter.scan(
+        files.map((path) => ({ path, source: sourceText(revision, path, live) })),
+        options.budget,
+      );
+      files.forEach((path, index) => {
+        const facts = scanned[index];
+        if (typeof facts === "string" || (facts?.length ?? 0) > 0) into.add(path);
+      });
+    }
+  };
+  selectAdapterSources(
+    options.base,
+    false,
+    options.files.filter((file) => file.status !== "A").map((file) => file.oldPath ?? file.path),
+    options.classifyBase,
+    baseAdapterSources,
+  );
+  selectAdapterSources(
+    options.head,
+    options.workingTree,
+    options.files.filter((file) => file.status !== "D").map((file) => file.path),
+    options.classifyHead,
+    headAdapterSources,
+  );
   baseCandidates.splice(
     0,
     baseCandidates.length,
