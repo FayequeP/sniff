@@ -198,31 +198,43 @@ export function attributeTests(
       if (!targetRoot) continue;
       const prefix = modulePath(targetRoot, join(root, file));
       if (prefix === null) continue;
+      const qualify = (name: string) => (prefix ? `${prefix}::${name}` : name);
+      const scannedNames = new Set(scanned.map((test) => qualify(test.name)));
       for (const test of scanned) {
-        const full = prefix ? `${prefix}::${test.name}` : test.name;
-        const listed = suite.testcases[full];
-        if (!listed) continue;
-        const previous = seen.get(test.name);
-        if (previous) {
-          problems.push(
-            `test ${test.name} in ${file} runs in both ${previous} and ${suite["binary-id"]}`,
-          );
-          continue;
+        const full = qualify(test.name);
+        const rows = suite.testcases[full]
+          ? [full]
+          : Object.keys(suite.testcases).filter(
+              (name) => name.startsWith(`${full}::`) && !scannedNames.has(name),
+            );
+        for (const row of rows) {
+          const listed = suite.testcases[row];
+          if (!listed) continue;
+          const name = prefix ? row.slice(prefix.length + 2) : row;
+          const previous = seen.get(name);
+          if (previous) {
+            problems.push(
+              `test ${name} in ${file} runs in both ${previous} and ${suite["binary-id"]}`,
+            );
+            continue;
+          }
+          seen.set(name, suite["binary-id"]);
+          const outcome = listed.ignored
+            ? "skipped"
+            : outcomes.get(`${suite["binary-id"]}\0${row}`);
+          if (!outcome) {
+            problems.push(`nextest did not report ${suite["binary-id"]} ${row}`);
+            continue;
+          }
+          tests.push({
+            file,
+            name,
+            identity: JSON.stringify([suite["binary-id"], row]),
+            status: outcome,
+            assertions: null,
+            line: test.line,
+          });
         }
-        seen.set(test.name, suite["binary-id"]);
-        const outcome = listed.ignored ? "skipped" : outcomes.get(`${suite["binary-id"]}\0${full}`);
-        if (!outcome) {
-          problems.push(`nextest did not report ${suite["binary-id"]} ${full}`);
-          continue;
-        }
-        tests.push({
-          file,
-          name: test.name,
-          identity: test.name,
-          status: outcome,
-          assertions: null,
-          line: test.line,
-        });
       }
     }
   });
@@ -358,14 +370,12 @@ export function runRustCensus(request: CensusRequest): RustRun {
     );
     problems.push(...attributed.problems);
     if (problems.length) return { ...unverified(problems.join("; ")), tests: attributed.tests };
-    const failing = attributed.tests.filter((test) => test.status === "failed");
+    const failing = [...outcomes.values()].filter((outcome) => outcome === "failed").length;
     return {
       tests: attributed.tests,
       focused: [],
-      state: failing.length ? "failed" : "ok",
-      reason: failing.length
-        ? `${failing.length} Rust test${failing.length === 1 ? "" : "s"} failed`
-        : null,
+      state: failing ? "failed" : "ok",
+      reason: failing ? `${failing} Rust test${failing === 1 ? "" : "s"} failed` : null,
     };
   } catch (error) {
     if (error instanceof BudgetExceeded) throw error;

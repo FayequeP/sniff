@@ -1,4 +1,5 @@
 import type { ChangedFile } from "../diff.js";
+import { adapterForRunner } from "../languages/index.js";
 import type { WeakeningFinding } from "../verdict.js";
 import type { AssertionLossProof, AssertionRemovalProof } from "../weakening/assertion-loss.js";
 import type { AnyCensusCase as CensusCase, AnyCensusRun as CensusRun } from "./types.js";
@@ -18,6 +19,12 @@ export function matchCensus(base: CensusRun, head: CensusRun, files: readonly Ch
     ),
   );
   const destination = (file: string) => renamed.get(file) ?? file;
+  const renamedRow = (before: CensusCase, after: CensusCase) =>
+    adapterForRunner(before.runner) !== undefined &&
+    before.runner === after.runner &&
+    before.file !== after.file &&
+    destination(before.file) === after.file &&
+    before.name === after.name;
   const old = new Set(base.tests);
   const current = new Set(head.tests);
   const pairs: Array<[CensusCase, CensusCase]> = [];
@@ -47,7 +54,7 @@ export function matchCensus(base: CensusRun, head: CensusRun, files: readonly Ch
       const candidates = [...current].filter(
         (test) =>
           test.status === headStatus &&
-          identity(test) === identity(before) &&
+          (identity(test) === identity(before) || renamedRow(before, test)) &&
           sameRunner(test, before) &&
           (test.file === destination(before.file) ||
             (baseCounts.get(key(before)) === 1 && headCounts.get(key(test)) === 1)) &&

@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-5OYNJMUQ.js";
+} from "./chunk-IP7HAR3T.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -71,6 +71,7 @@ function matchCensus(base, head, files) {
     )
   );
   const destination = (file) => renamed.get(file) ?? file;
+  const renamedRow = (before, after) => adapterForRunner(before.runner) !== void 0 && before.runner === after.runner && before.file !== after.file && destination(before.file) === after.file && before.name === after.name;
   const old = new Set(base.tests);
   const current = new Set(head.tests);
   const pairs = [];
@@ -88,7 +89,7 @@ function matchCensus(base, head, files) {
     );
     for (const before of sorted) {
       const candidates = [...current].filter(
-        (test) => test.status === headStatus && identity(test) === identity(before) && sameRunner(test, before) && (test.file === destination(before.file) || baseCounts.get(key(before)) === 1 && headCounts.get(key(test)) === 1) && (!preserveCounts || before.assertions === null || test.assertions === null || test.assertions >= before.assertions)
+        (test) => test.status === headStatus && (identity(test) === identity(before) || renamedRow(before, test)) && sameRunner(test, before) && (test.file === destination(before.file) || baseCounts.get(key(before)) === 1 && headCounts.get(key(test)) === 1) && (!preserveCounts || before.assertions === null || test.assertions === null || test.assertions >= before.assertions)
       );
       candidates.sort((a, b) => {
         const counts = preserveCounts ? (a.assertions ?? 0) - (b.assertions ?? 0) : (b.assertions ?? 0) - (a.assertions ?? 0);
@@ -4000,17 +4001,38 @@ function runCensus(options2) {
       return "";
     }
   };
-  for (const file of options2.files) {
-    const before = file.oldPath ?? file.path;
-    const baseClass = options2.classifyBase(before);
-    const headClass = options2.classifyHead(file.path);
-    const baseAdapter = baseClass?.role === "source" ? adapterForLanguage(baseClass.language) : void 0;
-    const headAdapter = headClass?.role === "source" ? adapterForLanguage(headClass.language) : void 0;
-    if (file.status !== "A" && baseAdapter?.mayContainTests?.(sourceText(options2.base, before, false)))
-      baseAdapterSources.add(before);
-    if (file.status !== "D" && headAdapter?.mayContainTests?.(sourceText(options2.head, file.path, options2.workingTree)))
-      headAdapterSources.add(file.path);
-  }
+  const selectAdapterSources = (revision, live, paths, classify2, into) => {
+    const byAdapter = /* @__PURE__ */ new Map();
+    for (const path4 of paths) {
+      const classification = classify2(path4);
+      const adapter = classification?.role === "source" ? adapterForLanguage(classification.language) : void 0;
+      if (adapter) byAdapter.set(adapter, [...byAdapter.get(adapter) ?? [], path4]);
+    }
+    for (const [adapter, files] of byAdapter) {
+      const scanned = adapter.scan(
+        files.map((path4) => ({ path: path4, source: sourceText(revision, path4, live) })),
+        options2.budget
+      );
+      files.forEach((path4, index) => {
+        const facts = scanned[index];
+        if (typeof facts === "string" || (facts?.length ?? 0) > 0) into.add(path4);
+      });
+    }
+  };
+  selectAdapterSources(
+    options2.base,
+    false,
+    options2.files.filter((file) => file.status !== "A").map((file) => file.oldPath ?? file.path),
+    options2.classifyBase,
+    baseAdapterSources
+  );
+  selectAdapterSources(
+    options2.head,
+    options2.workingTree,
+    options2.files.filter((file) => file.status !== "D").map((file) => file.path),
+    options2.classifyHead,
+    headAdapterSources
+  );
   baseCandidates.splice(
     0,
     baseCandidates.length,
