@@ -43,9 +43,13 @@ function cfgEnabled(args: Node | null | undefined): boolean | null {
     while (index < items.length) {
       if (++steps > CFG_STEPS) return null;
       const item = items[index];
-      if (item?.type !== "identifier") return null;
       const next = items[index + 1];
-      if (next?.type === "token_tree" && next.text.startsWith("(")) {
+      if (item?.type.endsWith("_literal")) {
+        values.push(null);
+        index += 1;
+      } else if (item?.type !== "identifier") {
+        return null;
+      } else if (next?.type === "token_tree" && next.text.startsWith("(")) {
         const inner = list(next);
         if (!inner) return null;
         if (item.text === "not")
