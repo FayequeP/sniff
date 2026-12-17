@@ -285,6 +285,17 @@ describe("Rust census of rows beside disabled or commented gates", () => {
     expect(verdict.status).toBe("fail");
   });
 
+  for (const gate of ["all(not(test), true)", "not(any(test, false))"]) {
+    it(`keeps a generator change verified beside a function disabled by ${gate}`, () => {
+      const source = (check: string) =>
+        `#[test]\nfn kept() {\n    assert!(true);\n}\n\n#[cfg(${gate})]\n#[test]\nfn group() {\n    assert!(true);\n}\n\nmod group {\n    #[rstest::rstest]\n    #[case(1)]\n    fn rows(#[case] n: i32) {\n        assert!(${check});\n    }\n}\n`;
+      const rows = ["kept", "group::rows::case_1"];
+      const verdict = check(source("n > 0"), source("n >= 0"), rows, rows);
+      expect(verdict.error, JSON.stringify(verdict.weakening)).toBeNull();
+      expect(verdict.census?.head.tests.map(({ name }) => name)).toEqual(rows);
+    });
+  }
+
   for (const placement of ["function", "module"]) {
     it(`evaluates a cfg gate containing a comment on a ${placement}`, { timeout: 60_000 }, () => {
       const gate = "#[cfg(all(test, /* native */ unix))]";
