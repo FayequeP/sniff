@@ -187,6 +187,7 @@
     "undici@6.29.1/lib/web/websocket/util.js": "0a391dc293d65810a39c9c336904e98956fba902eb4402e55556e3dbe151ac46",
     "undici@6.29.1/lib/web/websocket/websocket.js": "9b3173f0a96feda58e36293002f2341ca3c1c3340e9e1e070f149a4dcfe28f8c",
     "universal-user-agent@7.0.3/index.js": "e0941c4eb18c96690c859afcbef482a128ea333cdbc4706c9f6399a6295bf21f",
+    "web-tree-sitter@0.27.3/web-tree-sitter.js": "033651f5f3b57e7690cdb9202b0b5dd8869f2d1defb3a8a81c4664ac04f08daf",
     "yaml@2.9.1/dist/compose/compose-collection.js": "a7db11a1a7987d6412df8adbbb85ccd4370171f82265703b2b6af2d13c45d646",
     "yaml@2.9.1/dist/compose/compose-doc.js": "0f388537747b5c1a241639413f17fc2b5f831451b5017d6902e46db6842a5fe4",
     "yaml@2.9.1/dist/compose/compose-node.js": "86562c85e4e5737d28b24aae2030b97bc9b672e1f2de5da9e4d25c4571e4345c",
@@ -404,7 +405,8 @@
     "@octokit/plugin-rest-endpoint-methods@17.0.0/dist-src/index.js": "6d0b553367128d07841c09536377078f534206b646073f65b07b0c60609a832e",
     "@octokit/plugin-rest-endpoint-methods@17.0.0/dist-src/version.js": "df90ede5026b4c2d85facf2820cd59cf275b17ebbb5862f5b1e3d3d8048cf2b4",
     "@octokit/request@10.0.16/dist-bundle/index.js": "27b04001744f05318a32231946f29470dcdea3771dd26416788b76e5f76f14e0",
-    "content-type@3.1.1/dist/index.js": "be2302024422810a5055ecae6385c7abf4c8f4ceb43a4dbe78444f9f622d297b"
+    "content-type@3.1.1/dist/index.js": "be2302024422810a5055ecae6385c7abf4c8f4ceb43a4dbe78444f9f622d297b",
+    "web-tree-sitter@0.27.3/web-tree-sitter.js": "0021f5fb0d6b64dc24bcadb9d186f2c7f115849aa353ae454ecb40fe2380c834"
   },
   "embedded": {
     "@actions/exec@3.0.0/lib/toolrunner.js": ["nodejs-libuv@4.x"],

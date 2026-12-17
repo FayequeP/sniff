@@ -2,3 +2,4 @@ packages:
   - packages/*
 allowBuilds:
   esbuild: false
+  tree-sitter-rust: false

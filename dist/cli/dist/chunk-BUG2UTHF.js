@@ -5470,6 +5470,7 @@ function adapterWeakening({
         path: file.path,
         oldPath: file.oldPath,
         status: file.status,
+        baseTest: baseAdapter.classify(before) === "test",
         base: show(base, before),
         head: readHead(file.path)
       });
@@ -5480,6 +5481,7 @@ function adapterWeakening({
         adapter: baseAdapter,
         path: before,
         status: "D",
+        baseTest: baseAdapter.classify(before) === "test",
         base: show(base, before),
         head: null
       });
@@ -5488,6 +5490,7 @@ function adapterWeakening({
         adapter: headAdapter,
         path: file.path,
         status: "A",
+        baseTest: false,
         base: null,
         head: readHead(file.path)
       });
@@ -5527,7 +5530,7 @@ function testFindings(sources, scanned) {
   const added = /* @__PURE__ */ new Map();
   for (const source of sources) {
     const baseFile = source.oldPath ?? source.path;
-    if (source.status === "D" && source.adapter.classify(baseFile) === "test") {
+    if (source.status === "D" && source.baseTest) {
       findings.push({
         rule: "test_file_deleted",
         severity: "error",
@@ -5623,6 +5626,16 @@ function testFindings(sources, scanned) {
         line: test.line,
         test: id,
         detail: `assertions fell from ${before.test.assertions} to ${test.assertions}`
+      });
+    }
+    if (test.expectsPanic && !before.test.expectsPanic) {
+      findings.push({
+        rule: "assertion_loosened",
+        severity: "warning",
+        file,
+        line: test.line,
+        test: id,
+        detail: "the test now expects a panic, which can hide a failing assertion"
       });
     }
     const patterns = looseningPatterns(before.test.patterns, test.patterns);
