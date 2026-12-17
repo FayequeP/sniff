@@ -169,6 +169,34 @@ export function modulePath(targetRoot: string, file: string): string | null {
   return parts.join("::");
 }
 
+export function compiledUnderTest(skip: string): boolean {
+  const gate = /^#\[cfg\((.*)\)\]$/s.exec(skip.replace(/\s+/g, ""));
+  if (!gate?.[1]) return true;
+  let at = 0;
+  const text = gate[1];
+  const predicate = (): boolean | null => {
+    const name = /^[\w:]+/.exec(text.slice(at))?.[0] ?? "";
+    at += name.length;
+    if (text[at] === "=") {
+      at += 1 + (/^"(?:[^"\\]|\\.)*"/.exec(text.slice(at + 1))?.[0].length ?? 0);
+      return null;
+    }
+    if (text[at] !== "(") return name === "test" ? true : null;
+    at++;
+    const args: (boolean | null)[] = [];
+    while (at < text.length && text[at] !== ")") {
+      args.push(predicate());
+      if (text[at] === ",") at++;
+    }
+    at++;
+    if (name === "not") return args[0] === null || args[0] === undefined ? null : !args[0];
+    if (name === "all") return args.includes(false) ? false : args.includes(null) ? null : true;
+    if (name === "any") return args.includes(true) ? true : args.includes(null) ? null : false;
+    return null;
+  };
+  return predicate() !== false;
+}
+
 interface Attribution {
   tests: RustCase[];
   problems: string[];
@@ -191,6 +219,7 @@ export function attributeTests(
       return;
     }
     const seen = new Map<string, string>();
+    const eligible = scanned.filter((test) => test.skips.every((skip) => compiledUnderTest(skip)));
     for (const suite of suites) {
       const targetRoot = targets.get(
         `${suite["package-name"]}\0${suite["binary-name"]}\0${suite.kind}`,
@@ -200,41 +229,45 @@ export function attributeTests(
       if (prefix === null) continue;
       const qualify = (name: string) => (prefix ? `${prefix}::${name}` : name);
       const scannedNames = new Set(scanned.map((test) => qualify(test.name)));
-      for (const test of scanned) {
+      const claims = new Map<string, TestFacts[]>();
+      for (const test of eligible) {
         const full = qualify(test.name);
         const rows = suite.testcases[full]
           ? [full]
           : Object.keys(suite.testcases).filter(
               (name) => name.startsWith(`${full}::`) && !scannedNames.has(name),
             );
-        for (const row of rows) {
-          const listed = suite.testcases[row];
-          if (!listed) continue;
-          const name = prefix ? row.slice(prefix.length + 2) : row;
-          const previous = seen.get(name);
-          if (previous) {
-            problems.push(
-              `test ${name} in ${file} runs in both ${previous} and ${suite["binary-id"]}`,
-            );
-            continue;
-          }
-          seen.set(name, suite["binary-id"]);
-          const outcome = listed.ignored
-            ? "skipped"
-            : outcomes.get(`${suite["binary-id"]}\0${row}`);
-          if (!outcome) {
-            problems.push(`nextest did not report ${suite["binary-id"]} ${row}`);
-            continue;
-          }
-          tests.push({
-            file,
-            name,
-            identity: JSON.stringify([suite["binary-id"], row]),
-            status: outcome,
-            assertions: null,
-            line: test.line,
-          });
+        for (const row of rows) claims.set(row, [...(claims.get(row) ?? []), test]);
+      }
+      for (const [row, claimants] of claims) {
+        const listed = suite.testcases[row];
+        const owner = claimants[0];
+        if (!listed || !owner) continue;
+        const name = prefix ? row.slice(prefix.length + 2) : row;
+        const previous = seen.get(name);
+        if (previous) {
+          problems.push(
+            `test ${name} in ${file} runs in both ${previous} and ${suite["binary-id"]}`,
+          );
+          continue;
         }
+        seen.set(name, suite["binary-id"]);
+        const outcome = listed.ignored ? "skipped" : outcomes.get(`${suite["binary-id"]}\0${row}`);
+        if (!outcome) {
+          problems.push(`nextest did not report ${suite["binary-id"]} ${row}`);
+          continue;
+        }
+        tests.push({
+          file,
+          name,
+          identity: JSON.stringify([suite["binary-id"], row]),
+          status: outcome,
+          assertions: null,
+          line: owner.line,
+          ...(claimants.length > 1
+            ? { claimants: claimants.map((test) => `${test.name}\0${test.hash}`).sort() }
+            : {}),
+        });
       }
     }
   });

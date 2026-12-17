@@ -12,6 +12,7 @@ export interface CensusCase<Runner extends CensusRunner = WireRunner> {
   identity?: string;
   runner?: Runner;
   framework?: string;
+  claimants?: string[];
   status: "passed" | "failed" | "skipped" | "todo";
   assertions: number | null;
   line: number | null;

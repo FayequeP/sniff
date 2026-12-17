@@ -365,6 +365,19 @@ export function compareCensus(
       );
     }
   }
+  for (const [before, after] of matches.pairs) {
+    if (!before.claimants && !after.claimants) continue;
+    if (before.claimants?.join("\n") === after.claimants?.join("\n")) continue;
+    findings.push({
+      rule: "census_unverified",
+      severity: "warning",
+      file: after.file,
+      line: after.line ?? 1,
+      test: after.name,
+      detail:
+        "Several test functions can generate this test row and one of them changed, so the row cannot be attributed reliably.",
+    });
+  }
   for (const { before, after } of ambiguous) {
     const file = after[0]?.file ?? destination(before[0]?.file ?? ".");
     findings.push({

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   attributeTests,
+  compiledUnderTest,
   findRustProject,
   modulePath,
   nextestConfigRefusal,
@@ -212,6 +213,66 @@ describe("Rust test attribution", () => {
       "test shared in tests/common/mod.rs runs in both demo::a and demo::b",
       "tests in tests/c.rs cannot be attributed: Rust syntax error at line 3",
     ]);
+  });
+
+  it("lets only functions compiled under test claim rows", () => {
+    const gated = (name: string, skips: string[]) =>
+      ({ ...facts(name)[0], name, skips }) as TestFacts;
+    const result = attributeTests(
+      ["tests/api.rs"],
+      [
+        [
+          gated("check", ["#[cfg(not(test))]"]),
+          gated("check::rows", ["#[cfg(any())]"]),
+          gated("other", ["#[cfg(all(test, any()))]"]),
+          ...facts("check::rows::inner"),
+        ],
+      ],
+      [suite("demo::api", "test", { "check::rows::inner::case_1": false })],
+      new Map([["demo\0api\0test", at("tests/api.rs")]]),
+      new Map([["demo::api\0check::rows::inner::case_1", "passed" as const]]),
+      root,
+    );
+    expect(result.problems).toEqual([]);
+    expect(result.tests.map(({ name, claimants }) => `${name} ${claimants ?? "-"}`)).toEqual([
+      "check::rows::inner::case_1 -",
+    ]);
+    expect(compiledUnderTest("#[cfg(windows)]")).toBe(true);
+    expect(compiledUnderTest('#[cfg(target_os = "linux")]')).toBe(true);
+    expect(compiledUnderTest("#[cfg(not(test))]")).toBe(false);
+    expect(compiledUnderTest("#[cfg(any())]")).toBe(false);
+    expect(compiledUnderTest("#[cfg(any(windows, not(test)))]")).toBe(true);
+    expect(compiledUnderTest("#[cfg(all(unix, not(test)))]")).toBe(false);
+    expect(compiledUnderTest("#[ignore]")).toBe(true);
+  });
+
+  it("reports a row once and lists every eligible candidate generator", () => {
+    for (const order of [
+      ["group", "group::rows"],
+      ["group::rows", "group"],
+    ]) {
+      const result = attributeTests(
+        ["tests/api.rs"],
+        [
+          order.map(
+            (name) =>
+              ({
+                ...facts(name)[0],
+                name,
+                skips: name === "group" ? ["#[cfg(windows)]"] : [],
+              }) as TestFacts,
+          ),
+        ],
+        [suite("demo::api", "test", { "group::rows::case_1": false })],
+        new Map([["demo\0api\0test", at("tests/api.rs")]]),
+        new Map([["demo::api\0group::rows::case_1", "passed" as const]]),
+        root,
+      );
+      expect(result.problems).toEqual([]);
+      expect(result.tests.map(({ name, claimants }) => `${name} ${claimants?.join(",")}`)).toEqual([
+        "group::rows::case_1 group\0group,group::rows\0group::rows",
+      ]);
+    }
   });
 
   it("refuses a listed test without an outcome", () => {
