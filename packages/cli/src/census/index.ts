@@ -114,7 +114,10 @@ function wireRunner(runner: CensusRun["tests"][number]["runner"]) {
 function wireRun(run: CensusRun): Census["base"] {
   return {
     ...run,
-    tests: run.tests.map(({ runner, ...test }) => ({ ...test, ...wireRunner(runner) })),
+    tests: run.tests.map(({ runner, claimants: _, ...test }) => ({
+      ...test,
+      ...wireRunner(runner),
+    })),
     focused: run.focused.map(({ runner, ...focus }) => ({ ...focus, ...wireRunner(runner) })),
   };
 }

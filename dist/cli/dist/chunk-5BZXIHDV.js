@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-IP7HAR3T.js";
+} from "./chunk-F7LIHKSZ.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -282,6 +282,18 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
         `Previously passing test is ${after.status}.`
       );
     }
+  }
+  for (const [before, after] of matches.pairs) {
+    if (!before.claimants && !after.claimants) continue;
+    if (before.claimants?.join("\n") === after.claimants?.join("\n")) continue;
+    findings.push({
+      rule: "census_unverified",
+      severity: "warning",
+      file: after.file,
+      line: after.line ?? 1,
+      test: after.name,
+      detail: "Several test functions can generate this test row and one of them changed, so the row cannot be attributed reliably."
+    });
   }
   for (const { before, after } of ambiguous) {
     const file = after[0]?.file ?? destination(before[0]?.file ?? ".");
@@ -3936,7 +3948,10 @@ function wireRunner(runner) {
 function wireRun(run2) {
   return {
     ...run2,
-    tests: run2.tests.map(({ runner, ...test }) => ({ ...test, ...wireRunner(runner) })),
+    tests: run2.tests.map(({ runner, claimants: _, ...test }) => ({
+      ...test,
+      ...wireRunner(runner)
+    })),
     focused: run2.focused.map(({ runner, ...focus }) => ({ ...focus, ...wireRunner(runner) }))
   };
 }

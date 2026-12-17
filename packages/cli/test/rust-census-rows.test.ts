@@ -48,6 +48,8 @@ vi.mock("../src/budget.js", async (importOriginal) => {
 });
 
 const { runRustCensus } = await import("../src/languages/rust/census.js");
+const { runCheck } = await import("../src/check.js");
+const { createRepo } = await import("./helpers/repo.js");
 
 const suite = (binary: string, kind: string, tests: Record<string, boolean>) => ({
   "package-name": "demo",
@@ -164,4 +166,64 @@ describe("Rust census of generated rows", () => {
     expect(run.state).toBe("failed");
     expect(run.reason).toBe("1 Rust test failed");
   });
+});
+
+describe("Rust census of rows with several candidate generators", () => {
+  const DISABLED = "#[cfg(windows)]\n#[test]\nfn group() {\n    assert!(true);\n}\n";
+  const NESTED = (check: string) =>
+    `mod group {\n    #[rstest::rstest]\n    #[case(1)]\n    fn rows(#[case] n: i32) {\n        assert!(${check});\n    }\n}\n`;
+  const source = (comment: string, nested: string, disabledFirst: boolean) =>
+    `// ${comment}\n#[test]\nfn kept() {\n    assert!(true);\n}\n\n${
+      disabledFirst ? DISABLED + nested : nested + DISABLED
+    }`;
+
+  for (const disabledFirst of [true, false]) {
+    const order = disabledFirst ? "disabled function first" : "nested generator first";
+    const verdict = (head: string) => {
+      const repo = createRepo();
+      try {
+        repo.write("Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\n');
+        repo.write("Cargo.lock", "version = 4\n");
+        repo.write("src/lib.rs", "pub fn add() {}\n");
+        repo.write("tests/api.rs", source("base", NESTED("n > 0"), disabledFirst));
+        const base = repo.commit("base");
+        repo.write("tests/api.rs", head);
+        cargo.list = {
+          demo: suite("demo", "lib", {}),
+          "demo::api": suite("demo::api", "test", { kept: false, "group::rows::case_1": false }),
+        };
+        cargo.junit = junit([
+          ["demo::api", "kept", "passed"],
+          ["demo::api", "group::rows::case_1", "passed"],
+        ]);
+        return runCheck({
+          cwd: repo.dir,
+          base,
+          head: repo.commit("head"),
+          mutation: false,
+          calibrate: false,
+        });
+      } finally {
+        repo.cleanup();
+      }
+    };
+
+    it(`keeps a comment-only change verified (${order})`, () => {
+      const result = verdict(source("head", NESTED("n > 0"), disabledFirst));
+      expect(result.error, JSON.stringify(result.census?.head.reason)).toBeNull();
+      expect(result.status).not.toBe("fail");
+      expect(result.census?.head.tests.map(({ name }) => name)).toEqual([
+        "kept",
+        "group::rows::case_1",
+      ]);
+    });
+
+    it(`refuses a row whose candidate generator changed (${order})`, () => {
+      const result = verdict(source("base", NESTED("n >= 0"), disabledFirst));
+      expect(result.error?.code).toBe("census_unverified");
+      expect(result.weakening).toContainEqual(
+        expect.objectContaining({ rule: "census_unverified", test: "group::rows::case_1" }),
+      );
+    });
+  }
 });
