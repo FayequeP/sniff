@@ -4,7 +4,6 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   attributeTests,
-  compiledUnderTest,
   findRustProject,
   modulePath,
   nextestConfigRefusal,
@@ -216,18 +215,10 @@ describe("Rust test attribution", () => {
   });
 
   it("lets only functions compiled under test claim rows", () => {
-    const gated = (name: string, skips: string[]) =>
-      ({ ...facts(name)[0], name, skips }) as TestFacts;
+    const disabled = (name: string) => ({ ...facts(name)[0], name, disabled: true }) as TestFacts;
     const result = attributeTests(
       ["tests/api.rs"],
-      [
-        [
-          gated("check", ["#[cfg(not(test))]"]),
-          gated("check::rows", ["#[cfg(any())]"]),
-          gated("other", ["#[cfg(all(test, any()))]"]),
-          ...facts("check::rows::inner"),
-        ],
-      ],
+      [[disabled("check"), disabled("check::rows"), ...facts("check::rows::inner")]],
       [suite("demo::api", "test", { "check::rows::inner::case_1": false })],
       new Map([["demo\0api\0test", at("tests/api.rs")]]),
       new Map([["demo::api\0check::rows::inner::case_1", "passed" as const]]),
@@ -237,13 +228,27 @@ describe("Rust test attribution", () => {
     expect(result.tests.map(({ name, claimants }) => `${name} ${claimants ?? "-"}`)).toEqual([
       "check::rows::inner::case_1 -",
     ]);
-    expect(compiledUnderTest("#[cfg(windows)]")).toBe(true);
-    expect(compiledUnderTest('#[cfg(target_os = "linux")]')).toBe(true);
-    expect(compiledUnderTest("#[cfg(not(test))]")).toBe(false);
-    expect(compiledUnderTest("#[cfg(any())]")).toBe(false);
-    expect(compiledUnderTest("#[cfg(any(windows, not(test)))]")).toBe(true);
-    expect(compiledUnderTest("#[cfg(all(unix, not(test)))]")).toBe(false);
-    expect(compiledUnderTest("#[ignore]")).toBe(true);
+  });
+
+  it("does not let a disabled exact name hide a generated row", () => {
+    const result = attributeTests(
+      ["tests/api.rs"],
+      [
+        [
+          ...facts("check"),
+          { ...facts("check::case_2")[0], name: "check::case_2", disabled: true } as TestFacts,
+        ],
+      ],
+      [suite("demo::api", "test", { "check::case_1": false, "check::case_2": false })],
+      new Map([["demo\0api\0test", at("tests/api.rs")]]),
+      new Map([
+        ["demo::api\0check::case_1", "passed" as const],
+        ["demo::api\0check::case_2", "passed" as const],
+      ]),
+      root,
+    );
+    expect(result.problems).toEqual([]);
+    expect(result.tests.map(({ name }) => name)).toEqual(["check::case_1", "check::case_2"]);
   });
 
   it("reports a row once and lists every eligible candidate generator", () => {

@@ -17,6 +17,7 @@ export interface TestFacts {
   assertions: number;
   skips: string[];
   expectsPanic?: boolean;
+  disabled?: boolean;
   params: { group: string; rows: { key: string; skips: string[] }[] | null }[];
   patterns: LooseningFact[];
 }

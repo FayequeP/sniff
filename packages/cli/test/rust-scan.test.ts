@@ -490,3 +490,46 @@ describe("out-of-process Rust scanner", () => {
     expect(readFileSync(grammar).equals(readFileSync(upstream))).toBe(true);
   });
 });
+
+describe("Rust cfg evaluation under a test build", () => {
+  const disabled = (source: string) => {
+    const facts = scanRust(parser, source);
+    if (typeof facts === "string") throw new Error(facts);
+    return facts.map((test) => `${test.name}:${test.disabled === true}`);
+  };
+
+  it.each([
+    ["#[cfg(windows)]", false],
+    ['#[cfg(target_os = "linux")]', false],
+    ["#[cfg(not(test))]", true],
+    ["#[cfg(any())]", true],
+    ["#[cfg(all())]", false],
+    ["#[cfg(any(windows, not(test)))]", false],
+    ["#[cfg(all(unix, not(test)))]", true],
+    ["#[cfg(all(test, /* native */ unix))]", false],
+    ["#[cfg(all(not(test), /* native */ unix))]", true],
+    ["#[cfg(all(\n    not(test), // native\n    unix,\n))]", true],
+    ["#[cfg(not(test, unix))]", false],
+    ["#[cfg(all(test unix))]", false],
+  ])("evaluates %s on a function", { timeout: 5_000 }, (gate, expected) => {
+    expect(disabled(fn("assert!(true);", `${gate}\n#[test]`))).toEqual([`it_works:${expected}`]);
+  });
+
+  it("evaluates a commented module gate and inherits it", { timeout: 5_000 }, () => {
+    const module = (gate: string) => `${gate}\nmod inner {\n${fn("assert!(true);")}}\n`;
+    expect(disabled(module("#[cfg(all(test, /* native */ unix))]"))).toEqual([
+      "inner::it_works:false",
+    ]);
+    expect(disabled(module("#[cfg(all(not(test), /* native */ unix))]"))).toEqual([
+      "inner::it_works:true",
+    ]);
+  });
+
+  it("evaluates gates on proptest! functions", { timeout: 5_000 }, () => {
+    expect(
+      disabled(
+        "proptest! {\n    #[cfg(not(test))]\n    #[test]\n    fn holds(n in 0u8..) { prop_assert!(n >= 0); }\n}\n",
+      ),
+    ).toEqual(["holds:true"]);
+  });
+});
