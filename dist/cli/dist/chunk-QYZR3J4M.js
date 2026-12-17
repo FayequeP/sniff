@@ -966,31 +966,39 @@ function attributeTests(files, facts, suites, targets, outcomes, root) {
       if (!targetRoot) continue;
       const prefix = modulePath(targetRoot, join(root, file));
       if (prefix === null) continue;
+      const qualify = (name2) => prefix ? `${prefix}::${name2}` : name2;
+      const scannedNames = new Set(scanned.map((test) => qualify(test.name)));
       for (const test of scanned) {
-        const full = prefix ? `${prefix}::${test.name}` : test.name;
-        const listed = suite.testcases[full];
-        if (!listed) continue;
-        const previous = seen.get(test.name);
-        if (previous) {
-          problems.push(
-            `test ${test.name} in ${file} runs in both ${previous} and ${suite["binary-id"]}`
-          );
-          continue;
+        const full = qualify(test.name);
+        const rows = suite.testcases[full] ? [full] : Object.keys(suite.testcases).filter(
+          (name2) => name2.startsWith(`${full}::`) && !scannedNames.has(name2)
+        );
+        for (const row of rows) {
+          const listed = suite.testcases[row];
+          if (!listed) continue;
+          const name2 = prefix ? row.slice(prefix.length + 2) : row;
+          const previous = seen.get(name2);
+          if (previous) {
+            problems.push(
+              `test ${name2} in ${file} runs in both ${previous} and ${suite["binary-id"]}`
+            );
+            continue;
+          }
+          seen.set(name2, suite["binary-id"]);
+          const outcome = listed.ignored ? "skipped" : outcomes.get(`${suite["binary-id"]}\0${row}`);
+          if (!outcome) {
+            problems.push(`nextest did not report ${suite["binary-id"]} ${row}`);
+            continue;
+          }
+          tests.push({
+            file,
+            name: name2,
+            identity: JSON.stringify([suite["binary-id"], row]),
+            status: outcome,
+            assertions: null,
+            line: test.line
+          });
         }
-        seen.set(test.name, suite["binary-id"]);
-        const outcome = listed.ignored ? "skipped" : outcomes.get(`${suite["binary-id"]}\0${full}`);
-        if (!outcome) {
-          problems.push(`nextest did not report ${suite["binary-id"]} ${full}`);
-          continue;
-        }
-        tests.push({
-          file,
-          name: test.name,
-          identity: test.name,
-          status: outcome,
-          assertions: null,
-          line: test.line
-        });
       }
     }
   });
@@ -1117,12 +1125,12 @@ function runRustCensus(request) {
     );
     problems.push(...attributed.problems);
     if (problems.length) return { ...unverified(problems.join("; ")), tests: attributed.tests };
-    const failing = attributed.tests.filter((test) => test.status === "failed");
+    const failing = [...outcomes.values()].filter((outcome) => outcome === "failed").length;
     return {
       tests: attributed.tests,
       focused: [],
-      state: failing.length ? "failed" : "ok",
-      reason: failing.length ? `${failing.length} Rust test${failing.length === 1 ? "" : "s"} failed` : null
+      state: failing ? "failed" : "ok",
+      reason: failing ? `${failing} Rust test${failing === 1 ? "" : "s"} failed` : null
     };
   } catch (error) {
     if (error instanceof BudgetExceeded) throw error;
@@ -1221,7 +1229,6 @@ var rustAdapter = {
   isRunnerConfig: isNextestConfig,
   findProject: findRustProject,
   census: runRustCensus,
-  mayContainTests: (source) => /#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|(?:[\w:]*::)?test\b|rstest|test_case)/.test(source),
   sourceFindings: doctestFindings,
   scan: (files, budget) => scanWithGrammar("rust", files, budget),
   config: { matches: isRustConfig, findings: rustConfigFindings }

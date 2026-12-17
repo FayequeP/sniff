@@ -59,8 +59,6 @@ export const rustAdapter: LanguageAdapter = {
   isRunnerConfig: isNextestConfig,
   findProject: findRustProject,
   census: runRustCensus,
-  mayContainTests: (source) =>
-    /#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|(?:[\w:]*::)?test\b|rstest|test_case)/.test(source),
   sourceFindings: doctestFindings,
   scan: (files, budget) => scanWithGrammar("rust", files, budget),
   config: { matches: isRustConfig, findings: rustConfigFindings },
