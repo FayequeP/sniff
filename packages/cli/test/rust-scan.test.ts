@@ -515,6 +515,45 @@ describe("Rust cfg evaluation under a test build", () => {
     expect(disabled(fn("assert!(true);", `${gate}\n#[test]`))).toEqual([`it_works:${expected}`]);
   });
 
+  it("applies three-valued logic to all, any and not", { timeout: 5_000 }, () => {
+    const leaf = { T: "test", F: "not(test)", U: "windows", L: "true", M: "false" } as const;
+    const table: [string, "T" | "F" | "U"][] = [
+      ["all(T, T)", "T"],
+      ["all(T, F)", "F"],
+      ["all(T, U)", "U"],
+      ["all(F, U)", "F"],
+      ["all(U, U)", "U"],
+      ["all(F, L)", "F"],
+      ["all(T, L)", "U"],
+      ["any(F, F)", "F"],
+      ["any(F, T)", "T"],
+      ["any(F, U)", "U"],
+      ["any(T, U)", "T"],
+      ["any(U, U)", "U"],
+      ["any(T, M)", "T"],
+      ["any(F, M)", "U"],
+      ["not(T)", "F"],
+      ["not(F)", "T"],
+      ["not(U)", "U"],
+      ["not(L)", "U"],
+      ["not(any(T, M))", "F"],
+      ["not(all(F, L))", "T"],
+      ["all()", "T"],
+      ["any()", "F"],
+    ];
+    for (const [shape, expected] of table) {
+      const gate = shape.replace(/[TFULM]/g, (key) => leaf[key as keyof typeof leaf]);
+      const negated = `not(${gate})`;
+      expect(disabled(fn("assert!(true);", `#[cfg(${gate})]\n#[test]`)), shape).toEqual([
+        `it_works:${expected === "F"}`,
+      ]);
+      expect(
+        disabled(fn("assert!(true);", `#[cfg(${negated})]\n#[test]`)),
+        `not(${shape})`,
+      ).toEqual([`it_works:${expected === "T"}`]);
+    }
+  });
+
   it("evaluates a commented module gate and inherits it", { timeout: 5_000 }, () => {
     const module = (gate: string) => `${gate}\nmod inner {\n${fn("assert!(true);")}}\n`;
     expect(disabled(module("#[cfg(all(test, /* native */ unix))]"))).toEqual([
