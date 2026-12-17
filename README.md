@@ -57,6 +57,26 @@ Commit the project's `bun.lock` or legacy `bun.lockb` and check that it exists b
 
 Bun runs the project's install lifecycle scripts, so only install trusted project code without exposing sensitive credentials. Node must meet Sniff's version requirement above and the selected runner's own requirements. Do not force Sniff to run under Bun with `bun --bun`, `bunx --bun`, or Bun's `run.bun` setting: the Bun-hosted CLI is unsupported. Native `bun:test` is also unsupported; use a supported Vitest or Jest suite, not `bun test`. A skipped or otherwise successful result does not establish coverage for an unsupported runner.
 
+### Rust
+
+Rust support is new after 1.1.1: `@sniffci/cli@1.1.1` and the Action pinned by it do not include it yet. A Rust package needs a committed `Cargo.lock`, cargo-nextest 0.9.143 or later in 0.9.x for the census, and cargo-mutants 27.x for mutation testing, on Linux or macOS:
+
+```sh
+cargo install --locked cargo-nextest@0.9.152
+cargo install --locked cargo-mutants@27.1.0
+```
+
+- **Test files:** `tests/**/*.rs`, `tests.rs` and `*_test.rs`/`*_tests.rs`, plus source files with inline `#[cfg(test)]` or `#[test]` tests.
+- **Census:** `cargo nextest list --message-format json` for identities and a JUnit run for outcomes, at the merge base and the head; removed tests and newly ignored tests fail the gate.
+- **Refused nextest settings:** A repository `.config/nextest.toml` that defines a `sniff` profile, sets `default-filter`, `retries`, `flaky-result`, `junit`, `overrides` or `scripts` on the default profile, defines scripts, sets the store directory, or cannot be parsed makes the census unverified; `NEXTEST_*` variables are ignored.
+- **Assertion counts:** not observed. Rust census entries report `assertions: null`, and removed or loosened assertions are always advisory warnings.
+- **Doc tests:** Not run (nextest does not run them); a change to a doc test is a `census_unverified` warning.
+- **Mutation:** cargo-mutants with `--in-diff` on the changed lines and `--test-tool nextest`; a missing or unsupported version is `engine_missing`, and a failing unmutated baseline is `engine_failed`.
+- **Static findings:** Removed assertions, loosened assertions, `#[ignore]`, deleted tests and changed test configuration are warnings only.
+- **Tamper guard:** Changes to `.cargo/mutants.toml` are advisory.
+
+The verdict's optional `framework` field names the test framework; Rust verdicts omit `runner`. `sniff init` detects `Cargo.toml` with a `Cargo.lock`, adds a pinned `dtolnay/rust-toolchain` step and a `taiki-e/install-action` step that installs the pinned cargo-nextest and cargo-mutants versions with checksum verification, and never installs Rust tools locally.
+
 ### Set up a project with `sniff init`
 
 `sniff init` is new in 1.1.0. Run it from the package you want to check. It detects the Git root, the package and its lockfile, the package manager, the test runner, the Node range and, for pytest, the active Python environment. It shows what it will change and asks before it does anything:
