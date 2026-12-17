@@ -949,33 +949,6 @@ function modulePath(targetRoot, file) {
     return null;
   return parts.join("::");
 }
-function compiledUnderTest(skip) {
-  const gate = /^#\[cfg\((.*)\)\]$/s.exec(skip.replace(/\s+/g, ""));
-  if (!gate?.[1]) return true;
-  let at = 0;
-  const text = gate[1];
-  const predicate = () => {
-    const name2 = /^[\w:]+/.exec(text.slice(at))?.[0] ?? "";
-    at += name2.length;
-    if (text[at] === "=") {
-      at += 1 + (/^"(?:[^"\\]|\\.)*"/.exec(text.slice(at + 1))?.[0].length ?? 0);
-      return null;
-    }
-    if (text[at] !== "(") return name2 === "test" ? true : null;
-    at++;
-    const args = [];
-    while (at < text.length && text[at] !== ")") {
-      args.push(predicate());
-      if (text[at] === ",") at++;
-    }
-    at++;
-    if (name2 === "not") return args[0] === null || args[0] === void 0 ? null : !args[0];
-    if (name2 === "all") return args.includes(false) ? false : args.includes(null) ? null : true;
-    if (name2 === "any") return args.includes(true) ? true : args.includes(null) ? null : false;
-    return null;
-  };
-  return predicate() !== false;
-}
 function attributeTests(files, facts, suites, targets, outcomes, root) {
   const tests = [];
   const problems = [];
@@ -986,7 +959,7 @@ function attributeTests(files, facts, suites, targets, outcomes, root) {
       return;
     }
     const seen = /* @__PURE__ */ new Map();
-    const eligible = scanned.filter((test) => test.skips.every((skip) => compiledUnderTest(skip)));
+    const eligible = scanned.filter((test) => !test.disabled);
     for (const suite of suites) {
       const targetRoot = targets.get(
         `${suite["package-name"]}\0${suite["binary-name"]}\0${suite.kind}`
@@ -995,7 +968,7 @@ function attributeTests(files, facts, suites, targets, outcomes, root) {
       const prefix = modulePath(targetRoot, join(root, file));
       if (prefix === null) continue;
       const qualify = (name2) => prefix ? `${prefix}::${name2}` : name2;
-      const scannedNames = new Set(scanned.map((test) => qualify(test.name)));
+      const scannedNames = new Set(eligible.map((test) => qualify(test.name)));
       const claims = /* @__PURE__ */ new Map();
       for (const test of eligible) {
         const full = qualify(test.name);
