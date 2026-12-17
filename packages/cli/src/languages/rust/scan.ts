@@ -28,7 +28,54 @@ interface Attribute {
   name: string;
   path: string;
   args: string | null;
+  enabled?: boolean | null;
 }
+
+const CFG_STEPS = 1000;
+
+function cfgEnabled(args: Node | null | undefined): boolean | null {
+  if (args?.type !== "token_tree" || !args.text.startsWith("(")) return null;
+  let steps = 0;
+  const list = (tree: Node): (boolean | null)[] | null => {
+    const items = liveChildren(tree).slice(1, -1);
+    const values: (boolean | null)[] = [];
+    let index = 0;
+    while (index < items.length) {
+      if (++steps > CFG_STEPS) return null;
+      const item = items[index];
+      if (item?.type !== "identifier") return null;
+      const next = items[index + 1];
+      if (next?.type === "token_tree" && next.text.startsWith("(")) {
+        const inner = list(next);
+        if (!inner) return null;
+        if (item.text === "not")
+          values.push(inner.length === 1 && inner[0] !== null ? !inner[0] : null);
+        else if (item.text === "all")
+          values.push(inner.includes(false) ? false : inner.includes(null) ? null : true);
+        else if (item.text === "any")
+          values.push(inner.includes(true) ? true : inner.includes(null) ? null : false);
+        else values.push(null);
+        index += 2;
+      } else if (next?.text === "=") {
+        values.push(null);
+        index += 3;
+      } else {
+        values.push(item.text === "test" ? true : null);
+        index += 1;
+      }
+      if (index < items.length) {
+        if (items[index]?.text !== ",") return null;
+        index++;
+      }
+    }
+    return values;
+  };
+  const top = list(args);
+  return top?.length === 1 ? (top[0] ?? null) : null;
+}
+
+const disabledBy = (attributes: Attribute[]) =>
+  attributes.some((attribute) => attribute.name === "cfg" && attribute.enabled === false);
 
 export function scanRust(parser: Parser, source: string): TestFacts[] | string {
   const tree = parser.parse(source);
@@ -40,7 +87,7 @@ export function scanRust(parser: Parser, source: string): TestFacts[] | string {
       return `Rust syntax error at line ${(error?.startPosition.row ?? 0) + 1}`;
     }
     const tests: TestFacts[] = [];
-    const failure = collect(parser, root, [], [], tests);
+    const failure = collect(parser, root, [], [], tests, false);
     return failure ?? tests;
   } finally {
     tree.delete();
@@ -61,6 +108,7 @@ function collect(
   modules: string[],
   inherited: string[],
   tests: TestFacts[],
+  disabled: boolean,
 ): string | null {
   for (const item of container.namedChildren) {
     if (!item) continue;
@@ -73,10 +121,17 @@ function collect(
       const gates = attributesOf(item)
         .filter((attribute) => attribute.name === "cfg" && norm(attribute.args ?? "") !== "(test)")
         .map((attribute) => `#[cfg${attribute.args ?? ""}]`);
-      const failure = collect(parser, body, [...modules, name], [...inherited, ...gates], tests);
+      const failure = collect(
+        parser,
+        body,
+        [...modules, name],
+        [...inherited, ...gates],
+        tests,
+        disabled || disabledBy(attributesOf(item)),
+      );
       if (failure) return failure;
     } else if (item.type === "function_item") {
-      const test = testFunction(item, modules, inherited);
+      const test = testFunction(item, modules, inherited, disabled);
       if (test) tests.push(test);
     } else if (item.type === "macro_definition") {
       if (GENERATED_TEST.test(tokenText(item)))
@@ -86,7 +141,7 @@ function collect(
       const body = item.namedChildren.find((child) => child?.type === "token_tree");
       if (!body || !GENERATED_TEST.test(tokenText(body))) continue;
       if (name !== "proptest") return `tests generated inside ${name}! cannot be analysed`;
-      const generated = proptests(body, modules, inherited);
+      const generated = proptests(body, modules, inherited, disabled);
       if (typeof generated === "string") return generated;
       tests.push(...generated);
     }
@@ -106,12 +161,21 @@ function attributesOf(item: Node): Attribute[] {
       path: norm(path.text),
       name: norm(path.text).split("::").at(-1) ?? "",
       args: attribute.childForFieldName("arguments")?.text ?? null,
+      enabled:
+        norm(path.text).split("::").at(-1) === "cfg"
+          ? cfgEnabled(attribute.childForFieldName("arguments"))
+          : undefined,
     });
   }
   return attributes;
 }
 
-function testFunction(item: Node, modules: string[], inherited: string[]): TestFacts | null {
+function testFunction(
+  item: Node,
+  modules: string[],
+  inherited: string[],
+  disabled: boolean,
+): TestFacts | null {
   const attributes = attributesOf(item);
   if (
     !attributes.some(
@@ -146,6 +210,7 @@ function testFunction(item: Node, modules: string[], inherited: string[]): TestF
     assertions: facts.assertions,
     skips,
     expectsPanic: attributes.some((attribute) => attribute.name === "should_panic"),
+    ...(disabled || disabledBy(attributes) ? { disabled: true } : {}),
     params: [
       ...(cases.length ? [{ group: "case", rows: cases }] : []),
       ...(rows.length ? [{ group: "test_case", rows }] : []),
@@ -171,7 +236,12 @@ function skipsOf(attributes: Attribute[]): string[] {
   return skips;
 }
 
-function proptests(body: Node, modules: string[], inherited: string[]): TestFacts[] | string {
+function proptests(
+  body: Node,
+  modules: string[],
+  inherited: string[],
+  disabled: boolean,
+): TestFacts[] | string {
   const tests: TestFacts[] = [];
   const items = liveChildren(body).slice(1, -1);
   let attributes: Attribute[] = [];
@@ -206,6 +276,7 @@ function proptests(body: Node, modules: string[], inherited: string[]): TestFact
         hash: hash(block),
         assertions: tokenAssertions(block),
         skips: [...inherited, ...skipsOf(attributes)],
+        ...(disabled || disabledBy(attributes) ? { disabled: true } : {}),
         params: [],
         patterns: [],
       });
@@ -235,7 +306,13 @@ function tokenAttribute(tree: Node): Attribute {
     .map((node) => node.text)
     .join("");
   const rest = inner.slice(split).map(tokenText).join(" ");
-  return { path, name: path.split("::").at(-1) ?? "", args: rest ? norm(rest) : null };
+  const name = path.split("::").at(-1) ?? "";
+  return {
+    path,
+    name,
+    args: rest ? norm(rest) : null,
+    enabled: name === "cfg" && inner.length === split + 1 ? cfgEnabled(inner[split]) : undefined,
+  };
 }
 
 function tokenAssertions(tree: Node): number {

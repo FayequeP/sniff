@@ -7,6 +7,7 @@ const cargo = vi.hoisted(() => ({
   list: {} as Record<string, unknown>,
   junit: "",
   status: 0,
+  sequence: [] as { list: Record<string, unknown>; junit: string }[],
 }));
 
 vi.mock("../src/budget.js", async (importOriginal) => {
@@ -37,7 +38,11 @@ vi.mock("../src/budget.js", async (importOriginal) => {
         );
       }
       if (args[1] === "--version") return reply("cargo-nextest 0.9.152\n");
-      if (args[1] === "list") return reply(JSON.stringify({ "rust-suites": cargo.list }));
+      if (args[1] === "list") {
+        const next = cargo.sequence.shift();
+        if (next) Object.assign(cargo, next);
+        return reply(JSON.stringify({ "rust-suites": cargo.list }));
+      }
       const config = String(args[args.indexOf("--tool-config-file") + 1]).slice("sniff:".length);
       const store = /dir = "(.*)"/.exec(readFileSync(config, "utf8"))?.[1] ?? "";
       mkdirSync(join(store, "sniff"), { recursive: true });
@@ -224,6 +229,73 @@ describe("Rust census of rows with several candidate generators", () => {
       expect(result.weakening).toContainEqual(
         expect.objectContaining({ rule: "census_unverified", test: "group::rows::case_1" }),
       );
+    });
+  }
+});
+
+describe("Rust census of rows beside disabled or commented gates", () => {
+  const side = (rows: string[]) => ({
+    list: {
+      demo: suite("demo", "lib", {}),
+      "demo::api": suite("demo::api", "test", Object.fromEntries(rows.map((row) => [row, false]))),
+    },
+    junit: junit(rows.map((row): [string, string, "passed"] => ["demo::api", row, "passed"])),
+  });
+  const check = (base: string, head: string, before: string[], after: string[]) => {
+    const repo = createRepo();
+    try {
+      repo.write("Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\n');
+      repo.write("Cargo.lock", "version = 4\n");
+      repo.write("src/lib.rs", "pub fn add() {}\n");
+      repo.write("tests/api.rs", base);
+      const baseSha = repo.commit("base");
+      repo.write("tests/api.rs", head);
+      cargo.sequence = [side(before), side(after)];
+      return runCheck({
+        cwd: repo.dir,
+        base: baseSha,
+        head: repo.commit("head"),
+        mutation: false,
+        calibrate: false,
+      });
+    } finally {
+      cargo.sequence = [];
+      repo.cleanup();
+    }
+  };
+  const errors = (verdict: ReturnType<typeof check>) =>
+    verdict.weakening
+      .filter(({ severity }) => severity === "error")
+      .map(({ rule, test }) => `${rule}:${test}`);
+
+  it("blocks a removed rstest case beside a disabled module of the same name", () => {
+    const source = (cases: string) =>
+      `#[rstest::rstest]\n${cases}fn check(#[case] n: i32) {\n    assert!(n > 0);\n}\n\n#[cfg(not(test))]\nmod check {\n    #[test]\n    fn case_2() {\n        assert!(true);\n    }\n}\n`;
+    const verdict = check(
+      source("#[case(1)]\n#[case(2)]\n"),
+      source("#[case(1)]\n"),
+      ["check::case_1", "check::case_2"],
+      ["check::case_1"],
+    );
+    expect(verdict.census?.base.tests.map(({ name }) => name)).toEqual([
+      "check::case_1",
+      "check::case_2",
+    ]);
+    expect(errors(verdict)).toContain("test_deleted:check::case_2");
+    expect(verdict.status).toBe("fail");
+  });
+
+  for (const placement of ["function", "module"]) {
+    it(`evaluates a cfg gate containing a comment on a ${placement}`, { timeout: 60_000 }, () => {
+      const gate = "#[cfg(all(test, /* native */ unix))]";
+      const source = (comment: string) =>
+        placement === "function"
+          ? `// ${comment}\n${gate}\n#[test]\nfn works() {\n    assert!(true);\n}\n`
+          : `// ${comment}\n${gate}\nmod native {\n    #[test]\n    fn works() {\n        assert!(true);\n    }\n}\n`;
+      const row = placement === "function" ? "works" : "native::works";
+      const verdict = check(source("base"), source("head"), [row], [row]);
+      expect(verdict.error, JSON.stringify(verdict.census?.head.reason)).toBeNull();
+      expect(verdict.census?.head.tests.map(({ name }) => name)).toEqual([row]);
     });
   }
 });
