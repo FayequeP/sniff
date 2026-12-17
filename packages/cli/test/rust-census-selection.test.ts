@@ -27,7 +27,7 @@ function stubCensus(request: CensusRequest) {
   return {
     tests: request.files.flatMap((file, index) => {
       const scanned = facts[index];
-      return typeof scanned === "string"
+      return typeof scanned === "string" || scanned === undefined
         ? []
         : scanned.map((test) => ({
             file,
