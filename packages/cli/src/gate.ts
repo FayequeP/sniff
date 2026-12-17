@@ -66,6 +66,7 @@ function relevant(path: string): boolean {
       name,
     ) ||
     /^\.?stryker\.(?:conf|config)\.(?:json|js|mjs|cjs)$/.test(name) ||
+    /(?:^|\/)\.cargo\/mutants\.toml$/.test(path) ||
     /^(?:(?:vitest|vite|jest|playwright)(?:\.[^.]+)*\.config(?:\.[^.]+)*|vitest\.(?:workspace|projects))\.(?:[cm]?[jt]sx?|json)$/.test(
       name,
     )

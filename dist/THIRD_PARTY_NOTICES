@@ -1545,6 +1545,7 @@ Input: @sniffci/cli@1.1.1/src/languages/index.ts
 Input: @sniffci/cli@1.1.1/src/languages/rust/census.ts
 Input: @sniffci/cli@1.1.1/src/languages/rust/config.ts
 Input: @sniffci/cli@1.1.1/src/languages/rust/index.ts
+Input: @sniffci/cli@1.1.1/src/languages/rust/mutate.ts
 Input: @sniffci/cli@1.1.1/src/languages/rust/scan.ts
 Input: @sniffci/cli@1.1.1/src/languages/tree-sitter.ts
 Input: @sniffci/cli@1.1.1/src/languages/worker.ts

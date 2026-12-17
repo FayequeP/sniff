@@ -409,3 +409,40 @@ describe("mutmut engine configuration", () => {
     ).toEqual([]);
   });
 });
+
+describe("cargo-mutants engine configuration", () => {
+  const path = "crates/app/.cargo/mutants.toml";
+  const cargo = (before: string, after: string) => compare(path, before, after);
+  const finding = (detail: string) =>
+    expect.objectContaining({
+      kind: "advisory",
+      surface: "cargo-mutants",
+      path,
+      detail: expect.stringContaining(detail),
+    });
+
+  it("reports a changed mutant selection key", () => {
+    expect(cargo("exclude_re = []\n", 'exclude_re = ["double"]\n')).toEqual([
+      finding("exclude_re changed"),
+    ]);
+  });
+
+  it("reports other changed settings, invalid TOML and an added config", () => {
+    expect(cargo("timeout_multiplier = 2.0\n", "timeout_multiplier = 3.0\n")).toEqual([
+      finding("Other cargo-mutants settings changed"),
+    ]);
+    expect(cargo("exclude_re = [\n", "exclude_re = []\n")).toEqual([finding("TOML is invalid")]);
+    expect(
+      compareEngines({
+        base: snapshot({}),
+        candidate: snapshot({ [path]: 'exclude_globs = ["src/**"]\n' }),
+        changed: new Set([path]),
+      }),
+    ).toEqual([finding("added or removed")]);
+  });
+
+  it("ignores formatting-only edits and other TOML files", () => {
+    expect(cargo('exclude_re = ["a"]\n', '# note\nexclude_re = [ "a" ]\n')).toEqual([]);
+    expect(compare("crates/app/mutants.toml", "a = 1\n", "a = 2\n")).toEqual([]);
+  });
+});

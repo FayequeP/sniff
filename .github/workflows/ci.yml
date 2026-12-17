@@ -286,6 +286,11 @@ jobs:
         if: *run_tests
         with:
           tool: cargo-nextest@0.9.152
+      - name: Install cargo-mutants on Linux
+        if: ${{ matrix.os == 'linux' && steps.gate.outputs.run != 'false' }}
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-mutants@27.1.0
       - run: pnpm install --frozen-lockfile
         if: *run_tests
       - run: pnpm build
@@ -294,4 +299,5 @@ jobs:
         if: *run_tests
         env:
           SNIFF_REQUIRE_RUST: "1"
-        run: pnpm exec vitest run packages/cli/test/rust-census.test.ts packages/cli/test/rust-census-unit.test.ts packages/cli/test/rust-scan.test.ts packages/cli/test/language-adapter.test.ts
+          SNIFF_REQUIRE_CARGO_MUTANTS: ${{ matrix.os == 'linux' && '1' || '' }}
+        run: pnpm exec vitest run packages/cli/test/rust-census.test.ts packages/cli/test/rust-census-unit.test.ts packages/cli/test/rust-scan.test.ts packages/cli/test/rust-mutants.test.ts packages/cli/test/language-adapter.test.ts
