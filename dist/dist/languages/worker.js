@@ -3,7 +3,7 @@ import "../../cli/dist/chunk-WX5NAWU6.js";
 
 // ../cli/src/languages/worker.ts
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // ../../node_modules/.pnpm/web-tree-sitter@0.27.3/node_modules/web-tree-sitter/web-tree-sitter.js
 var __defProp = Object.defineProperty;
@@ -4197,10 +4197,20 @@ function collectKotlin(node, pkg, scope, tests) {
       const name2 = item.childForFieldName("name")?.text ?? (item.type === "companion_object" ? "Companion" : void 0);
       if (!name2) continue;
       const next = extend(scope, kotlinAnnotations(item), name2);
-      const spec = kotestSpec(item);
-      if (spec) collectKotest(spec, binaryName(pkg, next.classes), next, [], [], tests);
+      const style = kotestStyle(item);
+      const className = binaryName(pkg, next.classes);
+      if (style?.lambda) collectKotest(style.lambda, className, next, [], [], tests);
       const body2 = item.children.find((child) => child?.type === "class_body");
-      if (body2) collectKotlin(body2, pkg, next, tests);
+      if (body2) {
+        if (style) {
+          for (const init2 of body2.namedChildren) {
+            if (init2?.type !== "anonymous_initializer") continue;
+            const block = init2.children.find((child) => child?.type === "block");
+            if (block) collectKotest(block, className, next, [], [], tests);
+          }
+        }
+        collectKotlin(body2, pkg, next, tests);
+      }
     } else if (item.type === "function_declaration") {
       const fact = kotlinTest(item, pkg, scope);
       if (fact) tests.push(fact);
@@ -4248,7 +4258,7 @@ function testFacts(language, name2, line, body2, annotations, scope) {
     patterns: facts.patterns
   };
 }
-function kotestSpec(item) {
+function kotestStyle(item) {
   const delegation = item.namedChildren.find((child) => child?.type === "delegation_specifiers");
   if (!delegation) return null;
   for (const specifier of delegation.namedChildren) {
@@ -4257,9 +4267,9 @@ function kotestSpec(item) {
     );
     if (!invocation) continue;
     const type = invocation.namedChildren.find((child) => child?.type === "user_type")?.text ?? "";
-    if (!KOTEST_SPEC.test(type.split(".").at(-1) ?? "")) continue;
-    const lambda = findDescendant(invocation, "lambda_literal");
-    if (lambda) return lambda;
+    const simple = type.split(".").at(-1) ?? "";
+    if (!KOTEST_SPEC.test(simple)) continue;
+    return { type: simple, lambda: findDescendant(invocation, "lambda_literal") };
   }
   return null;
 }
@@ -4272,46 +4282,51 @@ function findDescendant(node, type) {
   }
   return null;
 }
-function collectKotest(lambda, className, scope, prefix, inheritedParams, tests) {
-  for (const item of lambda.namedChildren) {
-    if (!item) continue;
-    const call = callOf(item, "kotlin");
-    if (!call) continue;
-    const display = stringArgument(call);
-    const body2 = lambdaArgument(call);
-    if (KOTEST_TEST.test(call.name)) {
-      if (!body2) continue;
-      const facts = bodyFacts("kotlin", body2);
-      const x = call.name.startsWith("x") ? [`Kotest ${call.name}`] : [];
-      const config = kotestConfig(body2);
-      const conditions = dedupe([...scope.conditions, ...facts.conditions, ...config.conditions]);
+function collectKotest(container, className, scope, prefix, inheritedParams, tests) {
+  for (const item of container.namedChildren) {
+    if (!item || item.type !== "call_expression") continue;
+    const calls = callChain(item);
+    const names = calls.map(callName);
+    const testName = names.find((name2) => KOTEST_TEST.test(name2));
+    const containerName = names.find((name2) => KOTEST_CONTAINER.test(name2));
+    const display = calls.map((call) => stringFrom(callArguments(call))).find((value) => value.length > 0) ?? "";
+    const body2 = calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda") ?? null;
+    const lambda = body2 ? findDescendant(body2, "lambda_literal") : null;
+    const config = configState(
+      calls.filter((call) => callName(call) === "config").flatMap(callArguments).map((argument) => argument.text).join(", ")
+    );
+    if (testName) {
+      if (!lambda) continue;
+      const facts = bodyFacts("kotlin", lambda);
+      const x = testName.startsWith("x") ? [`Kotest ${testName}`] : [];
       tests.push({
         name: `${className}#${[...prefix, display].filter(Boolean).join(" / ")}`,
         line: item.startPosition.row + 1,
-        hash: hash(body2),
+        hash: hash(lambda),
         assertions: facts.assertions,
         skips: dedupe([...scope.skips, ...x, ...config.skips, ...facts.skips]),
-        conditions,
+        conditions: dedupe([...scope.conditions, ...config.conditions, ...facts.conditions]),
         ...facts.expectsPanic ? { expectsPanic: true } : {},
         params: inheritedParams,
         patterns: facts.patterns
       });
-    } else if (KOTEST_CONTAINER.test(call.name)) {
-      if (!body2) continue;
-      const x = call.name.startsWith("x") ? [`Kotest ${call.name}`] : [];
+    } else if (containerName) {
+      if (!lambda) continue;
+      const x = containerName.startsWith("x") ? [`Kotest ${containerName}`] : [];
       collectKotest(
-        body2,
+        lambda,
         className,
         { ...scope, skips: dedupe([...scope.skips, ...x]) },
         [...prefix, display],
         inheritedParams,
         tests
       );
-    } else if (call.name === "withData") {
-      const inner = lambdaArgument(call);
-      if (inner)
+    } else if (names.includes("withData")) {
+      const inner = calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda");
+      const innerLambda = inner ? findDescendant(inner, "lambda_literal") : null;
+      if (innerLambda)
         collectKotest(
-          inner,
+          innerLambda,
           className,
           scope,
           prefix,
@@ -4321,34 +4336,44 @@ function collectKotest(lambda, className, scope, prefix, inheritedParams, tests)
     }
   }
 }
-function stringArgument(call) {
-  for (const arg of call.args) {
+function callChain(node) {
+  const calls = [];
+  let current = node;
+  while (current?.type === "call_expression") {
+    calls.push(current);
+    const callee = current.namedChildren[0] ?? null;
+    current = callee?.type === "navigation_expression" ? callee.namedChildren[0] ?? null : callee;
+  }
+  return calls;
+}
+function callName(node) {
+  return calleeName(node.namedChildren[0] ?? null);
+}
+function callArguments(node) {
+  const args2 = [];
+  for (const child of node.namedChildren.slice(1)) {
+    if (!child) continue;
+    if (child.type === "value_arguments")
+      args2.push(...child.namedChildren.filter((arg) => !!arg));
+    else args2.push(child);
+  }
+  return args2;
+}
+function stringFrom(args2) {
+  for (const arg of args2) {
+    if (arg.type === "annotated_lambda" || arg.type === "lambda_literal") continue;
     const literal3 = arg.type === "string_literal" ? arg : findDescendant(arg, "string_literal");
     if (literal3) return unquote(literal3.text);
   }
   return "";
 }
-function lambdaArgument(call) {
-  for (const arg of call.args) {
-    if (arg.type === "lambda_literal") return arg;
-    if (arg.type === "annotated_lambda") return findDescendant(arg, "lambda_literal");
-  }
-  return null;
-}
-function kotestConfig(body2) {
-  const skips = [];
-  const conditions = [];
-  const visit = (node) => {
-    const call = callOf(node, "kotlin");
-    if (call?.name === "config") {
-      const text = norm(call.args.map((arg) => arg.text).join(", "));
-      if (/enabled\s*=\s*false\b/.test(text)) skips.push("Kotest config(enabled = false)");
-      else if (/enabled\s*=/.test(text)) conditions.push("Kotest config(enabled = \u2026)");
-    }
-    for (const child of node.namedChildren) if (child) visit(child);
-  };
-  visit(body2);
-  return { skips, conditions };
+function configState(text) {
+  const normalized = norm(text);
+  const enabled = /enabled\s*=\s*([^,)\n]+)/.exec(normalized)?.[1]?.trim();
+  if (enabled === "false") return { skips: ["Kotest config(enabled = false)"], conditions: [] };
+  if (enabled !== void 0 && enabled !== "true" || /enabledIf\s*=/.test(normalized))
+    return { skips: [], conditions: ["Kotest config(enabled = \u2026)"] };
+  return { skips: [], conditions: [] };
 }
 function callOf(node, language) {
   if (language === "java") {
@@ -4819,7 +4844,7 @@ function paramsOf(annotations) {
   for (const annotation of annotations) {
     const name2 = annotation.name;
     if (name2 === "CsvSource") {
-      const rows = stringLiterals(annotation.node).map((row) => ({ key: row, skips: [] }));
+      const rows = csvRows(annotation.node).map((row) => ({ key: row, skips: [] }));
       groups.push({ group: name2, rows: rows.length ? rows : null });
     } else if (name2 === "ValueSource") {
       const rows = arrayElements(annotation.node).map((row) => ({ key: row, skips: [] }));
@@ -4845,11 +4870,34 @@ function stringLiterals(node) {
   visit(node);
   return found;
 }
+function csvRows(node) {
+  const rows = [];
+  const visit = (current) => {
+    if (current.type === "element_value_pair") {
+      const value = current.namedChildren[1];
+      if (current.namedChildren[0]?.text === "value" && value) visit(value);
+      return;
+    }
+    if (current.type === "value_argument") {
+      const children = current.namedChildren;
+      if (/^\s*value\s*=/.test(current.text)) visit(children[1] ?? current);
+      else if (!/^\s*\w+\s*=/.test(current.text)) visit(children[0] ?? current);
+      return;
+    }
+    if (current.type === "string_literal") {
+      rows.push(unquote(current.text));
+      return;
+    }
+    for (const child of current.namedChildren) if (child) visit(child);
+  };
+  visit(node);
+  return rows;
+}
 function arrayElements(node) {
   const initializer = findDescendant(node, "element_value_array_initializer") ?? findDescendant(node, "collection_literal") ?? findDescendant(node, "array_literal");
   if (!initializer) return [];
   const inner = initializer.text.trim().slice(1, -1);
-  return splitTopLevel(inner).map(unquote).filter((value) => value.length > 0);
+  return splitTopLevel(inner).map(unquote);
 }
 function pairElements(node, key) {
   const values = [];
@@ -5357,27 +5405,38 @@ var SCANNERS = {
   java: scanJava,
   kotlin: scanKotlin
 };
-var request = JSON.parse(readFileSync(0, "utf8"));
-var runtime = join(request.grammars, "web-tree-sitter.wasm");
-await Parser.init(existsSync(runtime) ? { locateFile: () => runtime } : void 0);
-var parsers = /* @__PURE__ */ new Map();
-async function parserFor(language) {
-  const cached = parsers.get(language);
-  if (cached) return cached;
-  const parser = new Parser();
-  parser.setLanguage(
-    await Language.load(new Uint8Array(readFileSync(join(request.grammars, GRAMMARS[language]))))
+async function scanBatch(request, loadGrammar) {
+  const grammars = /* @__PURE__ */ new Map();
+  const grammar = (language) => {
+    const cached = grammars.get(language);
+    if (cached) return cached;
+    const loading = loadGrammar(language);
+    grammars.set(language, loading);
+    return loading;
+  };
+  return Promise.all(
+    request.files.map(async ({ source }) => {
+      try {
+        const parser = new Parser();
+        parser.setLanguage(await grammar(request.language));
+        return SCANNERS[request.language](parser, source);
+      } catch (error) {
+        return `the ${request.language} scanner failed: ${error.message}`;
+      }
+    })
   );
-  parsers.set(language, parser);
-  return parser;
 }
-var results = await Promise.all(
-  request.files.map(async ({ source }) => {
-    try {
-      return SCANNERS[request.language](await parserFor(request.language), source);
-    } catch (error) {
-      return `the ${request.language} scanner failed: ${error.message}`;
-    }
-  })
-);
-process.stdout.write(JSON.stringify(results));
+async function main() {
+  const request = JSON.parse(readFileSync(0, "utf8"));
+  const runtime = join(request.grammars, "web-tree-sitter.wasm");
+  await Parser.init(existsSync(runtime) ? { locateFile: () => runtime } : void 0);
+  const results = await scanBatch(
+    request,
+    (language) => Language.load(new Uint8Array(readFileSync(join(request.grammars, GRAMMARS[language]))))
+  );
+  process.stdout.write(JSON.stringify(results));
+}
+if (process.argv[1] && basename(process.argv[1]) === "worker.js") await main();
+export {
+  scanBatch
+};

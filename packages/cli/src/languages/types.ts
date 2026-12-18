@@ -37,6 +37,7 @@ export interface LanguageAdapter {
   extensions: readonly string[];
   classify(path: string): Role | undefined;
   isRunnerConfig(path: string): boolean;
+  runnerConfigChanged?(path: string, base: string | null, head: string | null): boolean;
   findProject(at: Workspace, file: string): { cwd: string } | string;
   census(request: CensusRequest): CensusRun<AdapterRunner>;
   scan(

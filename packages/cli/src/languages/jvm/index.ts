@@ -1,10 +1,10 @@
 import { scanWithGrammar } from "../tree-sitter.js";
 import type { LanguageAdapter, TestFacts } from "../types.js";
-import { isJvmConfig, jvmConfigFindings } from "./config.js";
+import { isJvmConfig, jvmConfigFindings, jvmRunnerConfigChanged } from "./config.js";
 
 const UNAVAILABLE = "The JVM test census is not available in this version of Sniff.";
 
-const TEST_ROOT = /(?:^|\/)src\/(?:test|it|[^/]*[Tt]est[^/]*)\/(?:java|kotlin)\//;
+const TEST_ROOT = /(?:^|\/)src\/(?!main\/)[^/]+\/(?:java|kotlin)\//;
 const TEST_NAME = /(?:^|\/)(?:Test[^/]*|[^/]*Tests?|[^/]*TestCase)\.(?:java|kt)$/;
 const FAILSAFE_NAME = /(?:^|\/)(?:IT[^/]*|[^/]*IT|[^/]*ITCase)\.(?:java|kt)$/;
 
@@ -25,6 +25,7 @@ export const jvmAdapter: LanguageAdapter = {
     return isJvmTestPath(path) ? "test" : "source";
   },
   isRunnerConfig: isJvmConfig,
+  runnerConfigChanged: jvmRunnerConfigChanged,
   findProject: () => UNAVAILABLE,
   census: () => ({ tests: [], focused: [], state: "unverified", reason: UNAVAILABLE }),
   scan: (files, budget) => {

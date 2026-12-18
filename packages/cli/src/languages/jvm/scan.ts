@@ -234,10 +234,20 @@ function collectKotlin(node: Node, pkg: string, scope: Scope, tests: TestFacts[]
         (item.type === "companion_object" ? "Companion" : undefined);
       if (!name) continue;
       const next = extend(scope, kotlinAnnotations(item), name);
-      const spec = kotestSpec(item);
-      if (spec) collectKotest(spec, binaryName(pkg, next.classes), next, [], [], tests);
+      const style = kotestStyle(item);
+      const className = binaryName(pkg, next.classes);
+      if (style?.lambda) collectKotest(style.lambda, className, next, [], [], tests);
       const body = item.children.find((child) => child?.type === "class_body");
-      if (body) collectKotlin(body, pkg, next, tests);
+      if (body) {
+        if (style) {
+          for (const init of body.namedChildren) {
+            if (init?.type !== "anonymous_initializer") continue;
+            const block = init.children.find((child) => child?.type === "block");
+            if (block) collectKotest(block, className, next, [], [], tests);
+          }
+        }
+        collectKotlin(body, pkg, next, tests);
+      }
     } else if (item.type === "function_declaration") {
       const fact = kotlinTest(item, pkg, scope);
       if (fact) tests.push(fact);
@@ -298,7 +308,7 @@ function testFacts(
   };
 }
 
-function kotestSpec(item: Node): Node | null {
+function kotestStyle(item: Node): { type: string; lambda: Node | null } | null {
   const delegation = item.namedChildren.find((child) => child?.type === "delegation_specifiers");
   if (!delegation) return null;
   for (const specifier of delegation.namedChildren) {
@@ -307,9 +317,9 @@ function kotestSpec(item: Node): Node | null {
     );
     if (!invocation) continue;
     const type = invocation.namedChildren.find((child) => child?.type === "user_type")?.text ?? "";
-    if (!KOTEST_SPEC.test(type.split(".").at(-1) ?? "")) continue;
-    const lambda = findDescendant(invocation, "lambda_literal");
-    if (lambda) return lambda;
+    const simple = type.split(".").at(-1) ?? "";
+    if (!KOTEST_SPEC.test(simple)) continue;
+    return { type: simple, lambda: findDescendant(invocation, "lambda_literal") };
   }
   return null;
 }
@@ -325,52 +335,65 @@ function findDescendant(node: Node, type: string): Node | null {
 }
 
 function collectKotest(
-  lambda: Node,
+  container: Node,
   className: string,
   scope: Scope,
   prefix: string[],
   inheritedParams: TestFacts["params"],
   tests: TestFacts[],
 ): void {
-  for (const item of lambda.namedChildren) {
-    if (!item) continue;
-    const call = callOf(item, "kotlin");
-    if (!call) continue;
-    const display = stringArgument(call);
-    const body = lambdaArgument(call);
-    if (KOTEST_TEST.test(call.name)) {
-      if (!body) continue;
-      const facts = bodyFacts("kotlin", body);
-      const x = call.name.startsWith("x") ? [`Kotest ${call.name}`] : [];
-      const config = kotestConfig(body);
-      const conditions = dedupe([...scope.conditions, ...facts.conditions, ...config.conditions]);
+  for (const item of container.namedChildren) {
+    if (!item || item.type !== "call_expression") continue;
+    const calls = callChain(item);
+    const names = calls.map(callName);
+    const testName = names.find((name) => KOTEST_TEST.test(name));
+    const containerName = names.find((name) => KOTEST_CONTAINER.test(name));
+    const display =
+      calls.map((call) => stringFrom(callArguments(call))).find((value) => value.length > 0) ?? "";
+    const body =
+      calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda") ?? null;
+    const lambda = body ? findDescendant(body, "lambda_literal") : null;
+    const config = configState(
+      calls
+        .filter((call) => callName(call) === "config")
+        .flatMap(callArguments)
+        .map((argument) => argument.text)
+        .join(", "),
+    );
+    if (testName) {
+      if (!lambda) continue;
+      const facts = bodyFacts("kotlin", lambda);
+      const x = testName.startsWith("x") ? [`Kotest ${testName}`] : [];
       tests.push({
         name: `${className}#${[...prefix, display].filter(Boolean).join(" / ")}`,
         line: item.startPosition.row + 1,
-        hash: hash(body),
+        hash: hash(lambda),
         assertions: facts.assertions,
         skips: dedupe([...scope.skips, ...x, ...config.skips, ...facts.skips]),
-        conditions,
+        conditions: dedupe([...scope.conditions, ...config.conditions, ...facts.conditions]),
         ...(facts.expectsPanic ? { expectsPanic: true } : {}),
         params: inheritedParams,
         patterns: facts.patterns,
       });
-    } else if (KOTEST_CONTAINER.test(call.name)) {
-      if (!body) continue;
-      const x = call.name.startsWith("x") ? [`Kotest ${call.name}`] : [];
+    } else if (containerName) {
+      if (!lambda) continue;
+      const x = containerName.startsWith("x") ? [`Kotest ${containerName}`] : [];
       collectKotest(
-        body,
+        lambda,
         className,
         { ...scope, skips: dedupe([...scope.skips, ...x]) },
         [...prefix, display],
         inheritedParams,
         tests,
       );
-    } else if (call.name === "withData") {
-      const inner = lambdaArgument(call);
-      if (inner)
+    } else if (names.includes("withData")) {
+      const inner = calls
+        .flatMap(callArguments)
+        .find((argument) => argument.type === "annotated_lambda");
+      const innerLambda = inner ? findDescendant(inner, "lambda_literal") : null;
+      if (innerLambda)
         collectKotest(
-          inner,
+          innerLambda,
           className,
           scope,
           prefix,
@@ -381,36 +404,48 @@ function collectKotest(
   }
 }
 
-function stringArgument(call: Call): string {
-  for (const arg of call.args) {
+function callChain(node: Node): Node[] {
+  const calls: Node[] = [];
+  let current: Node | null = node;
+  while (current?.type === "call_expression") {
+    calls.push(current);
+    const callee: Node | null = current.namedChildren[0] ?? null;
+    current = callee?.type === "navigation_expression" ? (callee.namedChildren[0] ?? null) : callee;
+  }
+  return calls;
+}
+
+function callName(node: Node): string {
+  return calleeName(node.namedChildren[0] ?? null);
+}
+
+function callArguments(node: Node): Node[] {
+  const args: Node[] = [];
+  for (const child of node.namedChildren.slice(1)) {
+    if (!child) continue;
+    if (child.type === "value_arguments")
+      args.push(...child.namedChildren.filter((arg): arg is Node => !!arg));
+    else args.push(child);
+  }
+  return args;
+}
+
+function stringFrom(args: Node[]): string {
+  for (const arg of args) {
+    if (arg.type === "annotated_lambda" || arg.type === "lambda_literal") continue;
     const literal = arg.type === "string_literal" ? arg : findDescendant(arg, "string_literal");
     if (literal) return unquote(literal.text);
   }
   return "";
 }
 
-function lambdaArgument(call: Call): Node | null {
-  for (const arg of call.args) {
-    if (arg.type === "lambda_literal") return arg;
-    if (arg.type === "annotated_lambda") return findDescendant(arg, "lambda_literal");
-  }
-  return null;
-}
-
-function kotestConfig(body: Node): { skips: string[]; conditions: string[] } {
-  const skips: string[] = [];
-  const conditions: string[] = [];
-  const visit = (node: Node) => {
-    const call = callOf(node, "kotlin");
-    if (call?.name === "config") {
-      const text = norm(call.args.map((arg) => arg.text).join(", "));
-      if (/enabled\s*=\s*false\b/.test(text)) skips.push("Kotest config(enabled = false)");
-      else if (/enabled\s*=/.test(text)) conditions.push("Kotest config(enabled = …)");
-    }
-    for (const child of node.namedChildren) if (child) visit(child);
-  };
-  visit(body);
-  return { skips, conditions };
+function configState(text: string): { skips: string[]; conditions: string[] } {
+  const normalized = norm(text);
+  const enabled = /enabled\s*=\s*([^,)\n]+)/.exec(normalized)?.[1]?.trim();
+  if (enabled === "false") return { skips: ["Kotest config(enabled = false)"], conditions: [] };
+  if ((enabled !== undefined && enabled !== "true") || /enabledIf\s*=/.test(normalized))
+    return { skips: [], conditions: ["Kotest config(enabled = …)"] };
+  return { skips: [], conditions: [] };
 }
 
 function callOf(node: Node, language: Language): Call | null {
@@ -947,7 +982,7 @@ function paramsOf(annotations: Annotation[]): TestFacts["params"] {
   for (const annotation of annotations) {
     const name = annotation.name;
     if (name === "CsvSource") {
-      const rows = stringLiterals(annotation.node).map((row) => ({ key: row, skips: [] }));
+      const rows = csvRows(annotation.node).map((row) => ({ key: row, skips: [] }));
       groups.push({ group: name, rows: rows.length ? rows : null });
     } else if (name === "ValueSource") {
       const rows = arrayElements(annotation.node).map((row) => ({ key: row, skips: [] }));
@@ -975,6 +1010,30 @@ function stringLiterals(node: Node): string[] {
   return found;
 }
 
+function csvRows(node: Node): string[] {
+  const rows: string[] = [];
+  const visit = (current: Node) => {
+    if (current.type === "element_value_pair") {
+      const value = current.namedChildren[1];
+      if (current.namedChildren[0]?.text === "value" && value) visit(value);
+      return;
+    }
+    if (current.type === "value_argument") {
+      const children = current.namedChildren;
+      if (/^\s*value\s*=/.test(current.text)) visit(children[1] ?? current);
+      else if (!/^\s*\w+\s*=/.test(current.text)) visit(children[0] ?? current);
+      return;
+    }
+    if (current.type === "string_literal") {
+      rows.push(unquote(current.text));
+      return;
+    }
+    for (const child of current.namedChildren) if (child) visit(child);
+  };
+  visit(node);
+  return rows;
+}
+
 function arrayElements(node: Node): string[] {
   const initializer =
     findDescendant(node, "element_value_array_initializer") ??
@@ -982,9 +1041,7 @@ function arrayElements(node: Node): string[] {
     findDescendant(node, "array_literal");
   if (!initializer) return [];
   const inner = initializer.text.trim().slice(1, -1);
-  return splitTopLevel(inner)
-    .map(unquote)
-    .filter((value) => value.length > 0);
+  return splitTopLevel(inner).map(unquote);
 }
 
 function pairElements(node: Node, key: string): string[] {

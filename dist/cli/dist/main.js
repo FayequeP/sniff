@@ -49,7 +49,7 @@ var UsageError = class extends Error {
 async function run(argv) {
   if (argv[0] === "hook") {
     try {
-      const { runHook } = await import("./chunk-ML6KZ7PE.js");
+      const { runHook } = await import("./chunk-HFWU3LPL.js");
       return await runHook(argv.slice(1));
     } catch {
       process.stdout.write(
@@ -62,7 +62,7 @@ async function run(argv) {
   if (argv[0] === "mcp") {
     try {
       if (argv.length !== 1) throw new UsageError();
-      const { serveMcp } = await import("./chunk-IOWJY6XV.js");
+      const { serveMcp } = await import("./chunk-OPAMOGCO.js");
       await serveMcp();
       return 0;
     } catch {
@@ -99,7 +99,7 @@ async function guard(argv) {
     throw new UsageError("guard requires --base, --head, and --candidate commit IDs");
   }
   const [{ runGate }, { serializeVerdict }] = await Promise.all([
-    import("./chunk-NQJAAQ5L.js"),
+    import("./chunk-CD7AFSTB.js"),
     import("./chunk-BXFMPD2A.js")
   ]);
   const verdict = runGate({
@@ -217,7 +217,7 @@ async function check(argv) {
     { renderMarkdown, renderText },
     { serializeVerdict }
   ] = await Promise.all([
-    import("./chunk-4EJGNBT2.js"),
+    import("./chunk-E7X3TZCV.js"),
     import("./chunk-FQGCMAHB.js"),
     import("./chunk-YWX33HDA.js"),
     import("./chunk-VPUJPLQO.js"),

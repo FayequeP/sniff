@@ -22,7 +22,7 @@ import {
 } from "../classify.js";
 import { type ChangedFile, git } from "../diff.js";
 import { strykerTargetPath } from "../engines/stryker.js";
-import { adapterFor, adapterForRunner } from "../languages/index.js";
+import { ADAPTERS, adapterFor, adapterForRunner } from "../languages/index.js";
 import type { AdapterRunner, LanguageAdapter } from "../languages/types.js";
 import {
   ASSERTION_CONTRACT,
@@ -137,7 +137,8 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
     const before = file.oldPath ?? file.path;
     const baseConfig = isTestRunnerConfig(before);
     const headConfig = isTestRunnerConfig(file.path);
-    if (baseConfig || headConfig) configs.add(file.path);
+    if ((baseConfig || headConfig) && adapterRunnerConfigChanged(options, file))
+      configs.add(file.path);
     if (embeddedRunnerConfigChanged(options, file)) configs.add(file.path);
     const baseClass = options.classifyBase(before);
     const headClass = options.classifyHead(file.path);
@@ -582,6 +583,34 @@ export function calibrateCensus(options: {
 
 function isEmbeddedMetadata(path: string): boolean {
   return ["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].includes(posix.basename(path));
+}
+
+function adapterRunnerConfigChanged(options: CensusOptions, file: ChangedFile): boolean {
+  const beforePath = file.oldPath ?? file.path;
+  const adapters = ADAPTERS.filter(
+    (adapter) => adapter.isRunnerConfig(beforePath) || adapter.isRunnerConfig(file.path),
+  );
+  if (adapters.length === 0) return true;
+  return adapters.some((adapter) => {
+    if (!adapter.runnerConfigChanged) return true;
+    const before = file.status === "A" ? null : readRevision(options, options.base, beforePath);
+    const after =
+      file.status === "D"
+        ? null
+        : options.workingTree
+          ? readFileSync(join(options.root, file.path), "utf8")
+          : readRevision(options, options.head, file.path);
+    return adapter.runnerConfigChanged(file.path, before, after);
+  });
+}
+
+function readRevision(options: CensusOptions, revision: string, path: string): string | null {
+  try {
+    return git(options.root, ["show", `${revision}:${path}`], options.budget);
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
+    return null;
+  }
 }
 
 function embeddedRunnerConfigChanged(options: CensusOptions, file: ChangedFile): boolean {

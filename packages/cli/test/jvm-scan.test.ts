@@ -3,23 +3,27 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Language, Parser } from "web-tree-sitter";
 import { scanJava, scanKotlin } from "../src/languages/jvm/scan.js";
 import type { TestFacts } from "../src/languages/types.js";
+import { scanBatch } from "../src/languages/worker.js";
+import { compareTestFacts } from "../src/weakening/adapter.js";
 
 const JAVA = fileURLToPath(new URL("../grammars/tree-sitter-java.wasm", import.meta.url));
 const KOTLIN = fileURLToPath(new URL("../grammars/tree-sitter-kotlin.wasm", import.meta.url));
 const worker = fileURLToPath(new URL("../dist/languages/worker.js", import.meta.url));
 let java: Parser;
 let kotlin: Parser;
+let kotlinLanguage: Language;
 
 beforeAll(async () => {
   await Parser.init();
+  kotlinLanguage = await Language.load(new Uint8Array(readFileSync(KOTLIN)));
   java = new Parser();
   java.setLanguage(await Language.load(new Uint8Array(readFileSync(JAVA))));
   kotlin = new Parser();
-  kotlin.setLanguage(await Language.load(new Uint8Array(readFileSync(KOTLIN))));
+  kotlin.setLanguage(kotlinLanguage);
 });
 
 function javaFacts(source: string): TestFacts[] {
@@ -76,6 +80,23 @@ describe("JVM test inventory", () => {
       "CalcSpec#adds numbers",
       "CalcSpec#group / works",
     ]);
+    const spec = (call: string) => `class T : FunSpec({\n  ${call}\n})`;
+    const configured = (value: string) =>
+      spec(`test("x").config(enabled = ${value}) { 1 shouldBe 1 }`);
+    expect(kotlinFacts(configured("false"))[0]?.skips).toContain("Kotest config(enabled = false)");
+    expect(kotlinFacts(configured("true"))[0]?.skips).toEqual([]);
+    expect(
+      compareTestFacts(
+        "T.kt",
+        scanKotlin(kotlin, spec('test("x") { 1 shouldBe 1 }')),
+        scanKotlin(kotlin, configured("false")),
+      ).map((finding) => finding.rule),
+    ).toEqual(["test_skipped"]);
+    expect(
+      kotlinFacts(`class T : FunSpec() {\n  init {\n    test("x") { 1 shouldBe 1 }\n  }\n}`).map(
+        (fact) => fact.name,
+      ),
+    ).toEqual(["T#x"]);
   });
 
   it("ignores helpers, lifecycle methods and non-test members", () => {
@@ -196,6 +217,45 @@ describe("JVM test inventory", () => {
         ],
       },
     ]);
+    const values = (rows: string) =>
+      javaFacts(
+        `class Sample { @ParameterizedTest @ValueSource(strings = {${rows}}) void values(String s) { } }`,
+      );
+    expect(values('"", "foo"')[0]?.params).toEqual([
+      {
+        group: "ValueSource",
+        rows: [
+          { key: "", skips: [] },
+          { key: "foo", skips: [] },
+        ],
+      },
+    ]);
+    expect(
+      compareTestFacts(
+        "Sample.java",
+        scanJava(
+          java,
+          `class Sample { @ParameterizedTest @ValueSource(strings = {"", "foo"}) void values(String s) { } }`,
+        ),
+        scanJava(
+          java,
+          `class Sample { @ParameterizedTest @ValueSource(strings = {"foo"}) void values(String s) { } }`,
+        ),
+      ).map((finding) => finding.rule),
+    ).toEqual(["test_deleted"]);
+    const csv = (args: string) =>
+      javaFacts(`class Sample { @ParameterizedTest @CsvSource(${args}) void csv(String s) { } }`)[0]
+        ?.params;
+    const rows = [
+      { key: "foo;1", skips: [] },
+      { key: "bar;2", skips: [] },
+    ];
+    expect(csv('value = {"foo;1", "bar;2"}, delimiterString = ";"')).toEqual([
+      { group: "CsvSource", rows },
+    ]);
+    expect(csv('value = {"foo;1", "bar;2"}, delimiter = \';\'')).toEqual([
+      { group: "CsvSource", rows },
+    ]);
   });
 
   it("marks @MethodSource rows as unknown", () => {
@@ -255,6 +315,18 @@ describe("JVM test inventory", () => {
 });
 
 describe("out-of-process JVM scanner", () => {
+  it("loads a grammar once for a batch of files", async () => {
+    const load = vi.fn(async () => kotlinLanguage);
+    const files = Array.from({ length: 12 }, (_, index) => ({
+      path: `F${index}.kt`,
+      source: `class F${index} {\n  @Test\n  fun t${index}() {\n  }\n}`,
+    }));
+    const results = await scanBatch({ language: "kotlin", files }, load);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(12);
+    expect(results.every((result) => Array.isArray(result))).toBe(true);
+  });
+
   it.skipIf(!existsSync(worker))("returns a string when the grammar fails to load", () => {
     const dir = mkdtempSync(join(tmpdir(), "sniff-jvm-grammar-"));
     try {

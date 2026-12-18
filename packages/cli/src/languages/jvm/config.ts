@@ -58,16 +58,69 @@ function mavenSettings(text: string | null): string {
   return JSON.stringify({ plugins, properties });
 }
 
+const GRADLE_TEST_BLOCK =
+  /^(?:test\s*\{|tasks\.test\s*\{|tasks\.withType<Test>\s*\{|withType\(Test\)\s*\{|testing\s*\{|pitest\s*\{)/;
+
 const GRADLE_TEST_LINE =
-  /^(?:exclude|include|ignoreFailures|retry|failFast|maxFailures|maxParallelForks|filter|useJUnitPlatform|useJUnit|junitXml|reports|test\s*\{|tasks\.(?:named|withType|test)|testOptions|systemProperty|environment)\b/;
+  /^(?:exclude|include|ignoreFailures|retry|failFast|maxFailures|maxParallelForks|filter|useJUnitPlatform|useJUnit|useTestNG|junitXml|reports|excludeTestsMatching|excludeTags|includeTags|targetClasses|targetTests|systemProperty|environment)\b/;
+
+const TEST_FRAMEWORK_LINE =
+  /\b(?:testImplementation|testRuntimeOnly|testCompileOnly|androidTestImplementation|useJUnitPlatform|useJUnit|useTestNG)\b/;
+
+export function jvmRunnerConfigChanged(
+  path: string,
+  base: string | null,
+  head: string | null,
+): boolean {
+  if (base === head) return false;
+  if (jvmConfigFindings(path, base, head).some((finding) => finding.rule === "test_config_changed"))
+    return true;
+  if (!/\.gradle(?:\.kts)?$/.test(path)) return false;
+  const before = new Set((base ?? "").split("\n").map((line) => line.trim()));
+  const after = new Set((head ?? "").split("\n").map((line) => line.trim()));
+  const changed = [
+    ...[...before].filter((line) => !after.has(line)),
+    ...[...after].filter((line) => !before.has(line)),
+  ];
+  return changed.some((line) => TEST_FRAMEWORK_LINE.test(line));
+}
 
 function gradleSettings(text: string | null): string {
   if (text === null) return "null";
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => GRADLE_TEST_LINE.test(line))
-    .join("\n");
+  const kept: string[] = [];
+  let depth = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (depth > 0) {
+      kept.push(line);
+      depth = Math.max(0, depth + braces(line));
+    } else if (GRADLE_TEST_BLOCK.test(line)) {
+      kept.push(line);
+      depth = Math.max(0, depth + braces(line));
+    }
+  }
+  return kept.join("\n");
+}
+
+function braces(line: string): number {
+  let depth = 0;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (char === '"' || char === "'") index = skipQuoted(line, index);
+    else if (char === "/" && line[index + 1] === "/") break;
+    else if (char === "{") depth++;
+    else if (char === "}") depth--;
+  }
+  return depth;
+}
+
+function skipQuoted(text: string, start: number): number {
+  const quote = text[start];
+  for (let index = start + 1; index < text.length; index++) {
+    if (text[index] === "\\") index++;
+    else if (text[index] === quote) return index;
+  }
+  return text.length;
 }
 
 function gradleProperties(text: string | null): string {
