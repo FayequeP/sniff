@@ -6,7 +6,7 @@ const WORKER = fileURLToPath(new URL("../../dist/languages/worker.js", import.me
 const GRAMMARS = fileURLToPath(new URL("../../grammars", import.meta.url));
 
 export function scanWithGrammar(
-  language: "rust",
+  language: "rust" | "php",
   files: readonly { path: string; source: string }[],
   budget?: RunBudget,
 ): (TestFacts[] | string)[] {
