@@ -4298,28 +4298,31 @@ function stringText(node) {
 }
 function metadataSkips(node) {
   const skips = [];
-  for (const pair of pairsOf(node)) {
-    const key = pair.childForFieldName("key")?.text.replace(/^:/, "") ?? "";
-    const value = pair.childForFieldName("value")?.text ?? "";
-    if ((key === "skip" || key === "pending") && value !== "false") skips.push(key);
-    else if (key === "if" || key === "unless") skips.push(`${key}:`);
-  }
+  let positional = false;
   for (const arg of argsOf(node)) {
-    if (arg.type !== "simple_symbol") continue;
-    const name2 = arg.text.replace(/^:/, "");
-    if (name2 === "skip" || name2 === "pending") skips.push(name2);
+    if (arg.type === "pair") {
+      skips.push(...pairSkips(arg));
+      continue;
+    }
+    if (arg.type === "hash") {
+      for (const child of arg.namedChildren)
+        if (child?.type === "pair") skips.push(...pairSkips(child));
+      continue;
+    }
+    if (arg.type === "simple_symbol" && positional) {
+      const name2 = arg.text.replace(/^:/, "");
+      if (name2 === "skip" || name2 === "pending") skips.push(name2);
+    }
+    positional = true;
   }
   return skips;
 }
-function pairsOf(node) {
-  const pairs = [];
-  for (const arg of argsOf(node)) {
-    if (arg.type === "pair") pairs.push(arg);
-    else if (arg.type === "hash") {
-      for (const child of arg.namedChildren) if (child?.type === "pair") pairs.push(child);
-    }
-  }
-  return pairs;
+function pairSkips(pair) {
+  const key = pair.childForFieldName("key")?.text.replace(/^:/, "") ?? "";
+  const value = pair.childForFieldName("value")?.text ?? "";
+  if ((key === "skip" || key === "pending") && value !== "false") return [key];
+  if (key === "if" || key === "unless") return [`${key}:`];
+  return [];
 }
 function bodySkips(body2) {
   const skips = [];

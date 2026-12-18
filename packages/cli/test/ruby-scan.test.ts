@@ -149,6 +149,35 @@ end
     ]);
   });
 
+  it.each([
+    ["it :skip", `it :skip do\nend\n`, []],
+    ["it :pending", `it :pending do\nend\n`, []],
+    ['it "x", :skip', `it "x", :skip do\nend\n`, ["skip"]],
+    ['it "x", skip: true', `it "x", skip: true do\nend\n`, ["skip"]],
+    [
+      "describe Foo, :pending",
+      `describe Foo, :pending do\n  it "inner" do\n  end\nend\n`,
+      ["pending"],
+    ],
+  ])("treats the first positional argument as the description for %s", (_label, source, skips) => {
+    expect(facts(source as string)[0]?.skips).toEqual(skips);
+  });
+
+  it("does not report a skip when a description string becomes a symbol", () => {
+    const spec = (argument: string) => `RSpec.describe "wallet" do
+  it ${argument} do
+    expect(true).to eq(true)
+  end
+end
+`;
+    const rules = compareTestFacts(
+      "spec/wallet_spec.rb",
+      facts(spec('":skip"')),
+      facts(spec(":skip")),
+    ).map(({ rule }) => rule);
+    expect(rules).not.toContain("test_skipped");
+  });
+
   it("does not treat skip: false or pending: false as skips", () => {
     const tests = facts(`it "a", skip: false do
 end
