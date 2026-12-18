@@ -56,6 +56,8 @@ it("packs the release CLI and its runtime helpers", () => {
       "dist/languages/worker.js",
       "grammars/tree-sitter-rust.wasm",
       "grammars/tree-sitter-rust.LICENSE",
+      "grammars/tree-sitter-ruby.wasm",
+      "grammars/tree-sitter-ruby.LICENSE",
     ]),
   );
 });
