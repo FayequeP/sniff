@@ -116,6 +116,34 @@ describe("JVM test inventory", () => {
     expect(
       kotlinFacts(`class S : StringSpec({\n  "x" { 1 shouldBe 1 }\n})`).map((fact) => fact.name),
     ).toEqual(["S#x"]);
+    const named = (name: string) => `test(name = "${name}") { 1 shouldBe 1 }`;
+    const twoNamed = `class T : FunSpec({\n  ${named("x")}\n  ${named("y")}\n})`;
+    const oneNamed = `class T : FunSpec({\n  ${named("x")}\n})`;
+    expect(kotlinFacts(twoNamed).map((fact) => fact.name)).toEqual(["T#x", "T#y"]);
+    expect(
+      compareTestFacts("T.kt", scanKotlin(kotlin, twoNamed), scanKotlin(kotlin, oneNamed)).map(
+        (finding) => `${finding.rule}:${finding.test}`,
+      ),
+    ).toEqual(["test_deleted:T.kt::T#y"]);
+    expect(
+      kotlinFacts(`class T : FunSpec({\n  test(\n    // c\n    "x") { 1 shouldBe 1 }\n})`).map(
+        (fact) => fact.name,
+      ),
+    ).toEqual(["T#x"]);
+    const stringTagged = `"x".config(tags = setOf(NamedTag("slow"))) { 1 shouldBe 1 }`;
+    expect(
+      kotlinFacts(`class S : StringSpec({\n  ${stringTagged}\n})`).map((fact) => fact.name),
+    ).toEqual(["S#x"]);
+    expect(
+      compareTestFacts(
+        "S.kt",
+        scanKotlin(kotlin, `class S : StringSpec({\n  "x" { 1 shouldBe 1 }\n})`),
+        scanKotlin(kotlin, `class S : StringSpec({\n  ${stringTagged}\n})`),
+      ).map((finding) => finding.rule),
+    ).toEqual([]);
+    expect(scanKotlin(kotlin, `class T : FunSpec({\n  test { 1 shouldBe 1 }\n})`)).toMatch(
+      /^Kotlin test name not found at line 2$/,
+    );
   });
 
   it("ignores helpers, lifecycle methods and non-test members", () => {

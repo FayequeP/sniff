@@ -77,6 +77,8 @@ export function scanJava(parser: Parser, source: string): TestFacts[] | string {
   }
 }
 
+class KotlinScanError extends Error {}
+
 export function scanKotlin(parser: Parser, source: string): TestFacts[] | string {
   const tree = parser.parse(source);
   if (!tree) return "the Kotlin parser returned no tree";
@@ -86,6 +88,9 @@ export function scanKotlin(parser: Parser, source: string): TestFacts[] | string
     const tests: TestFacts[] = [];
     collectKotlin(root, packageName(root), { classes: [], skips: [], conditions: [] }, tests);
     return tests;
+  } catch (error) {
+    if (error instanceof KotlinScanError) return error.message;
+    throw error;
   } finally {
     tree.delete();
   }
@@ -345,16 +350,13 @@ function collectKotest(
   for (const item of container.namedChildren) {
     if (!item || item.type !== "call_expression") continue;
     const calls = callChain(item);
-    const innermost = [...calls].reverse();
-    const testCall = innermost.find((call) => KOTEST_TEST.test(callName(call)));
-    const containerCall = innermost.find((call) => KOTEST_CONTAINER.test(callName(call)));
-    const stringCall = calls.find((call) => call.namedChildren[0]?.type === "string_literal");
-    const nameCall = testCall ?? stringCall;
-    const display = nameCall
-      ? testCall
-        ? firstStringArgument(callArguments(testCall))
-        : unquote(nameCall.namedChildren[0]?.text ?? "")
-      : "";
+    const declaration = calls.at(-1) ?? null;
+    const root = rootCallee(item);
+    const stringTest = root?.type === "string_literal" ? root : null;
+    const callTest =
+      root?.type === "identifier" && KOTEST_TEST.test(root.text) ? declaration : null;
+    const containerCall =
+      root?.type === "identifier" && KOTEST_CONTAINER.test(root.text) ? declaration : null;
     const body =
       calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda") ?? null;
     const lambda = body ? findDescendant(body, "lambda_literal") : null;
@@ -367,15 +369,22 @@ function collectKotest(
         )
         .map((argument) => argument.text),
     );
-    if (nameCall) {
+    if (stringTest || callTest || containerCall) {
       if (!lambda) continue;
-      const facts = bodyFacts("kotlin", lambda);
-      const testName = testCall ? callName(testCall) : "";
+    }
+    if (stringTest || callTest) {
+      const display = stringTest ? unquote(stringTest.text) : kotestArgumentName(callTest);
+      if (!display)
+        throw new KotlinScanError(
+          `Kotlin test name not found at line ${item.startPosition.row + 1}`,
+        );
+      const facts = bodyFacts("kotlin", lambda as Node);
+      const testName = callTest ? callName(callTest) : "";
       const x = testName.startsWith("x") ? [`Kotest ${testName}`] : [];
       tests.push({
         name: `${className}#${[...prefix, display].filter(Boolean).join(" / ")}`,
         line: item.startPosition.row + 1,
-        hash: hash(lambda),
+        hash: hash(lambda as Node),
         assertions: facts.assertions,
         skips: dedupe([...scope.skips, ...x, ...config.skips, ...facts.skips]),
         conditions: dedupe([...scope.conditions, ...config.conditions, ...facts.conditions]),
@@ -384,14 +393,13 @@ function collectKotest(
         patterns: facts.patterns,
       });
     } else if (containerCall) {
-      if (!lambda) continue;
       const containerName = callName(containerCall);
       const x = containerName.startsWith("x") ? [`Kotest ${containerName}`] : [];
       collectKotest(
-        lambda,
+        lambda as Node,
         className,
         { ...scope, skips: dedupe([...scope.skips, ...x]) },
-        [...prefix, firstStringArgument(callArguments(containerCall))],
+        [...prefix, kotestArgumentName(containerCall)],
         inheritedParams,
         tests,
       );
@@ -424,6 +432,12 @@ function callChain(node: Node): Node[] {
   return calls;
 }
 
+function rootCallee(node: Node): Node | null {
+  const innermost = callChain(node).at(-1);
+  const callee = innermost?.namedChildren[0] ?? null;
+  return callee?.type === "navigation_expression" ? (callee.namedChildren[0] ?? null) : callee;
+}
+
 function callName(node: Node): string {
   return calleeName(node.namedChildren[0] ?? null);
 }
@@ -439,11 +453,26 @@ function callArguments(node: Node): Node[] {
   return args;
 }
 
-function firstStringArgument(args: Node[]): string {
-  const first = args[0];
-  if (!first) return "";
-  const value = first.type === "value_argument" ? (first.namedChildren[0] ?? first) : first;
-  return value.type === "string_literal" ? unquote(value.text) : "";
+function kotestArgumentName(call: Node | null): string {
+  if (!call) return "";
+  const args = callArguments(call).filter(
+    (argument) => argument.type !== "line_comment" && argument.type !== "block_comment",
+  );
+  const named = args.find(
+    (argument) => argument.type === "value_argument" && /^\s*name\s*=/.test(argument.text),
+  );
+  if (named) return literalString(named) ?? "";
+  for (const argument of args) {
+    if (argument.type !== "value_argument" || /^\s*\w+\s*=/.test(argument.text)) continue;
+    const value = literalString(argument);
+    if (value !== null) return value;
+  }
+  return "";
+}
+
+function literalString(argument: Node): string | null {
+  const value = argument.namedChildren.at(-1) ?? null;
+  return value?.type === "string_literal" ? unquote(value.text) : null;
 }
 
 function configState(args: string[]): { skips: string[]; conditions: string[] } {
