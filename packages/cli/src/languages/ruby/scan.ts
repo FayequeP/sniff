@@ -310,19 +310,50 @@ function methodName(node: Node): string | null {
 function argsOf(node: Node): Node[] {
   const args = node.childForFieldName("arguments");
   if (!args) return [];
-  return args.namedChildren.filter((child): child is Node => Boolean(child));
+  return args.namedChildren.filter(
+    (child): child is Node => Boolean(child) && child.type !== "comment",
+  );
+}
+
+interface ArgSlot {
+  node: Node | null;
+  pairs: Node[];
+}
+
+function argumentSlots(node: Node): ArgSlot[] {
+  const slots: ArgSlot[] = [];
+  for (const arg of argsOf(node)) {
+    if (arg.type === "block_argument") continue;
+    if (arg.type === "pair") {
+      const last = slots.at(-1);
+      if (last && last.node === null) last.pairs.push(arg);
+      else slots.push({ node: null, pairs: [arg] });
+    } else {
+      slots.push({ node: arg, pairs: [] });
+    }
+  }
+  return slots;
 }
 
 function describeText(node: Node): string {
-  const texts: string[] = [];
-  const fallback: string[] = [];
-  for (const arg of argsOf(node)) {
-    if (arg.type === "pair" || arg.type === "hash") continue;
-    if (arg.type === "string") texts.push(stringText(arg));
-    else if (/^(?:constant|scope_resolution|identifier)$/.test(arg.type)) texts.push(arg.text);
-    else fallback.push(arg.text);
+  const [first, ...rest] = argumentSlots(node);
+  if (!first) return "";
+  const parts = [slotText(first)];
+  for (const { node: arg } of rest) {
+    if (!arg) continue;
+    if (arg.type === "string" || /^(?:constant|scope_resolution|identifier)$/.test(arg.type))
+      parts.push(argumentText(arg));
   }
-  return [...texts, ...(texts.length === 0 ? fallback.slice(0, 1) : [])].join(" ").trim();
+  return parts.filter(Boolean).join(" ").trim();
+}
+
+function slotText({ node, pairs }: ArgSlot): string {
+  if (node) return argumentText(node);
+  return pairs.map((pair) => pair.text).join(", ");
+}
+
+function argumentText(node: Node): string {
+  return node.type === "string" ? stringText(node) : node.text;
 }
 
 function stringText(node: Node): string {
@@ -332,30 +363,28 @@ function stringText(node: Node): string {
 
 function metadataSkips(node: Node): string[] {
   const skips: string[] = [];
-  let positional = false;
-  for (const arg of argsOf(node)) {
-    if (arg.type === "pair") {
-      skips.push(...pairSkips(arg));
-      continue;
-    }
+  const [, ...rest] = argumentSlots(node);
+  for (const { node: arg, pairs } of rest) {
+    for (const pair of pairs) skips.push(...pairSkips(pair));
+    if (!arg) continue;
     if (arg.type === "hash") {
       for (const child of arg.namedChildren)
         if (child?.type === "pair") skips.push(...pairSkips(child));
-      continue;
-    }
-    if (arg.type === "simple_symbol" && positional) {
+    } else if (arg.type === "simple_symbol") {
       const name = arg.text.replace(/^:/, "");
       if (name === "skip" || name === "pending") skips.push(name);
     }
-    positional = true;
   }
   return skips;
 }
 
 function pairSkips(pair: Node): string[] {
   const key = pair.childForFieldName("key")?.text.replace(/^:/, "") ?? "";
-  const value = pair.childForFieldName("value")?.text ?? "";
-  if ((key === "skip" || key === "pending") && value !== "false") return [key];
+  const value = pair.childForFieldName("value");
+  if (key === "skip" || key === "pending") {
+    if (value?.type === "false" || value?.type === "nil") return [];
+    return [key];
+  }
   if (key === "if" || key === "unless") return [`${key}:`];
   return [];
 }

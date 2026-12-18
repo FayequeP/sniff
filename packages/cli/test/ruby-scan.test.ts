@@ -178,6 +178,52 @@ end
     expect(rules).not.toContain("test_skipped");
   });
 
+  it.each([":skip", ":pending"])("ignores a comment before the description (%s)", (meta) => {
+    const spec = (args: string) => `RSpec.describe "wallet" do
+  it(${args}) do
+    expect(true).to eq(true)
+  end
+end
+`;
+    const base = facts(spec(meta));
+    const head = facts(spec(`\n    # note\n    ${meta}\n  `));
+    expect(head[0]?.skips).toEqual([]);
+    const rules = compareTestFacts("spec/wallet_spec.rb", base, head).map(({ rule }) => rule);
+    expect(rules).not.toContain("test_skipped");
+  });
+
+  it.each([":skip", ":pending"])("reads a hash description and trailing metadata (%s)", (meta) => {
+    const spec = (args: string) => `RSpec.describe "wallet" do
+  it(${args}) do
+    expect(true).to eq(true)
+  end
+end
+`;
+    const base = facts(spec("{a: 1}"));
+    const head = facts(spec(`{a: 1}, ${meta}`));
+    expect(head[0]?.skips).toEqual([meta.slice(1)]);
+    const rules = compareTestFacts("spec/wallet_spec.rb", base, head).map(({ rule }) => rule);
+    expect(rules).toContain("test_skipped");
+  });
+
+  it("treats a sole bare-pair hash as the description", () => {
+    expect(
+      facts(`it(skip: true) do
+end
+`)[0]?.skips,
+    ).toEqual([]);
+  });
+
+  it("keeps the round 3 metadata controls", () => {
+    expect(facts(`it :skip do\nend\n`)[0]?.skips).toEqual([]);
+    expect(facts(`it "x", :skip do\nend\n`)[0]?.skips).toEqual(["skip"]);
+    expect(facts(`it "x", skip: true do\nend\n`)[0]?.skips).toEqual(["skip"]);
+    expect(facts(`describe Foo, :pending do\n  it "inner" do\n  end\nend\n`)[0]?.skips).toEqual([
+      "pending",
+    ]);
+    expect(facts(`it "x", skip: false do\nend\n`)[0]?.skips).toEqual([]);
+  });
+
   it("does not treat skip: false or pending: false as skips", () => {
     const tests = facts(`it "a", skip: false do
 end
