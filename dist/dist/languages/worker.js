@@ -3,7 +3,7 @@ import "../../cli/dist/chunk-WX5NAWU6.js";
 
 // ../cli/src/languages/worker.ts
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // ../../node_modules/.pnpm/web-tree-sitter@0.27.3/node_modules/web-tree-sitter/web-tree-sitter.js
 var __defProp = Object.defineProperty;
@@ -4023,13 +4023,950 @@ var Query = class {
   }
 };
 
-// ../cli/src/languages/rust/scan.ts
+// ../cli/src/languages/jvm/scan.ts
 import { createHash } from "node:crypto";
+var TEST_ANNOTATIONS = /* @__PURE__ */ new Set([
+  "Test",
+  "ParameterizedTest",
+  "RepeatedTest",
+  "TestFactory",
+  "TestTemplate"
+]);
+var COMMENT = /* @__PURE__ */ new Set(["line_comment", "block_comment"]);
+var CONDITION = /^(?:Enabled|Disabled)(?:If|On|For)/;
+var TYPE_DECLARATIONS = /* @__PURE__ */ new Set([
+  "class_declaration",
+  "interface_declaration",
+  "enum_declaration",
+  "record_declaration",
+  "annotation_type_declaration"
+]);
+var KOTEST_TEST = /^(?:x?test|x?it|x?should|x?expect)$/;
+var KOTEST_CONTAINER = /^(?:x?context|x?describe|x?group|x?feature|x?given|x?when)$/;
+var KOTEST_SPEC = /Spec$/;
+var FLIP = {
+  "==": "==",
+  "!=": "!=",
+  ">": "<",
+  ">=": "<=",
+  "<": ">",
+  "<=": ">="
+};
+function scanJava(parser, source) {
+  const tree = parser.parse(source);
+  if (!tree) return "the Java parser returned no tree";
+  try {
+    const root = tree.rootNode;
+    if (root.hasError) return `Java syntax error at line ${errorLine(root)}`;
+    const tests = [];
+    collectJava(root, packageName(root), { classes: [], skips: [], conditions: [] }, tests);
+    return tests;
+  } finally {
+    tree.delete();
+  }
+}
+var KotlinScanError = class extends Error {
+};
+function scanKotlin(parser, source) {
+  const tree = parser.parse(source);
+  if (!tree) return "the Kotlin parser returned no tree";
+  try {
+    const root = tree.rootNode;
+    if (root.hasError) return `Kotlin syntax error at line ${errorLine(root)}`;
+    const tests = [];
+    collectKotlin(root, packageName(root), { classes: [], skips: [], conditions: [] }, tests);
+    return tests;
+  } catch (error) {
+    if (error instanceof KotlinScanError) return error.message;
+    throw error;
+  } finally {
+    tree.delete();
+  }
+}
+function errorLine(root) {
+  return (firstError(root)?.startPosition.row ?? 0) + 1;
+}
+function firstError(node) {
+  if (node.type === "ERROR" || node.isMissing) return node;
+  for (const child of node.children) {
+    if (child && (child.hasError || child.isMissing)) return firstError(child) ?? child;
+  }
+  return null;
+}
+function packageName(root) {
+  for (const child of root.namedChildren) {
+    if (child?.type === "package_declaration" || child?.type === "package_header") {
+      return child.namedChildren.find((part) => part && part.type !== "package")?.text ?? "";
+    }
+  }
+  return "";
+}
+function binaryName(pkg, classes) {
+  const path = classes.join("$");
+  if (pkg && path) return `${pkg}.${path}`;
+  return pkg || path;
+}
+function dedupe(items) {
+  return [...new Set(items)];
+}
+function extend(scope, annotations, name2) {
+  return {
+    classes: [...scope.classes, name2],
+    skips: dedupe([...scope.skips, ...hardSkips(annotations)]),
+    conditions: dedupe([...scope.conditions, ...conditionAnnotations(annotations)])
+  };
+}
+function hardSkips(annotations) {
+  const skips = [];
+  for (const annotation of annotations) {
+    if (annotation.name === "Disabled") skips.push("@Disabled");
+    else if (annotation.name === "Ignore") skips.push("@Ignore");
+  }
+  return skips;
+}
+function conditionAnnotations(annotations) {
+  return annotations.filter((annotation) => CONDITION.test(annotation.name)).map((annotation) => `@${annotation.name}`);
+}
+function javaAnnotations(item) {
+  const modifiers = item.children.find((child) => child?.type === "modifiers");
+  if (!modifiers) return [];
+  const annotations = [];
+  for (const child of modifiers.namedChildren) {
+    if (!child || child.type !== "annotation" && child.type !== "marker_annotation") continue;
+    const path = child.childForFieldName("name")?.text ?? "";
+    annotations.push({
+      name: path.split(".").at(-1) ?? "",
+      path,
+      args: child.childForFieldName("arguments")?.text ?? null,
+      node: child
+    });
+  }
+  return annotations;
+}
+function kotlinAnnotations(item) {
+  const modifiers = item.children.find((child) => child?.type === "modifiers");
+  if (!modifiers) return [];
+  const annotations = [];
+  for (const child of modifiers.namedChildren) {
+    if (!child || child.type !== "annotation") continue;
+    const invocation = child.namedChildren.find(
+      (part) => part?.type === "user_type" || part?.type === "constructor_invocation"
+    );
+    const type = invocation?.type === "constructor_invocation" ? invocation.namedChildren.find((part) => part?.type === "user_type") : invocation;
+    const path = type?.text ?? "";
+    annotations.push({
+      name: path.split(".").at(-1) ?? "",
+      path,
+      args: invocation?.namedChildren.find((part) => part?.type === "value_arguments")?.text ?? null,
+      node: child
+    });
+  }
+  return annotations;
+}
+function collectJava(node, pkg, scope, tests) {
+  for (const item of node.namedChildren) {
+    if (!item) continue;
+    if (TYPE_DECLARATIONS.has(item.type)) {
+      const name2 = item.childForFieldName("name")?.text;
+      if (!name2) continue;
+      const next = extend(scope, javaAnnotations(item), name2);
+      const body2 = item.childForFieldName("body");
+      if (body2) collectJava(body2, pkg, next, tests);
+    } else if (item.type === "method_declaration") {
+      const fact = javaTest(item, pkg, scope);
+      if (fact) tests.push(fact);
+    } else {
+      collectJava(item, pkg, scope, tests);
+    }
+  }
+}
+function javaTest(item, pkg, scope) {
+  const annotations = javaAnnotations(item);
+  if (!annotations.some((annotation) => TEST_ANNOTATIONS.has(annotation.name))) return null;
+  const nameNode = item.childForFieldName("name");
+  const name2 = nameNode?.text;
+  if (!name2) return null;
+  return testFacts(
+    "java",
+    `${binaryName(pkg, scope.classes)}#${name2}`,
+    (nameNode?.startPosition.row ?? item.startPosition.row) + 1,
+    item.childForFieldName("body"),
+    annotations,
+    scope
+  );
+}
+function collectKotlin(node, pkg, scope, tests) {
+  for (const item of node.namedChildren) {
+    if (!item) continue;
+    if (item.type === "class_declaration" || item.type === "object_declaration" || item.type === "companion_object") {
+      const name2 = item.childForFieldName("name")?.text ?? (item.type === "companion_object" ? "Companion" : void 0);
+      if (!name2) continue;
+      const next = extend(scope, kotlinAnnotations(item), name2);
+      const style = kotestStyle(item);
+      const className = binaryName(pkg, next.classes);
+      if (style?.lambda) collectKotest(style.lambda, className, next, [], [], tests);
+      const body2 = item.children.find((child) => child?.type === "class_body");
+      if (body2) {
+        if (style) {
+          for (const init2 of body2.namedChildren) {
+            if (init2?.type !== "anonymous_initializer") continue;
+            const block = init2.children.find((child) => child?.type === "block");
+            if (block) collectKotest(block, className, next, [], [], tests);
+          }
+        }
+        collectKotlin(body2, pkg, next, tests);
+      }
+    } else if (item.type === "function_declaration") {
+      const fact = kotlinTest(item, pkg, scope);
+      if (fact) tests.push(fact);
+    } else {
+      collectKotlin(item, pkg, scope, tests);
+    }
+  }
+}
+function kotlinTest(item, pkg, scope) {
+  const annotations = kotlinAnnotations(item);
+  if (!annotations.some((annotation) => TEST_ANNOTATIONS.has(annotation.name))) return null;
+  const nameNode = item.childForFieldName("name");
+  const name2 = nameNode?.text;
+  if (!name2) return null;
+  const body2 = item.children.find((child) => child?.type === "function_body");
+  return testFacts(
+    "kotlin",
+    `${binaryName(pkg, scope.classes)}#${name2}`,
+    (nameNode?.startPosition.row ?? item.startPosition.row) + 1,
+    body2,
+    annotations,
+    scope
+  );
+}
+function testFacts(language, name2, line, body2, annotations, scope) {
+  const facts = bodyFacts(language, body2);
+  const params = paramsOf(annotations);
+  const conditions = dedupe([
+    ...scope.conditions,
+    ...conditionAnnotations(annotations),
+    ...facts.conditions
+  ]);
+  const expectsPanic = facts.expectsPanic || annotations.some(
+    (annotation) => TEST_ANNOTATIONS.has(annotation.name) && /\bexpected\s*=/.test(annotation.args ?? "")
+  );
+  return {
+    name: name2,
+    line,
+    hash: hash(body2),
+    assertions: facts.assertions,
+    skips: dedupe([...scope.skips, ...hardSkips(annotations), ...facts.skips]),
+    conditions,
+    ...expectsPanic ? { expectsPanic } : {},
+    params,
+    patterns: facts.patterns
+  };
+}
+function kotestStyle(item) {
+  const delegation = item.namedChildren.find((child) => child?.type === "delegation_specifiers");
+  if (!delegation) return null;
+  for (const specifier of delegation.namedChildren) {
+    const invocation = specifier?.namedChildren.find(
+      (child) => child?.type === "constructor_invocation"
+    );
+    if (!invocation) continue;
+    const type = invocation.namedChildren.find((child) => child?.type === "user_type")?.text ?? "";
+    const simple = type.split(".").at(-1) ?? "";
+    if (!KOTEST_SPEC.test(simple)) continue;
+    return { type: simple, lambda: findDescendant(invocation, "lambda_literal") };
+  }
+  return null;
+}
+function findDescendant(node, type) {
+  for (const child of node.namedChildren) {
+    if (!child) continue;
+    if (child.type === type) return child;
+    const found = findDescendant(child, type);
+    if (found) return found;
+  }
+  return null;
+}
+function collectKotest(container, className, scope, prefix, inheritedParams, tests) {
+  for (const item of container.namedChildren) {
+    if (!item || item.type !== "call_expression") continue;
+    const calls = callChain(item);
+    const declaration = calls.at(-1) ?? null;
+    const root = rootCallee(item);
+    const stringTest = root?.type === "string_literal" ? root : null;
+    const callTest = root?.type === "identifier" && KOTEST_TEST.test(root.text) ? declaration : null;
+    const containerCall = root?.type === "identifier" && KOTEST_CONTAINER.test(root.text) ? declaration : null;
+    const body2 = calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda") ?? null;
+    const lambda = body2 ? findDescendant(body2, "lambda_literal") : null;
+    const config = configState(
+      calls.filter((call) => callName(call) === "config").flatMap(callArguments).filter(
+        (argument) => argument.type !== "annotated_lambda" && argument.type !== "lambda_literal"
+      ).map((argument) => argument.text)
+    );
+    if (stringTest || callTest || containerCall) {
+      if (!lambda) continue;
+    }
+    if (stringTest || callTest) {
+      const display = stringTest ? unquote(stringTest.text) : kotestArgumentName(callTest);
+      if (!display)
+        throw new KotlinScanError(
+          `Kotlin test name not found at line ${item.startPosition.row + 1}`
+        );
+      const facts = bodyFacts("kotlin", lambda);
+      const testName = callTest ? callName(callTest) : "";
+      const x = testName.startsWith("x") ? [`Kotest ${testName}`] : [];
+      tests.push({
+        name: `${className}#${[...prefix, display].filter(Boolean).join(" / ")}`,
+        line: item.startPosition.row + 1,
+        hash: hash(lambda),
+        assertions: facts.assertions,
+        skips: dedupe([...scope.skips, ...x, ...config.skips, ...facts.skips]),
+        conditions: dedupe([...scope.conditions, ...config.conditions, ...facts.conditions]),
+        ...facts.expectsPanic ? { expectsPanic: true } : {},
+        params: inheritedParams,
+        patterns: facts.patterns
+      });
+    } else if (containerCall) {
+      const containerName = callName(containerCall);
+      const x = containerName.startsWith("x") ? [`Kotest ${containerName}`] : [];
+      collectKotest(
+        lambda,
+        className,
+        { ...scope, skips: dedupe([...scope.skips, ...x]) },
+        [...prefix, kotestArgumentName(containerCall)],
+        inheritedParams,
+        tests
+      );
+    } else if (calls.some((call) => callName(call) === "withData")) {
+      const inner = calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda");
+      const innerLambda = inner ? findDescendant(inner, "lambda_literal") : null;
+      if (innerLambda)
+        collectKotest(
+          innerLambda,
+          className,
+          scope,
+          prefix,
+          [...inheritedParams, { group: "withData", rows: null }],
+          tests
+        );
+    }
+  }
+}
+function callChain(node) {
+  const calls = [];
+  let current = node;
+  while (current?.type === "call_expression") {
+    calls.push(current);
+    const callee = current.namedChildren[0] ?? null;
+    current = callee?.type === "navigation_expression" ? callee.namedChildren[0] ?? null : callee;
+  }
+  return calls;
+}
+function rootCallee(node) {
+  const innermost = callChain(node).at(-1);
+  const callee = innermost?.namedChildren[0] ?? null;
+  return callee?.type === "navigation_expression" ? callee.namedChildren[0] ?? null : callee;
+}
+function callName(node) {
+  return calleeName(node.namedChildren[0] ?? null);
+}
+function callArguments(node) {
+  const args2 = [];
+  for (const child of node.namedChildren.slice(1)) {
+    if (!child) continue;
+    if (child.type === "value_arguments")
+      args2.push(...child.namedChildren.filter((arg) => !!arg));
+    else args2.push(child);
+  }
+  return args2;
+}
+function kotestArgumentName(call) {
+  if (!call) return "";
+  const args2 = callArguments(call).filter(
+    (argument) => argument.type !== "line_comment" && argument.type !== "block_comment"
+  );
+  const named = args2.find(
+    (argument) => argument.type === "value_argument" && /^\s*name\s*=/.test(argument.text)
+  );
+  if (named) return literalString(named) ?? "";
+  for (const argument of args2) {
+    if (argument.type !== "value_argument" || /^\s*\w+\s*=/.test(argument.text)) continue;
+    const value = literalString(argument);
+    if (value !== null) return value;
+  }
+  return "";
+}
+function literalString(argument) {
+  const value = argument.namedChildren.at(-1) ?? null;
+  return value?.type === "string_literal" ? unquote(value.text) : null;
+}
+function configState(args2) {
+  const named = args2.map((arg) => norm(arg));
+  const enabled = named.map((arg) => /^enabled\s*=\s*([\s\S]+)$/.exec(arg)?.[1]?.trim()).find((value) => value !== void 0);
+  if (enabled === "false") return { skips: ["Kotest config(enabled = false)"], conditions: [] };
+  if (enabled !== void 0 && enabled !== "true" || named.some((arg) => /^enabledIf\s*=/.test(arg)))
+    return { skips: [], conditions: ["Kotest config(enabled = \u2026)"] };
+  return { skips: [], conditions: [] };
+}
+function callOf(node, language) {
+  if (language === "java") {
+    if (node.type !== "method_invocation") return null;
+    const name2 = node.childForFieldName("name")?.text ?? "";
+    const receiver = node.childForFieldName("object");
+    const args2 = node.childForFieldName("arguments")?.namedChildren ?? [];
+    const chain = [name2];
+    let current = receiver;
+    while (current?.type === "method_invocation") {
+      chain.push(current.childForFieldName("name")?.text ?? "");
+      current = current.childForFieldName("object");
+    }
+    return { name: name2, chain, args: args2.filter((arg) => !!arg), receiver, node };
+  }
+  if (node.type !== "call_expression") return null;
+  const callee = node.namedChildren[0] ?? null;
+  if (!callee) return null;
+  return {
+    name: calleeName(callee),
+    chain: calleeChain(callee),
+    args: kotlinArguments(node),
+    receiver: calleeObject(callee),
+    node
+  };
+}
+function kotlinArguments(node) {
+  const args2 = [];
+  let current = node;
+  while (current?.type === "call_expression") {
+    for (const child of current.namedChildren.slice(1)) {
+      if (!child) continue;
+      if (child.type === "value_arguments")
+        args2.unshift(...child.namedChildren.filter((arg) => !!arg));
+      else args2.unshift(child);
+    }
+    current = current.namedChildren[0] ?? null;
+  }
+  return args2;
+}
+function calleeName(node) {
+  if (!node) return "";
+  if (node.type === "identifier") return node.text;
+  if (node.type === "navigation_expression") return node.namedChildren[1]?.text ?? "";
+  if (node.type === "call_expression") return calleeName(node.namedChildren[0] ?? null);
+  return "";
+}
+function calleeChain(node) {
+  if (!node) return [];
+  if (node.type === "identifier") return [node.text];
+  if (node.type === "navigation_expression")
+    return [node.namedChildren[1]?.text ?? "", ...calleeChain(node.namedChildren[0] ?? null)];
+  if (node.type === "call_expression") return calleeChain(node.namedChildren[0] ?? null);
+  return [];
+}
+function calleeObject(node) {
+  if (!node) return null;
+  if (node.type === "navigation_expression") return node.namedChildren[0] ?? null;
+  if (node.type === "call_expression") return calleeObject(node.namedChildren[0] ?? null);
+  return null;
+}
+function bodyFacts(language, body2) {
+  const facts = {
+    assertions: 0,
+    patterns: [],
+    skips: [],
+    conditions: [],
+    expectsPanic: false
+  };
+  if (!body2) return facts;
+  const visit = (node, swallowed, counted) => {
+    if (node.type === "try_statement" || node.type === "try_expression") {
+      const hasCatch = node.namedChildren.some(
+        (child) => (child?.type === "catch_clause" || child?.type === "catch_block") && !/\bthrow\b/.test(child.text)
+      );
+      for (const child of node.namedChildren)
+        if (child) visit(child, hasCatch && child.type === "block" ? true : swallowed, counted);
+      return;
+    }
+    if (language === "kotlin" && node.type === "binary_expression") {
+      const children = node.namedChildren;
+      const lambda = children.find((child) => child?.type === "lambda_literal");
+      if (lambda && /^assertFailsWith\b/.test(norm(children[0]?.text ?? ""))) {
+        if (counted) facts.assertions++;
+        facts.expectsPanic = true;
+        facts.patterns.push({
+          kind: swallowed ? "swallowed" : "asserted",
+          a: norm(children[0]?.text ?? node.text)
+        });
+        visit(lambda, swallowed, counted);
+        return;
+      }
+    }
+    if (language === "kotlin" && node.type === "infix_expression") {
+      const [left, operatorNode, right] = node.namedChildren;
+      const operator = operatorNode?.text ?? "";
+      if (/^should[A-Z]/.test(operator) && left && right) {
+        if (counted) facts.assertions++;
+        facts.patterns.push({ kind: swallowed ? "swallowed" : "asserted", a: norm(node.text) });
+        if (/^shouldThrow/.test(operator)) facts.expectsPanic = true;
+        infixFacts(operator, norm(left.text), norm(right.text), facts.patterns);
+        for (const child of node.namedChildren) if (child) visit(child, swallowed, counted);
+        return;
+      }
+    }
+    const call = callOf(node, language);
+    if (call) {
+      if (/^assume/.test(call.name)) facts.skips.push(`Assumptions.${call.name}`);
+      const hasAssertRoot = call.chain.some(
+        (name2) => /^assert/.test(name2) || /^should[A-Z]/.test(name2)
+      );
+      const matcherContinuation = call.chain.slice(1).some((name2) => /^assert/.test(name2) || name2 === "assertThat");
+      if (hasAssertRoot || matcherContinuation) {
+        if (counted) facts.assertions += call.name === "assertAll" ? executables(call) : 1;
+        facts.patterns.push({
+          kind: swallowed ? "swallowed" : "asserted",
+          a: norm(call.node.text)
+        });
+        if (/^assert(?:Throws|Fails)/.test(call.name) || call.name === "shouldThrow")
+          facts.expectsPanic = true;
+        assertionFacts(call, language, facts.patterns);
+        for (const arg of call.args)
+          visit(arg, swallowed, call.name === "assertAll" ? false : counted);
+        return;
+      }
+      if (call.name === "runCatching") {
+        for (const arg of call.args) visit(arg, true, counted);
+        return;
+      }
+    }
+    for (const child of node.namedChildren) if (child) visit(child, swallowed, counted);
+  };
+  visit(body2, false, true);
+  return facts;
+}
+function executables(call) {
+  return call.args.filter(
+    (arg) => arg.type === "lambda_expression" || arg.type === "lambda_literal" || arg.type === "annotated_lambda" || arg.text.includes("->")
+  ).length;
+}
+function infixFacts(operator, left, right, out2) {
+  if (/^should(?:Be|Equal)$/.test(operator)) out2.push(eqFact(left, right));
+  else if (/^should(?:Contain|HaveItem|Include)/.test(operator)) out2.push(memberFact(left, right));
+  else if (/^shouldHaveSize$/.test(operator)) {
+    const n = numberOf(right);
+    if (n !== null) out2.push({ kind: "num", a: `len:${subject(left)}`, op: "==", n });
+  } else if (/^should(?:NotBe(?:Null|Empty)|BeTrue)$/.test(operator))
+    out2.push({ kind: "truthy", a: subject(left) });
+  else if (/^shouldBeWithin$/.test(operator)) {
+    const [value = "", tolerance2 = ""] = splitTopLevel(stripParens(right));
+    const amount = numberOf(tolerance2);
+    if (amount !== null) out2.push({ kind: "approx", a: left, b: value, tol: { abs: amount } });
+  }
+}
+function assertionFacts(call, language, out2) {
+  const name2 = call.name;
+  const args2 = call.args.map((arg) => norm(arg.text));
+  if (/^assert(?:Equals|Same|ArrayEquals|NotEquals)$/.test(name2)) {
+    let values = args2;
+    const last = numberOf(values.at(-1) ?? "");
+    if (values.length >= 3 && last !== null) {
+      out2.push({
+        kind: "approx",
+        a: values.at(-3) ?? "",
+        b: values.at(-2) ?? "",
+        tol: { delta: last }
+      });
+      values = values.slice(0, -1);
+    } else if (values.length >= 3 && isStringLiteral(values.at(-1) ?? "")) {
+      values = values.slice(0, -1);
+    } else if (values.length >= 3 && isStringLiteral(values[0] ?? "")) {
+      values = values.slice(1);
+    }
+    const [first, second] = values;
+    if (first === void 0 || second === void 0) return;
+    if (name2 === "assertNotEquals") {
+      for (const [actual, expected] of [
+        [first, second],
+        [second, first]
+      ]) {
+        const n = numberOf(expected);
+        if (n !== null) out2.push({ kind: "num", a: subject(actual), op: "!=", n });
+      }
+      return;
+    }
+    out2.push(eqFact(first, second));
+    for (const [actual, expected] of [
+      [first, second],
+      [second, first]
+    ]) {
+      const n = numberOf(expected);
+      if (n !== null) out2.push({ kind: "num", a: subject(actual), op: "==", n });
+    }
+    return;
+  }
+  if (/^assert(?:True|False)$/.test(name2)) {
+    if (args2[0] !== void 0) conditionFacts(args2[0], out2);
+    return;
+  }
+  if (/^assert(?:NotNull|Null|NotEmpty|Empty|NotBlank|NotZero|Positive|Negative)$/.test(name2)) {
+    if (args2[0] !== void 0) out2.push({ kind: "truthy", a: subject(args2[0]) });
+    return;
+  }
+  if (name2 === "assertThat") {
+    const [value, matcher2] = args2;
+    if (value !== void 0 && matcher2 !== void 0) matcherFacts(value, matcher2, out2);
+    return;
+  }
+  const subjectArg = assertThatSubject(call, language);
+  if (subjectArg === null) return;
+  let matcher = call;
+  while (matcher) {
+    const matcherArgs = matcher.args.map((arg) => norm(arg.text)).join(", ");
+    matcherFacts(subjectArg, `${matcher.name}(${matcherArgs})`, out2);
+    matcher = matcher.receiver ? callOf(matcher.receiver, language) : null;
+    if (matcher?.name === "assertThat") break;
+  }
+}
+function assertThatSubject(call, language) {
+  let current = call.receiver;
+  while (current) {
+    const inner = callOf(current, language);
+    if (!inner) return null;
+    if (inner.name === "assertThat") return inner.args[0] ? norm(inner.args[0].text) : null;
+    current = inner.receiver;
+  }
+  return null;
+}
+function matcherFacts(subjectText, matcherText, out2) {
+  const match = /^([\w.$]+)\s*\(([\s\S]*)\)$/.exec(norm(matcherText));
+  const name2 = (match?.[1] ?? norm(matcherText).split("(")[0] ?? "").split(".").at(-1) ?? "";
+  const args2 = match ? splitTopLevel(match[2] ?? "") : [];
+  const [first, second] = args2;
+  if (name2 === "is" || name2 === "not") {
+    if (first !== void 0) matcherFacts(subjectText, first, out2);
+    return;
+  }
+  if (/^(?:equalTo|isEqualTo|isSameAs|isEqual|equalToObject)$/.test(name2) && first !== void 0)
+    out2.push(eqFact(subjectText, first));
+  else if (/^(?:hasSize|hasLength)$/.test(name2)) {
+    const n = numberOf(first ?? "");
+    if (n !== null) out2.push({ kind: "num", a: `len:${subjectText}`, op: "==", n });
+  } else if (/^(?:greaterThan|isGreaterThan)$/.test(name2)) {
+    const n = numberOf(first ?? "");
+    if (n !== null) out2.push({ kind: "num", a: subjectText, op: ">", n });
+  } else if (/^(?:lessThan|isLessThan)$/.test(name2)) {
+    const n = numberOf(first ?? "");
+    if (n !== null) out2.push({ kind: "num", a: subjectText, op: "<", n });
+  } else if (/^(?:isNotNull|notNullValue|isNotEmpty|notEmpty|isTrue)$/.test(name2))
+    out2.push({ kind: "truthy", a: subjectText });
+  else if (/^(?:isCloseTo|closeTo)$/.test(name2) && first !== void 0) {
+    const amount = tolerance(second ?? "");
+    if (amount !== null)
+      out2.push({ kind: "approx", a: subjectText, b: first, tol: { abs: amount } });
+  } else if (/^(?:contains|containsString|hasItem|hasItems)$/.test(name2)) {
+    for (const arg of args2) out2.push(memberFact(subjectText, arg));
+  } else if (/^contains(?:Exactly|ExactlyInAnyOrder)/.test(name2)) {
+    for (const arg of args2) out2.push(memberFact(subjectText, arg, "subset"));
+  } else if (/^(?:startsWith|endsWith)$/.test(name2) && first !== void 0) {
+    out2.push(memberFact(subjectText, first));
+  }
+}
+function tolerance(text) {
+  const direct = numberOf(text);
+  if (direct !== null) return direct;
+  const within = /^within\(([\s\S]*)\)$/.exec(norm(text));
+  return within?.[1] !== void 0 ? numberOf(within[1]) : null;
+}
+function conditionFacts(text, out2) {
+  const value = norm(text);
+  const negated = /^!(.+)\.isEmpty\(\)$/s.exec(value);
+  if (negated?.[1]) {
+    out2.push({ kind: "truthy", a: `len:${subject(negated[1])}` });
+    return;
+  }
+  const empty = /^(.+)\.isEmpty\(\)$/s.exec(value);
+  if (empty?.[1]) {
+    out2.push({ kind: "num", a: `len:${subject(empty[1])}`, op: "==", n: 0 });
+    return;
+  }
+  const notEmpty = /^(.+)\.isNotEmpty\(\)$/s.exec(value);
+  if (notEmpty?.[1]) {
+    out2.push({ kind: "truthy", a: `len:${subject(notEmpty[1])}` });
+    return;
+  }
+  const contains = /^(.+)\.contains\((.*)\)$/s.exec(value);
+  if (contains?.[1] && contains[2] !== void 0 && balanced(contains[1]) && balanced(contains[2])) {
+    out2.push(memberFact(contains[1], contains[2]));
+    return;
+  }
+  const comparison = topLevelComparison(value);
+  if (comparison) {
+    comparisonFacts(comparison, out2);
+    return;
+  }
+  out2.push({ kind: "truthy", a: subject(value) });
+}
+function comparisonFacts({ left, op, right }, out2) {
+  if (op === "==") {
+    out2.push(eqFact(left, right));
+  }
+  for (const [actual, expected, bound] of [
+    [left, right, op],
+    [right, left, FLIP[op]]
+  ]) {
+    const n = numberOf(expected);
+    if (n !== null) out2.push({ kind: "num", a: subject(actual), op: bound, n });
+  }
+}
+function topLevelComparison(text) {
+  let depth = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '"') {
+      index = skipString(text, index);
+      continue;
+    }
+    if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) depth--;
+    if (depth !== 0) continue;
+    const pair = text.slice(index, index + 2);
+    const op = ["==", "!=", ">=", "<="].find((candidate) => candidate === pair) ?? ((char === "<" || char === ">") && !["=", char].includes(text[index + 1] ?? "") && !["-", "=", char].includes(text[index - 1] ?? "") ? char : void 0);
+    if (!op) continue;
+    const left = text.slice(0, index);
+    const right = text.slice(index + op.length);
+    if (!left || !right) return null;
+    return { left, op, right };
+  }
+  return null;
+}
+function balanced(text) {
+  let depth = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '"') index = skipString(text, index);
+    else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char) && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+function skipString(text, start2) {
+  for (let index = start2 + 1; index < text.length; index++) {
+    if (text[index] === "\\") index++;
+    else if (text[index] === '"') return index;
+  }
+  return text.length;
+}
+function splitTopLevel(text) {
+  const parts2 = [];
+  let depth = 0;
+  let start2 = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '"') index = skipString(text, index);
+    else if (char === "'" && /^'(?:[^'\\]|\\.[^']*)'/.test(text.slice(index)))
+      index = text.indexOf("'", index + 2);
+    else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) depth--;
+    else if (char === "," && depth === 0) {
+      parts2.push(text.slice(start2, index).trim());
+      start2 = index + 1;
+    }
+  }
+  const last = text.slice(start2).trim();
+  if (last) parts2.push(last);
+  return parts2;
+}
+function stripParens(text) {
+  const value = text.trim();
+  return value.startsWith("(") && value.endsWith(")") && balanced(value.slice(1, -1)) ? value.slice(1, -1) : value;
+}
+function unquote(text) {
+  const value = text.trim();
+  if (value.startsWith('"""') && value.endsWith('"""') && value.length >= 6)
+    return value.slice(3, -3);
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value.slice(1, -1);
+    }
+  }
+  if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) return value.slice(1, -1);
+  return value;
+}
+function isStringLiteral(text) {
+  return /^"(?:[^"\\]|\\.)*"$/.test(text.trim());
+}
+function norm(text) {
+  let result = "";
+  let pending = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '"') {
+      const end = skipString(text, index);
+      if (pending && /\w$/.test(result)) result += " ";
+      pending = false;
+      result += text.slice(index, end + 1);
+      index = end;
+    } else if (/\s/.test(char)) {
+      pending = true;
+    } else {
+      if (pending && /\w$/.test(result) && /\w/.test(char)) result += " ";
+      pending = false;
+      result += char;
+    }
+  }
+  return result;
+}
+function subject(text) {
+  const value = norm(text);
+  const length = /^(.+)\.(?:size\(\)|length\(\)|length|size)$/.exec(value);
+  return length?.[1] && balanced(length[1]) ? `len:${length[1]}` : value;
+}
+function numberOf(text) {
+  const value = norm(text).replace(/_/g, "");
+  const hex = /^(-?)0[xX]([0-9a-fA-F]+)[lL]?$/.exec(value);
+  if (hex?.[2]) return Number(`${hex[1] ?? ""}${Number.parseInt(hex[2], 16)}`);
+  const match = /^(-?)(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:[fFdDlL])?$/.exec(value);
+  if (!match) return null;
+  const number = Number(`${match[1]}${match[2]}`);
+  return Number.isFinite(number) ? number : null;
+}
+function constant(text) {
+  const value = norm(text);
+  return numberOf(value) !== null || /^(?:true|false|null|"(?:[^"\\]|\\.)*")$/.test(value) || /^[A-Z][A-Z0-9_]*$/.test(value) || /^(?:\w+\.)+[A-Z][A-Z0-9_]*$/.test(value);
+}
+function literal(text) {
+  const value = norm(text);
+  if (isStringLiteral(value)) return { text: unquote(value) };
+  const list = /^(?:(?:java|kotlin)\.util\.(?:List|Set|Arrays)\.(?:of|asList)|\w*(?:listOf|setOf|arrayOf|mutableListOf|mutableSetOf))\((.*)\)$/s.exec(
+    value
+  );
+  if (list) return { elems: splitTopLevel(list[1] ?? "").map(norm) };
+  const array = /^(?:new\s+[\w$<>,[\]. ]+\s*)?[[{](.*)[\]}]$/s.exec(value);
+  if (array) return { elems: splitTopLevel(array[1] ?? "").map(norm) };
+  const enumConstant = /^(?:\w+\.)+([A-Z][A-Z0-9_]*)$/.exec(value);
+  if (enumConstant?.[1]) return { elems: [enumConstant[1]] };
+  return void 0;
+}
+function eqFact(a, b) {
+  const aLit = literal(a);
+  const bLit = literal(b);
+  return {
+    kind: "eq",
+    a,
+    b,
+    aConst: constant(a),
+    bConst: constant(b),
+    ...aLit ? { aLit } : {},
+    ...bLit ? { bLit } : {}
+  };
+}
+function memberFact(container, item, mode = "element") {
+  const aLit = literal(container);
+  const bLit = literal(item);
+  return {
+    kind: "member",
+    a: norm(container),
+    b: norm(item),
+    mode,
+    ...aLit ? { aLit } : {},
+    ...bLit ? { bLit } : {}
+  };
+}
+function paramsOf(annotations) {
+  const groups = [];
+  for (const annotation of annotations) {
+    const name2 = annotation.name;
+    if (name2 === "CsvSource") {
+      const rows = csvRows(annotation.node).map((row) => ({ key: row, skips: [] }));
+      groups.push({ group: name2, rows: rows.length ? rows : null });
+    } else if (name2 === "ValueSource") {
+      const rows = arrayElements(annotation.node).map((row) => ({ key: row, skips: [] }));
+      groups.push({ group: name2, rows: rows.length ? rows : null });
+    } else if (name2 === "EnumSource") {
+      const rows = pairElements(annotation.node, "names").map((row) => ({ key: row, skips: [] }));
+      groups.push({ group: name2, rows: rows.length ? rows : null });
+    } else if (name2 === "CsvFileSource" || name2 === "MethodSource" || name2 === "ArgumentsSource") {
+      groups.push({ group: name2, rows: null });
+    }
+  }
+  return groups;
+}
+function stringLiterals(node) {
+  const found = [];
+  const visit = (current) => {
+    if (current.type === "string_literal") {
+      found.push(unquote(current.text));
+      return;
+    }
+    for (const child of current.namedChildren) if (child) visit(child);
+  };
+  visit(node);
+  return found;
+}
+function csvRows(node) {
+  const rows = [];
+  const visit = (current) => {
+    if (current.type === "element_value_pair") {
+      const value = current.namedChildren[1];
+      if (current.namedChildren[0]?.text === "value" && value) visit(value);
+      return;
+    }
+    if (current.type === "value_argument") {
+      const children = current.namedChildren;
+      if (/^\s*value\s*=/.test(current.text)) visit(children[1] ?? current);
+      else if (!/^\s*\w+\s*=/.test(current.text)) visit(children[0] ?? current);
+      return;
+    }
+    if (current.type === "string_literal") {
+      rows.push(unquote(current.text));
+      return;
+    }
+    for (const child of current.namedChildren) if (child) visit(child);
+  };
+  visit(node);
+  return rows;
+}
+function arrayElements(node) {
+  const initializer = findDescendant(node, "element_value_array_initializer") ?? findDescendant(node, "collection_literal") ?? findDescendant(node, "array_literal");
+  if (!initializer) return [];
+  const inner = initializer.text.trim().slice(1, -1);
+  return splitTopLevel(inner).map(unquote);
+}
+function pairElements(node, key) {
+  const values = [];
+  const visit = (current) => {
+    if (current.type === "element_value_pair") {
+      if (current.namedChildren[0]?.text === key) {
+        const value = current.namedChildren[1];
+        if (value) values.push(...stringLiterals(value));
+      }
+      return;
+    }
+    if (current.type === "value_argument" && new RegExp(`^\\s*${key}\\s*=`).test(current.text)) {
+      values.push(...stringLiterals(current));
+      return;
+    }
+    for (const child of current.namedChildren) if (child) visit(child);
+  };
+  visit(node);
+  return values;
+}
+function hash(node) {
+  return createHash("sha256").update(node ? tokenText(node) : "").digest("hex").slice(0, 16);
+}
+function tokenText(node) {
+  if (COMMENT.has(node.type)) return "";
+  if (node.childCount === 0) return node.text;
+  return node.children.map((child) => child ? tokenText(child) : "").filter(Boolean).join(" ");
+}
+
+// ../cli/src/languages/rust/scan.ts
+import { createHash as createHash2 } from "node:crypto";
 var TEST_ATTRIBUTES = /* @__PURE__ */ new Set(["rstest", "test_case", "quickcheck", "wasm_bindgen_test"]);
 var ASSERTION = /^(?:debug_|prop_)?assert(?:_[a-z0-9_]+)?$/;
 var APPROX = /* @__PURE__ */ new Set(["assert_relative_eq", "assert_abs_diff_eq", "relative_eq", "abs_diff_eq"]);
 var TOLERANCE = { epsilon: "abs", max_relative: "rel" };
-var FLIP = {
+var FLIP2 = {
   "==": "==",
   "!=": "!=",
   ">": "<",
@@ -4041,30 +4978,30 @@ var WEAK_METHODS = /* @__PURE__ */ new Set(["unwrap", "expect", "unwrap_err", "e
 var VARIANTS = { is_ok: "Ok", is_err: "Err", is_some: "Some" };
 var COMMENTS = /* @__PURE__ */ new Set(["line_comment", "block_comment"]);
 var GENERATED_TEST = /# \[ (?:[A-Za-z_]\w* :: )*(?:test|rstest|test_case|quickcheck|wasm_bindgen_test)\b/;
-function scanRust(parser2, source) {
-  const tree = parser2.parse(source);
+function scanRust(parser, source) {
+  const tree = parser.parse(source);
   if (!tree) return "the Rust parser returned no tree";
   try {
     const root = tree.rootNode;
     if (root.hasError) {
-      const error = firstError(root);
+      const error = firstError2(root);
       return `Rust syntax error at line ${(error?.startPosition.row ?? 0) + 1}`;
     }
     const tests = [];
-    const failure = collect(parser2, root, [], [], tests);
+    const failure = collect(parser, root, [], [], tests);
     return failure ?? tests;
   } finally {
     tree.delete();
   }
 }
-function firstError(node) {
+function firstError2(node) {
   if (node.type === "ERROR" || node.isMissing) return node;
   for (const child of node.children) {
-    if (child && (child.hasError || child.isMissing)) return firstError(child) ?? child;
+    if (child && (child.hasError || child.isMissing)) return firstError2(child) ?? child;
   }
   return null;
 }
-function collect(parser2, container, modules, inherited, tests) {
+function collect(parser, container, modules, inherited, tests) {
   for (const item of container.namedChildren) {
     if (!item) continue;
     if (item.type === "mod_item") {
@@ -4073,19 +5010,19 @@ function collect(parser2, container, modules, inherited, tests) {
       if (!body2 && attributesOf(item).some((attribute) => attribute.path === "path"))
         return `module ${name2 ?? ""} is loaded from a #[path] location that cannot be analysed`;
       if (!body2 || !name2) continue;
-      const gates = attributesOf(item).filter((attribute) => attribute.name === "cfg" && norm(attribute.args ?? "") !== "(test)").map((attribute) => `#[cfg${attribute.args ?? ""}]`);
-      const failure = collect(parser2, body2, [...modules, name2], [...inherited, ...gates], tests);
+      const gates = attributesOf(item).filter((attribute) => attribute.name === "cfg" && norm2(attribute.args ?? "") !== "(test)").map((attribute) => `#[cfg${attribute.args ?? ""}]`);
+      const failure = collect(parser, body2, [...modules, name2], [...inherited, ...gates], tests);
       if (failure) return failure;
     } else if (item.type === "function_item") {
       const test = testFunction(item, modules, inherited);
       if (test) tests.push(test);
     } else if (item.type === "macro_definition") {
-      if (GENERATED_TEST.test(tokenText(item)))
+      if (GENERATED_TEST.test(tokenText2(item)))
         return `tests generated by macro_rules! ${item.childForFieldName("name")?.text ?? ""} cannot be analysed`;
     } else if (item.type === "macro_invocation") {
       const name2 = macroName(item);
       const body2 = item.namedChildren.find((child) => child?.type === "token_tree");
-      if (!body2 || !GENERATED_TEST.test(tokenText(body2))) continue;
+      if (!body2 || !GENERATED_TEST.test(tokenText2(body2))) continue;
       if (name2 !== "proptest") return `tests generated inside ${name2}! cannot be analysed`;
       const generated = proptests(body2, modules, inherited);
       if (typeof generated === "string") return generated;
@@ -4103,8 +5040,8 @@ function attributesOf(item) {
     const path = attribute?.namedChildren[0];
     if (!attribute || !path) continue;
     attributes.unshift({
-      path: norm(path.text),
-      name: norm(path.text).split("::").at(-1) ?? "",
+      path: norm2(path.text),
+      name: norm2(path.text).split("::").at(-1) ?? "",
       args: attribute.childForFieldName("arguments")?.text ?? null
     });
   }
@@ -4125,21 +5062,21 @@ function testFunction(item, modules, inherited) {
   for (const attribute of attributes) {
     if (attribute.path === "case" || attribute.path.startsWith("case::")) {
       const label = attribute.path.slice("case::".length);
-      cases.push({ key: label || norm(attribute.args ?? ""), skips: [] });
+      cases.push({ key: label || norm2(attribute.args ?? ""), skips: [] });
     } else if (attribute.name === "test_case") {
       const [args2 = "", name2] = (attribute.args ?? "").slice(1, -1).split(/;(?=\s*"[^"]*"\s*$)/);
       rows.push({
-        key: name2 ? JSON.parse(name2.trim()) : norm(args2.replace(/=>.*$/s, "")),
+        key: name2 ? JSON.parse(name2.trim()) : norm2(args2.replace(/=>.*$/s, "")),
         skips: []
       });
     }
   }
   if (firstIsReturn(body2)) skips.push("an early return");
-  const facts = bodyFacts(body2);
+  const facts = bodyFacts2(body2);
   return {
     name: [...modules, nameNode.text].join("::"),
     line: nameNode.startPosition.row + 1,
-    hash: hash(body2),
+    hash: hash2(body2),
     assertions: facts.assertions,
     skips,
     expectsPanic: attributes.some((attribute) => attribute.name === "should_panic"),
@@ -4154,8 +5091,8 @@ function skipsOf(attributes) {
   const skips = [];
   for (const attribute of attributes) {
     if (attribute.name === "ignore") skips.push("#[ignore]");
-    else if (attribute.name === "cfg" && norm(attribute.args ?? "") !== "(test)")
-      skips.push(`#[cfg${norm(attribute.args ?? "")}]`);
+    else if (attribute.name === "cfg" && norm2(attribute.args ?? "") !== "(test)")
+      skips.push(`#[cfg${norm2(attribute.args ?? "")}]`);
     else if (attribute.name === "cfg_attr" && splitArgs(attribute.args ?? "").slice(1).some((arg) => /^ignore\b/.test(arg)))
       skips.push("#[cfg_attr(\u2026, ignore)]");
   }
@@ -4190,7 +5127,7 @@ function proptests(body2, modules, inherited) {
       tests.push({
         name: [...modules, name2.text].join("::"),
         line: name2.startPosition.row + 1,
-        hash: hash(block),
+        hash: hash2(block),
         assertions: tokenAssertions(block),
         skips: [...inherited, ...skipsOf(attributes)],
         params: [],
@@ -4213,8 +5150,8 @@ function tokenAttribute(tree) {
   while (split < inner.length && (inner[split]?.type === "identifier" || inner[split]?.text === "::"))
     split++;
   const path = inner.slice(0, split).map((node) => node.text).join("");
-  const rest = inner.slice(split).map(tokenText).join(" ");
-  return { path, name: path.split("::").at(-1) ?? "", args: rest ? norm(rest) : null };
+  const rest = inner.slice(split).map(tokenText2).join(" ");
+  return { path, name: path.split("::").at(-1) ?? "", args: rest ? norm2(rest) : null };
 }
 function tokenAssertions(tree) {
   const items = liveChildren(tree);
@@ -4226,10 +5163,10 @@ function tokenAssertions(tree) {
   });
   return count;
 }
-function tokenText(node) {
+function tokenText2(node) {
   if (COMMENTS.has(node.type)) return "";
   if (node.childCount === 0) return node.text;
-  return liveChildren(node).map(tokenText).filter(Boolean).join(" ");
+  return liveChildren(node).map(tokenText2).filter(Boolean).join(" ");
 }
 function firstIsReturn(body2) {
   const first = body2.namedChildren.find(
@@ -4239,7 +5176,7 @@ function firstIsReturn(body2) {
   const expression = first.type === "expression_statement" ? first.namedChildren[0] : first;
   return expression?.type === "return_expression";
 }
-function bodyFacts(body2) {
+function bodyFacts2(body2) {
   const patterns = [];
   let assertions = 0;
   const visit = (node, swallowed) => {
@@ -4247,7 +5184,7 @@ function bodyFacts(body2) {
       const name2 = macroName(node);
       if (ASSERTION.test(name2) || APPROX.has(name2)) {
         assertions++;
-        patterns.push({ kind: swallowed ? "swallowed" : "asserted", a: norm(node.text) });
+        patterns.push({ kind: swallowed ? "swallowed" : "asserted", a: norm2(node.text) });
         patterns.push(...macroFacts(name2, node));
       }
       return;
@@ -4260,7 +5197,7 @@ function bodyFacts(body2) {
         const method = callee.childForFieldName("field")?.text ?? "";
         if (WEAK_METHODS.has(method)) assertions++;
       }
-      if (callee && /(?:^|::)catch_unwind$/.test(norm(callee.text))) inside = true;
+      if (callee && /(?:^|::)catch_unwind$/.test(norm2(callee.text))) inside = true;
     }
     for (const child of node.namedChildren) if (child) visit(child, inside);
   };
@@ -4268,7 +5205,7 @@ function bodyFacts(body2) {
   return { assertions, patterns };
 }
 function macroName(node) {
-  return norm(node.childForFieldName("macro")?.text ?? "").split("::").at(-1) ?? "";
+  return norm2(node.childForFieldName("macro")?.text ?? "").split("::").at(-1) ?? "";
 }
 function macroFacts(name2, node) {
   const tokens = node.namedChildren.find((child) => child?.type === "token_tree");
@@ -4283,36 +5220,36 @@ function macroFacts(name2, node) {
       [first, second],
       [second, first]
     ]) {
-      const value = numberOf(expected);
-      if (value !== null) facts.push({ kind: "num", a: subject(actual), op: "!=", n: value });
+      const value = numberOf2(expected);
+      if (value !== null) facts.push({ kind: "num", a: subject2(actual), op: "!=", n: value });
     }
     return facts;
   }
   if (base === "assert_matches" && second !== void 0)
-    return [{ kind: "member", a: norm(first), b: variant(second), mode: "element" }];
+    return [{ kind: "member", a: norm2(first), b: variant(second), mode: "element" }];
   if (APPROX.has(name2) && second !== void 0) {
     const tol = {};
     for (const arg of args2.slice(2)) {
       const [key = "", value = ""] = arg.split("=").map((part) => part.trim());
-      const amount = numberOf(value);
+      const amount = numberOf2(value);
       const kind = TOLERANCE[key];
       if (kind && amount !== null) tol[kind] = amount;
     }
-    return [{ kind: "approx", a: norm(first), b: norm(second), tol }];
+    return [{ kind: "approx", a: norm2(first), b: norm2(second), tol }];
   }
   if (base === "assert") return condition(first);
   return [];
 }
 function equality(first, second) {
-  const aLit = literal(first);
-  const bLit = literal(second);
+  const aLit = literal2(first);
+  const bLit = literal2(second);
   const facts = [
     {
       kind: "eq",
-      a: norm(first),
-      b: norm(second),
-      aConst: constant(first),
-      bConst: constant(second),
+      a: norm2(first),
+      b: norm2(second),
+      aConst: constant2(first),
+      bConst: constant2(second),
       ...aLit ? { aLit } : {},
       ...bLit ? { bLit } : {}
     }
@@ -4321,54 +5258,54 @@ function equality(first, second) {
     [first, second],
     [second, first]
   ]) {
-    const value = numberOf(expected);
-    if (value !== null) facts.push({ kind: "num", a: subject(actual), op: "==", n: value });
+    const value = numberOf2(expected);
+    if (value !== null) facts.push({ kind: "num", a: subject2(actual), op: "==", n: value });
   }
   return facts;
 }
 function condition(text) {
-  const expression = norm(text);
+  const expression = norm2(text);
   const negated = /^!(.+)\.is_empty\(\)$/.exec(expression);
-  if (negated?.[1] && balanced(negated[1])) return [{ kind: "truthy", a: `len:${negated[1]}` }];
+  if (negated?.[1] && balanced2(negated[1])) return [{ kind: "truthy", a: `len:${negated[1]}` }];
   const matches = /^matches!\((.*)\)$/s.exec(expression);
   if (matches?.[1] !== void 0) {
     const [value, pattern] = splitArgs(`(${matches[1]})`);
     if (value !== void 0 && pattern !== void 0)
-      return [{ kind: "member", a: norm(value), b: variant(pattern), mode: "element" }];
+      return [{ kind: "member", a: norm2(value), b: variant(pattern), mode: "element" }];
   }
   const method = /^(.+)\.(contains|is_ok|is_err|is_some)\((.*)\)$/s.exec(expression);
-  if (method?.[1] && balanced(method[1]) && balanced(method[3] ?? "")) {
+  if (method?.[1] && balanced2(method[1]) && balanced2(method[3] ?? "")) {
     const [, receiver, name2 = "", argument = ""] = method;
     if (name2 === "contains" && argument) {
       const item = argument.replace(/^&/, "");
-      const bLit = literal(item);
+      const bLit = literal2(item);
       return [{ kind: "member", a: receiver, b: item, mode: "element", ...bLit ? { bLit } : {} }];
     }
     if (VARIANTS[name2] && !argument)
       return [{ kind: "member", a: receiver, b: VARIANTS[name2], mode: "element" }];
   }
-  const comparison = topLevelComparison(expression);
+  const comparison = topLevelComparison2(expression);
   if (comparison) {
     const { left, op, right } = comparison;
     if (op === "==") return equality(left, right);
     const approx = /^\((.+)-(.+)\)\.abs\(\)$/s.exec(left);
-    const tolerance = numberOf(right);
-    if (approx?.[1] && approx[2] && (op === "<" || op === "<=") && tolerance !== null && balanced(approx[1]))
-      return [{ kind: "approx", a: approx[1], b: approx[2], tol: { abs: tolerance } }];
-    const rightValue = numberOf(right);
-    if (rightValue !== null) return [{ kind: "num", a: subject(left), op, n: rightValue }];
-    const leftValue = numberOf(left);
-    if (leftValue !== null) return [{ kind: "num", a: subject(right), op: FLIP[op], n: leftValue }];
+    const tolerance2 = numberOf2(right);
+    if (approx?.[1] && approx[2] && (op === "<" || op === "<=") && tolerance2 !== null && balanced2(approx[1]))
+      return [{ kind: "approx", a: approx[1], b: approx[2], tol: { abs: tolerance2 } }];
+    const rightValue = numberOf2(right);
+    if (rightValue !== null) return [{ kind: "num", a: subject2(left), op, n: rightValue }];
+    const leftValue = numberOf2(left);
+    if (leftValue !== null) return [{ kind: "num", a: subject2(right), op: FLIP2[op], n: leftValue }];
     return [];
   }
-  return [{ kind: "truthy", a: subject(expression) }];
+  return [{ kind: "truthy", a: subject2(expression) }];
 }
-function topLevelComparison(text) {
+function topLevelComparison2(text) {
   let depth = 0;
   for (let index = 0; index < text.length; index++) {
     const char = text[index];
     if (char === '"') {
-      index = skipString(text, index);
+      index = skipString2(text, index);
       continue;
     }
     if ("([{".includes(char)) depth++;
@@ -4386,17 +5323,17 @@ function topLevelComparison(text) {
   }
   return null;
 }
-function balanced(text) {
+function balanced2(text) {
   let depth = 0;
   for (let index = 0; index < text.length; index++) {
     const char = text[index];
-    if (char === '"') index = skipString(text, index);
+    if (char === '"') index = skipString2(text, index);
     else if ("([{".includes(char)) depth++;
     else if (")]}".includes(char) && --depth < 0) return false;
   }
   return depth === 0;
 }
-function skipString(text, start2) {
+function skipString2(text, start2) {
   for (let index = start2 + 1; index < text.length; index++) {
     if (text[index] === "\\") index++;
     else if (text[index] === '"') return index;
@@ -4410,7 +5347,7 @@ function splitArgs(tokens) {
   let start2 = 0;
   for (let index = 0; index < inner.length; index++) {
     const char = inner[index];
-    if (char === '"') index = skipString(inner, index);
+    if (char === '"') index = skipString2(inner, index);
     else if (char === "'" && /^'(?:[^'\\]|\\.[^']*)'/.test(inner.slice(index)))
       index = inner.indexOf("'", index + 2);
     else if ("([{".includes(char)) depth++;
@@ -4424,13 +5361,13 @@ function splitArgs(tokens) {
   if (last) args2.push(last);
   return args2;
 }
-function norm(text) {
+function norm2(text) {
   let result = "";
   let pending = false;
   for (let index = 0; index < text.length; index++) {
     const char = text[index];
     if (char === '"') {
-      const end = skipString(text, index);
+      const end = skipString2(text, index);
       if (pending && /\w$/.test(result)) result += " ";
       pending = false;
       result += text.slice(index, end + 1);
@@ -4445,34 +5382,34 @@ function norm(text) {
   }
   return result;
 }
-function subject(text) {
-  const value = norm(text);
+function subject2(text) {
+  const value = norm2(text);
   const length = /^(.+)\.len\(\)$/.exec(value);
-  return length?.[1] && balanced(length[1]) ? `len:${length[1]}` : value;
+  return length?.[1] && balanced2(length[1]) ? `len:${length[1]}` : value;
 }
-function numberOf(text) {
-  const value = norm(text).replace(/_/g, "");
+function numberOf2(text) {
+  const value = norm2(text).replace(/_/g, "");
   const match = /^(-?)(\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?:[iuf](?:8|16|32|64|128|size))?$/.exec(value);
   if (!match) return null;
   const number = Number(`${match[1]}${match[2]}`);
   return Number.isFinite(number) ? number : null;
 }
-function constant(text) {
-  const value = norm(text);
-  return numberOf(value) !== null || /^(?:true|false|None|b?"(?:[^"\\]|\\.)*"|b?'(?:[^'\\]|\\.)+')$/.test(value) || /^[A-Z][A-Z0-9_]*$/.test(value);
+function constant2(text) {
+  const value = norm2(text);
+  return numberOf2(value) !== null || /^(?:true|false|None|b?"(?:[^"\\]|\\.)*"|b?'(?:[^'\\]|\\.)+')$/.test(value) || /^[A-Z][A-Z0-9_]*$/.test(value);
 }
-function literal(text) {
-  const value = norm(text);
+function literal2(text) {
+  const value = norm2(text);
   const string = /^"((?:[^"\\]|\\.)*)"(?:\.to_string\(\)|\.to_owned\(\)|\.into\(\))?$/.exec(value);
   if (string) return { text: string[1] ?? "" };
   const list = /^(?:vec!)?\[(.*)\]$/s.exec(value);
-  if (list) return { elems: splitArgs(`[${list[1]}]`).map(norm) };
+  if (list) return { elems: splitArgs(`[${list[1]}]`).map(norm2) };
   const call = /^((?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Z][A-Za-z0-9_]*)[({]/.exec(value);
   if (call?.[1]) return { elems: [call[1]] };
   return void 0;
 }
 function variant(pattern) {
-  const value = norm(pattern);
+  const value = norm2(pattern);
   const head = /^((?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*)(?:([({])(.*)[)}])?$/s.exec(
     value
   );
@@ -4486,25 +5423,53 @@ function variant(pattern) {
   });
   return open ? head[1] : value;
 }
-function hash(node) {
-  return createHash("sha256").update(tokenText(node)).digest("hex").slice(0, 16);
+function hash2(node) {
+  return createHash2("sha256").update(tokenText2(node)).digest("hex").slice(0, 16);
 }
 
 // ../cli/src/languages/worker.ts
-var request = JSON.parse(readFileSync(0, "utf8"));
-var runtime = join(request.grammars, "web-tree-sitter.wasm");
-await Parser.init(existsSync(runtime) ? { locateFile: () => runtime } : void 0);
-var parser = new Parser();
-parser.setLanguage(
-  await Language.load(
-    new Uint8Array(readFileSync(join(request.grammars, "tree-sitter-rust.wasm")))
-  )
-);
-var results = request.files.map(({ source }) => {
-  try {
-    return scanRust(parser, source);
-  } catch (error) {
-    return `the Rust scanner failed: ${error.message}`;
-  }
-});
-process.stdout.write(JSON.stringify(results));
+var GRAMMARS = {
+  rust: "tree-sitter-rust.wasm",
+  java: "tree-sitter-java.wasm",
+  kotlin: "tree-sitter-kotlin.wasm"
+};
+var SCANNERS = {
+  rust: scanRust,
+  java: scanJava,
+  kotlin: scanKotlin
+};
+async function scanBatch(request, loadGrammar) {
+  const grammars = /* @__PURE__ */ new Map();
+  const grammar = (language) => {
+    const cached = grammars.get(language);
+    if (cached) return cached;
+    const loading = loadGrammar(language);
+    grammars.set(language, loading);
+    return loading;
+  };
+  return Promise.all(
+    request.files.map(async ({ source }) => {
+      try {
+        const parser = new Parser();
+        parser.setLanguage(await grammar(request.language));
+        return SCANNERS[request.language](parser, source);
+      } catch (error) {
+        return `the ${request.language} scanner failed: ${error.message}`;
+      }
+    })
+  );
+}
+async function main() {
+  const request = JSON.parse(readFileSync(0, "utf8"));
+  const runtime = join(request.grammars, "web-tree-sitter.wasm");
+  await Parser.init(existsSync(runtime) ? { locateFile: () => runtime } : void 0);
+  const results = await scanBatch(
+    request,
+    (language) => Language.load(new Uint8Array(readFileSync(join(request.grammars, GRAMMARS[language]))))
+  );
+  process.stdout.write(JSON.stringify(results));
+}
+if (process.argv[1] && basename(process.argv[1]) === "worker.js") await main();
+export {
+  scanBatch
+};

@@ -3957,7 +3957,8 @@ function runCensus(options2) {
     const before = file.oldPath ?? file.path;
     const baseConfig = isTestRunnerConfig(before);
     const headConfig = isTestRunnerConfig(file.path);
-    if (baseConfig || headConfig) configs.add(file.path);
+    if ((baseConfig || headConfig) && adapterRunnerConfigChanged(options2, file))
+      configs.add(file.path);
     if (embeddedRunnerConfigChanged(options2, file)) configs.add(file.path);
     const baseClass = options2.classifyBase(before);
     const headClass = options2.classifyHead(file.path);
@@ -4306,6 +4307,27 @@ function calibrateCensus(options2) {
 }
 function isEmbeddedMetadata(path4) {
   return ["package.json", "pyproject.toml", "tox.ini", "setup.cfg"].includes(posix2.basename(path4));
+}
+function adapterRunnerConfigChanged(options2, file) {
+  const beforePath = file.oldPath ?? file.path;
+  const adapters = ADAPTERS.filter(
+    (adapter) => adapter.isRunnerConfig(beforePath) || adapter.isRunnerConfig(file.path)
+  );
+  if (adapters.length === 0) return true;
+  return adapters.some((adapter) => {
+    if (!adapter.runnerConfigChanged) return true;
+    const before = file.status === "A" ? null : readRevision(options2, options2.base, beforePath);
+    const after = file.status === "D" ? null : options2.workingTree ? readFileSync10(join8(options2.root, file.path), "utf8") : readRevision(options2, options2.head, file.path);
+    return adapter.runnerConfigChanged(file.path, before, after);
+  });
+}
+function readRevision(options2, revision, path4) {
+  try {
+    return git(options2.root, ["show", `${revision}:${path4}`], options2.budget);
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw error;
+    return null;
+  }
 }
 function embeddedRunnerConfigChanged(options2, file) {
   const beforePath = file.oldPath ?? file.path;
