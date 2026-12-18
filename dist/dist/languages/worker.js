@@ -4286,18 +4286,23 @@ function collectKotest(container, className, scope, prefix, inheritedParams, tes
   for (const item of container.namedChildren) {
     if (!item || item.type !== "call_expression") continue;
     const calls = callChain(item);
-    const names = calls.map(callName);
-    const testName = names.find((name2) => KOTEST_TEST.test(name2));
-    const containerName = names.find((name2) => KOTEST_CONTAINER.test(name2));
-    const display = calls.map((call) => stringFrom(callArguments(call))).find((value) => value.length > 0) ?? "";
+    const innermost = [...calls].reverse();
+    const testCall = innermost.find((call) => KOTEST_TEST.test(callName(call)));
+    const containerCall = innermost.find((call) => KOTEST_CONTAINER.test(callName(call)));
+    const stringCall = calls.find((call) => call.namedChildren[0]?.type === "string_literal");
+    const nameCall = testCall ?? stringCall;
+    const display = nameCall ? testCall ? firstStringArgument(callArguments(testCall)) : unquote(nameCall.namedChildren[0]?.text ?? "") : "";
     const body2 = calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda") ?? null;
     const lambda = body2 ? findDescendant(body2, "lambda_literal") : null;
     const config = configState(
-      calls.filter((call) => callName(call) === "config").flatMap(callArguments).map((argument) => argument.text).join(", ")
+      calls.filter((call) => callName(call) === "config").flatMap(callArguments).filter(
+        (argument) => argument.type !== "annotated_lambda" && argument.type !== "lambda_literal"
+      ).map((argument) => argument.text)
     );
-    if (testName) {
+    if (nameCall) {
       if (!lambda) continue;
       const facts = bodyFacts("kotlin", lambda);
+      const testName = testCall ? callName(testCall) : "";
       const x = testName.startsWith("x") ? [`Kotest ${testName}`] : [];
       tests.push({
         name: `${className}#${[...prefix, display].filter(Boolean).join(" / ")}`,
@@ -4310,18 +4315,19 @@ function collectKotest(container, className, scope, prefix, inheritedParams, tes
         params: inheritedParams,
         patterns: facts.patterns
       });
-    } else if (containerName) {
+    } else if (containerCall) {
       if (!lambda) continue;
+      const containerName = callName(containerCall);
       const x = containerName.startsWith("x") ? [`Kotest ${containerName}`] : [];
       collectKotest(
         lambda,
         className,
         { ...scope, skips: dedupe([...scope.skips, ...x]) },
-        [...prefix, display],
+        [...prefix, firstStringArgument(callArguments(containerCall))],
         inheritedParams,
         tests
       );
-    } else if (names.includes("withData")) {
+    } else if (calls.some((call) => callName(call) === "withData")) {
       const inner = calls.flatMap(callArguments).find((argument) => argument.type === "annotated_lambda");
       const innerLambda = inner ? findDescendant(inner, "lambda_literal") : null;
       if (innerLambda)
@@ -4359,19 +4365,17 @@ function callArguments(node) {
   }
   return args2;
 }
-function stringFrom(args2) {
-  for (const arg of args2) {
-    if (arg.type === "annotated_lambda" || arg.type === "lambda_literal") continue;
-    const literal3 = arg.type === "string_literal" ? arg : findDescendant(arg, "string_literal");
-    if (literal3) return unquote(literal3.text);
-  }
-  return "";
+function firstStringArgument(args2) {
+  const first = args2[0];
+  if (!first) return "";
+  const value = first.type === "value_argument" ? first.namedChildren[0] ?? first : first;
+  return value.type === "string_literal" ? unquote(value.text) : "";
 }
-function configState(text) {
-  const normalized = norm(text);
-  const enabled = /enabled\s*=\s*([^,)\n]+)/.exec(normalized)?.[1]?.trim();
+function configState(args2) {
+  const named = args2.map((arg) => norm(arg));
+  const enabled = named.map((arg) => /^enabled\s*=\s*([\s\S]+)$/.exec(arg)?.[1]?.trim()).find((value) => value !== void 0);
   if (enabled === "false") return { skips: ["Kotest config(enabled = false)"], conditions: [] };
-  if (enabled !== void 0 && enabled !== "true" || /enabledIf\s*=/.test(normalized))
+  if (enabled !== void 0 && enabled !== "true" || named.some((arg) => /^enabledIf\s*=/.test(arg)))
     return { skips: [], conditions: ["Kotest config(enabled = \u2026)"] };
   return { skips: [], conditions: [] };
 }

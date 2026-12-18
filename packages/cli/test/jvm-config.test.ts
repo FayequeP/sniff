@@ -84,6 +84,18 @@ describe("JVM configuration findings", () => {
     ).toEqual(["test_config_changed:warning"]);
   });
 
+  it("recognises every Gradle Test block opener", () => {
+    for (const opener of ["tasks.withType<Test>().configureEach {", 'tasks.named("test") {']) {
+      const block = (value: string) => `${opener}\n  ignoreFailures = ${value}\n}\n`;
+      expect(rules(jvmConfigFindings("build.gradle.kts", block("false"), block("true")))).toEqual([
+        "test_config_changed:warning",
+      ]);
+      expect(
+        jvmAdapter.runnerConfigChanged?.("build.gradle.kts", block("false"), block("true")),
+      ).toBe(true);
+    }
+  });
+
   it("treats only test-setting changes as runner config changes", () => {
     const gradle = (dependency: string) => `dependencies {\n  ${dependency}\n}\n`;
     const changed = (before: string, after: string) =>

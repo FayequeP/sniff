@@ -97,6 +97,25 @@ describe("JVM test inventory", () => {
         (fact) => fact.name,
       ),
     ).toEqual(["T#x"]);
+    const helper = kotlinFacts(
+      `fun checkFlag(enabled: Boolean) = Unit\nclass T : FunSpec({\n  test("x").config(invocations = 2) {\n    checkFlag(enabled = false)\n    1 shouldBe 1\n  }\n})`,
+    )[0];
+    expect(helper?.skips).toEqual([]);
+    const tagged = (name: string) =>
+      `test("${name}").config(tags = setOf(NamedTag("slow"))) { 1 shouldBe 1 }`;
+    expect(
+      kotlinFacts(`class T : FunSpec({\n  ${tagged("a")}\n})`).map((fact) => fact.name),
+    ).toEqual(["T#a"]);
+    const two = `class T : FunSpec({\n  ${tagged("a")}\n  ${tagged("b")}\n})`;
+    const one = `class T : FunSpec({\n  ${tagged("a")}\n})`;
+    expect(
+      compareTestFacts("T.kt", scanKotlin(kotlin, two), scanKotlin(kotlin, one)).map(
+        (finding) => `${finding.rule}:${finding.test}`,
+      ),
+    ).toEqual(["test_deleted:T.kt::T#b"]);
+    expect(
+      kotlinFacts(`class S : StringSpec({\n  "x" { 1 shouldBe 1 }\n})`).map((fact) => fact.name),
+    ).toEqual(["S#x"]);
   });
 
   it("ignores helpers, lifecycle methods and non-test members", () => {

@@ -58,8 +58,20 @@ function mavenSettings(text: string | null): string {
   return JSON.stringify({ plugins, properties });
 }
 
-const GRADLE_TEST_BLOCK =
-  /^(?:test\s*\{|tasks\.test\s*\{|tasks\.withType<Test>\s*\{|withType\(Test\)\s*\{|testing\s*\{|pitest\s*\{)/;
+const GRADLE_TEST_BLOCK = new RegExp(
+  "^(?:" +
+    [
+      "test",
+      "tasks\\.test(?:\\.configure)?",
+      "tasks\\.withType\\s*<\\s*Test\\s*>\\s*(?:\\(\\s*\\))?(?:\\s*\\.\\s*configureEach)?",
+      "tasks\\.withType\\s*\\(\\s*Test(?:\\s*::\\s*class(?:\\.java)?)?\\s*\\)(?:\\s*\\.\\s*configureEach)?",
+      'tasks\\.named\\s*(?:<\\s*Test\\s*>\\s*)?\\(\\s*"test"\\s*\\)',
+      "withType\\s*\\(\\s*Test\\s*\\)",
+      "testing",
+      "pitest",
+    ].join("|") +
+    ")\\s*\\{",
+);
 
 const GRADLE_TEST_LINE =
   /^(?:exclude|include|ignoreFailures|retry|failFast|maxFailures|maxParallelForks|filter|useJUnitPlatform|useJUnit|useTestNG|junitXml|reports|excludeTestsMatching|excludeTags|includeTags|targetClasses|targetTests|systemProperty|environment)\b/;
