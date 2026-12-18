@@ -1,5 +1,5 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Language, Parser } from "web-tree-sitter";
@@ -11,7 +11,7 @@ import { scanWithGrammar } from "../src/languages/tree-sitter.js";
 import { adapterWeakening, compareTestFacts } from "../src/weakening/adapter.js";
 import { createRepo } from "./helpers/repo.js";
 
-const grammar = fileURLToPath(new URL("../grammars/tree-sitter-rust.wasm", import.meta.url));
+const grammar = fileURLToPath(new URL("../vendor/tree-sitter-rust-0.24.2.wasm", import.meta.url));
 let parser: Parser;
 
 beforeAll(async () => {
@@ -444,6 +444,22 @@ describe("Rust classification and configuration", () => {
   });
 });
 
+describe("Rust 2024 syntax", () => {
+  it("scans raw borrows and addr_of! without a syntax error", () => {
+    const facts = scanRust(
+      parser,
+      fn(
+        "let raw = 1; let x = 2; let y = 3; let z = 4;\n    some_call(&raw);\n    let p = &raw const x;\n    let q = &raw mut y;\n    let r = ptr::addr_of!(z);\n    assert!(p == &1 && q == &2 && r == &3);",
+      ),
+    );
+    expect(facts).toEqual([expect.objectContaining({ name: "it_works" })]);
+  });
+
+  // v0.24.2 still produces an ERROR for `fn f(x: Box<dyn 'a + Trait>)` (mp4-rs).
+  // Keep it visible until upstream fixes the grammar; never patch it by hand.
+  it.todo("scans a bounded dyn lifetime in a helper");
+});
+
 describe("out-of-process Rust scanner", () => {
   const worker = fileURLToPath(new URL("../dist/languages/worker.js", import.meta.url));
   it.skipIf(!existsSync(worker))("scans through the built worker and fails soft", () => {
@@ -482,12 +498,10 @@ describe("out-of-process Rust scanner", () => {
     }
   });
 
-  it("ships the vendored grammar byte-identical to tree-sitter-rust", () => {
-    const require = createRequire(import.meta.url);
-    const upstream = require.resolve("tree-sitter-rust/tree-sitter-rust.wasm", {
-      paths: [fileURLToPath(new URL("..", import.meta.url))],
-    });
-    expect(readFileSync(grammar).equals(readFileSync(upstream))).toBe(true);
+  it("ships the vendored grammar pinned by sha256", () => {
+    expect(createHash("sha256").update(readFileSync(grammar)).digest("hex")).toBe(
+      "158bd555055271ba754f52574fc12c8d5c6aa7316fefeddd3fa563297f50d5c8",
+    );
   });
 });
 

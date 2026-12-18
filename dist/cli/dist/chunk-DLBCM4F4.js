@@ -16,7 +16,7 @@ import {
 // ../cli/src/languages/tree-sitter.ts
 import { fileURLToPath } from "node:url";
 var WORKER = fileURLToPath(new URL("../../dist/languages/worker.js", import.meta.url));
-var GRAMMARS = fileURLToPath(new URL("../../grammars", import.meta.url));
+var GRAMMARS = fileURLToPath(new URL("../../vendor", import.meta.url));
 function scanWithGrammar(language, files, budget) {
   if (files.length === 0) return [];
   const failed = (reason) => files.map(() => `the ${language} scanner failed: ${reason}`);

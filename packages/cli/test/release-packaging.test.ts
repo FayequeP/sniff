@@ -54,8 +54,8 @@ it("packs the release CLI and its runtime helpers", () => {
       "py/sniff_mutmut.py",
       "py/sniff_pyscan.py",
       "dist/languages/worker.js",
-      "grammars/tree-sitter-rust.wasm",
-      "grammars/tree-sitter-rust.LICENSE",
+      "vendor/tree-sitter-rust-0.24.2.wasm",
+      "vendor/tree-sitter-rust.LICENSE",
     ]),
   );
 });

@@ -2,6 +2,7 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import "../../cli/dist/chunk-WX5NAWU6.js";
 
 // ../cli/src/languages/worker.ts
+import { createHash as createHash2 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -4553,16 +4554,28 @@ function hash(node) {
 }
 
 // ../cli/src/languages/worker.ts
+var GRAMMAR = "tree-sitter-rust-0.24.2.wasm";
+var GRAMMAR_SHA256 = "158bd555055271ba754f52574fc12c8d5c6aa7316fefeddd3fa563297f50d5c8";
 var request = JSON.parse(readFileSync(0, "utf8"));
 var runtime = join(request.grammars, "web-tree-sitter.wasm");
 await Parser.init(existsSync(runtime) ? { locateFile: () => runtime } : void 0);
+var loaded = (() => {
+  try {
+    const bytes = new Uint8Array(readFileSync(join(request.grammars, GRAMMAR)));
+    const digest = createHash2("sha256").update(bytes).digest("hex");
+    if (digest === GRAMMAR_SHA256) return { bytes, reason: null };
+    return {
+      bytes: null,
+      reason: `${GRAMMAR} does not match its pinned sha256 (expected ${GRAMMAR_SHA256}, got ${digest})`
+    };
+  } catch (error) {
+    return { bytes: null, reason: `${GRAMMAR} could not be read: ${error.message}` };
+  }
+})();
 var parser = new Parser();
-parser.setLanguage(
-  await Language.load(
-    new Uint8Array(readFileSync(join(request.grammars, "tree-sitter-rust.wasm")))
-  )
-);
+if (loaded.bytes) parser.setLanguage(await Language.load(loaded.bytes));
 var results = request.files.map(({ source }) => {
+  if (!loaded.bytes) return `the Rust scanner failed: ${loaded.reason}`;
   try {
     return scanRust(parser, source);
   } catch (error) {

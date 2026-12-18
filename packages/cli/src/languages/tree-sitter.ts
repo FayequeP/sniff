@@ -3,7 +3,7 @@ import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../budget.js";
 import type { TestFacts } from "./types.js";
 
 const WORKER = fileURLToPath(new URL("../../dist/languages/worker.js", import.meta.url));
-const GRAMMARS = fileURLToPath(new URL("../../grammars", import.meta.url));
+const GRAMMARS = fileURLToPath(new URL("../../vendor", import.meta.url));
 
 export function scanWithGrammar(
   language: "rust",

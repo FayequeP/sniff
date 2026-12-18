@@ -27,9 +27,9 @@ const wrapper = await build({
   external: ["./action.js", "./comment.js", "./deletions.js", "./gate.js"],
 });
 cpSync(`${cli}/census`, `${dist}/census`, { recursive: true });
-cpSync(`${cli}/grammars`, `${dist}/grammars`, { recursive: true });
+cpSync(`${cli}/vendor`, `${dist}/vendor`, { recursive: true });
 writeFileSync(
-  `${dist}/grammars/web-tree-sitter.wasm`,
+  `${dist}/vendor/web-tree-sitter.wasm`,
   readFileSync(
     createRequire(`${cli}/package.json`).resolve("web-tree-sitter/web-tree-sitter.wasm"),
   ),
