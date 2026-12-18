@@ -2,4 +2,5 @@ packages:
   - packages/*
 allowBuilds:
   esbuild: false
+  tree-sitter-php: false
   tree-sitter-rust: false
