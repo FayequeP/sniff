@@ -4025,7 +4025,6 @@ var Query = class {
 
 // ../cli/src/languages/php/scan.ts
 import { createHash } from "node:crypto";
-var PINNED_PHP = "8.5";
 var COMMENTS = /* @__PURE__ */ new Set(["comment"]);
 function scanPhp(parser2, source) {
   const tree = parser2.parse(source);
@@ -4103,9 +4102,9 @@ function phpunitTest(method, classAttributes, classDoc) {
   const facts = bodyFacts(body2);
   const skips = [
     ...facts.skips,
-    ...gateSkips(attributes),
+    ...gateSkips(attributes, void 0),
     ...docGateSkips(`${classDoc}
-${docCommentOf(method)}`)
+${docCommentOf(method)}`, void 0)
   ];
   return {
     name: name2,
@@ -4178,8 +4177,8 @@ function skipRequested(args2) {
   return booleanValue(first) === true;
 }
 function booleanValue(node) {
-  if (!node || node.type !== "boolean") return null;
-  return node.text === "true";
+  if (node?.type !== "boolean") return null;
+  return node.text.toLowerCase() === "true";
 }
 function bodyFacts(body2) {
   const facts = { assertions: 0, patterns: [], skips: [], expectsPanic: false };
@@ -4424,18 +4423,19 @@ function attributesOf(node) {
   }
   return attributes;
 }
-function gateSkips(attributes) {
+function gateSkips(attributes, phpVersion) {
   const skips = [];
   for (const attribute of attributes) {
     if (attribute.name !== "RequiresPhp") continue;
     const constraint = stringValue(attribute.args[0]);
-    if (constraint !== null && constraintHolds(constraint, PINNED_PHP) === false)
+    if (constraint !== null && constraintHolds(constraint, phpVersion) === false)
       skips.push(`#[${attribute.text}]`);
   }
   return skips;
 }
-function constraintHolds(constraint, version) {
-  const bounds = versionBounds(version);
+function constraintHolds(constraint, phpVersion) {
+  if (phpVersion === void 0) return null;
+  const bounds = versionBounds(phpVersion);
   let result = true;
   for (const part of constraint.split(",").map((part2) => part2.trim())) {
     const match = /^(>=|<=|>|<|==|=|!=)?\s*v?(\d+(?:\.\d+){0,2})$/.exec(part);
@@ -4469,10 +4469,10 @@ function boundHolds(op, target, { low, high }) {
     case "==":
     case "=":
       if (high === null) return min === 0;
-      return min < 0 || max >= 0 ? false : null;
+      return min > 0 || max <= 0 ? false : null;
     case "!=":
       if (high === null) return min !== 0;
-      return min < 0 || max >= 0 ? true : null;
+      return min > 0 || max <= 0 ? true : null;
   }
   return null;
 }
@@ -4491,11 +4491,11 @@ function docCommentOf(node) {
   }
   return parts2.join("\n");
 }
-function docGateSkips(comment) {
+function docGateSkips(comment, phpVersion) {
   const skips = [];
   for (const match of comment.matchAll(/@requires\s+PHP\s+([^\n*]+)/g)) {
     const constraint = (match[1] ?? "").trim();
-    if (constraint && constraintHolds(constraint, PINNED_PHP) === false)
+    if (constraint && constraintHolds(constraint, phpVersion) === false)
       skips.push(`@requires PHP ${constraint}`);
   }
   return skips;

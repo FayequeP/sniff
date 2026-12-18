@@ -3,7 +3,6 @@ import type { Node, Parser } from "web-tree-sitter";
 import type { Literal, LooseningFact } from "../../weakening/loosening.js";
 import type { TestFacts } from "../types.js";
 
-const PINNED_PHP = "8.5";
 const COMMENTS = new Set(["comment"]);
 
 interface Attribute {
@@ -104,8 +103,8 @@ function phpunitTest(
   const facts = bodyFacts(body);
   const skips = [
     ...facts.skips,
-    ...gateSkips(attributes),
-    ...docGateSkips(`${classDoc}\n${docCommentOf(method)}`),
+    ...gateSkips(attributes, undefined),
+    ...docGateSkips(`${classDoc}\n${docCommentOf(method)}`, undefined),
   ];
   return {
     name,
@@ -189,8 +188,8 @@ function skipRequested(args: Node[]): boolean {
 }
 
 function booleanValue(node: Node | undefined): boolean | null {
-  if (!node || node.type !== "boolean") return null;
-  return node.text === "true";
+  if (node?.type !== "boolean") return null;
+  return node.text.toLowerCase() === "true";
 }
 
 function bodyFacts(body: Node): Facts {
@@ -451,19 +450,23 @@ function attributesOf(node: Node): Attribute[] {
   return attributes;
 }
 
-function gateSkips(attributes: Attribute[]): string[] {
+function gateSkips(attributes: Attribute[], phpVersion: string | undefined): string[] {
   const skips: string[] = [];
   for (const attribute of attributes) {
     if (attribute.name !== "RequiresPhp") continue;
     const constraint = stringValue(attribute.args[0]);
-    if (constraint !== null && constraintHolds(constraint, PINNED_PHP) === false)
+    if (constraint !== null && constraintHolds(constraint, phpVersion) === false)
       skips.push(`#[${attribute.text}]`);
   }
   return skips;
 }
 
-function constraintHolds(constraint: string, version: string): boolean | null {
-  const bounds = versionBounds(version);
+export function constraintHolds(
+  constraint: string,
+  phpVersion: string | undefined,
+): boolean | null {
+  if (phpVersion === undefined) return null;
+  const bounds = versionBounds(phpVersion);
   let result: boolean | null = true;
   for (const part of constraint.split(",").map((part) => part.trim())) {
     const match = /^(>=|<=|>|<|==|=|!=)?\s*v?(\d+(?:\.\d+){0,2})$/.exec(part);
@@ -504,10 +507,10 @@ function boundHolds(op: string, target: string, { low, high }: VersionBounds): b
     case "==":
     case "=":
       if (high === null) return min === 0;
-      return min < 0 || max >= 0 ? false : null;
+      return min > 0 || max <= 0 ? false : null;
     case "!=":
       if (high === null) return min !== 0;
-      return min < 0 || max >= 0 ? true : null;
+      return min > 0 || max <= 0 ? true : null;
   }
   return null;
 }
@@ -529,11 +532,11 @@ function docCommentOf(node: Node): string {
   return parts.join("\n");
 }
 
-function docGateSkips(comment: string): string[] {
+function docGateSkips(comment: string, phpVersion: string | undefined): string[] {
   const skips: string[] = [];
   for (const match of comment.matchAll(/@requires\s+PHP\s+([^\n*]+)/g)) {
     const constraint = (match[1] ?? "").trim();
-    if (constraint && constraintHolds(constraint, PINNED_PHP) === false)
+    if (constraint && constraintHolds(constraint, phpVersion) === false)
       skips.push(`@requires PHP ${constraint}`);
   }
   return skips;

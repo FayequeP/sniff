@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Language, Parser } from "web-tree-sitter";
-import { scanPhp } from "../src/languages/php/scan.js";
+import { constraintHolds, scanPhp } from "../src/languages/php/scan.js";
 import { scanWithGrammar } from "../src/languages/tree-sitter.js";
 import { compareTestFacts } from "../src/weakening/adapter.js";
 
@@ -121,6 +121,16 @@ test('c', function () { throw new Exception(); })->throwsIf(true, Exception::cla
 test('d', function () { throw new Exception(); })->throwsIf(false, Exception::class);`),
     );
     expect(tests.map(({ expectsPanic }) => expectsPanic)).toEqual([true, true, true, false]);
+  });
+
+  it("reads PHP boolean literals case-insensitively", () => {
+    expect(scan(php("test('a', function () {})->skip(TRUE);"))[0]?.skips).toEqual(["->skip()"]);
+    expect(scan(php("test('a', function () {})->skip(FALSE);"))[0]?.skips).toEqual([]);
+    expect(
+      scan(
+        php("test('a', function () { throw new Exception(); })->throwsIf(TRUE, Exception::class);"),
+      )[0]?.expectsPanic,
+    ).toBe(true);
   });
 
   it("only records a Pest skip when it is certain", () => {
@@ -356,7 +366,7 @@ describe("PHP data providers", () => {
 });
 
 describe("PHP gates", () => {
-  it("evaluates RequiresPhp three-valued against the pinned version", () => {
+  it("keeps RequiresPhp requirements eligible when the PHP version is unknown", () => {
     const tests = scan(
       php(`class GateTest extends TestCase
 {
@@ -377,9 +387,9 @@ describe("PHP gates", () => {
 }`),
     );
     const byName = new Map(tests.map(({ name, skips }) => [name, skips]));
-    expect(byName.get("testOld")).toEqual([`#[RequiresPhp('< 8.0')]`]);
+    expect(byName.get("testOld")).toEqual([]);
     expect(byName.get("testNew")).toEqual([]);
-    expect(byName.get("testFuture")).toEqual([`#[RequiresPhp('>= 9.0')]`]);
+    expect(byName.get("testFuture")).toEqual([]);
     expect(byName.get("testWindows")).toEqual([]);
     expect(byName.get("testLinux")).toEqual([]);
   });
@@ -405,7 +415,7 @@ describe("PHP gates", () => {
     expect(tests.map(({ skips }) => skips)).toEqual([[], [], [], []]);
   });
 
-  it("carries class requirements into every test method", () => {
+  it("keeps class requirements eligible without a PHP version", () => {
     const tests = scan(
       php(`#[RequiresPhp('>= 9.0')]
 class GateTest extends TestCase
@@ -416,13 +426,10 @@ class GateTest extends TestCase
     public function testAllowed(): void {}
 }`),
     );
-    expect(tests.map(({ skips }) => skips)).toEqual([
-      [`#[RequiresPhp('>= 9.0')]`],
-      [`#[RequiresPhp('>= 9.0')]`],
-    ]);
+    expect(tests.map(({ skips }) => skips)).toEqual([[], []]);
   });
 
-  it("carries class docblock requirements into every test method", () => {
+  it("keeps class docblock requirements eligible without a PHP version", () => {
     const tests = scan(
       php(`/** @requires PHP < 8.0 */
 class GateTest extends TestCase
@@ -430,7 +437,7 @@ class GateTest extends TestCase
     public function testOld(): void {}
 }`),
     );
-    expect(tests[0]?.skips).toEqual(["@requires PHP < 8.0"]);
+    expect(tests[0]?.skips).toEqual([]);
   });
 
   it("does not guess the runner OS from a requirement", () => {
@@ -445,6 +452,35 @@ class GateTest extends TestCase
 }`),
     );
     expect(tests.map(({ skips }) => skips)).toEqual([[], []]);
+  });
+
+  it("keeps RequiresPhp gates unknown without a known PHP version", () => {
+    const tests = scan(
+      php(`class GateTest extends TestCase
+{
+    #[RequiresPhp('< 8.4.0')]
+    public function testOlder(): void {}
+
+    #[RequiresPhp('>= 9.0')]
+    public function testFuture(): void {}
+
+    #[RequiresPhp('>= 8.5.1')]
+    public function testPatch(): void {}
+}`),
+    );
+    expect(tests.map(({ skips }) => skips)).toEqual([[], [], []]);
+  });
+
+  it.each([
+    ["8.5", "== 8.5.0", null],
+    ["8.5", ">= 9.0", false],
+    ["8.5", "< 8.0", false],
+    ["8.5", ">= 8.0", true],
+    ["8.5", "< 8.5.1", null],
+    ["8.5.3", "== 8.5.0", false],
+    ["8.5.3", "< 8.5.1", false],
+  ])("evaluates %s against %s as %s", (version, constraint, expected) => {
+    expect(constraintHolds(constraint, version)).toBe(expected);
   });
 
   it("treats patch-sensitive RequiresPhp bounds as unknown", () => {
