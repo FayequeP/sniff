@@ -7,8 +7,8 @@ import type { WeakeningFinding } from "../verdict.js";
 import type { LooseningFact } from "../weakening/loosening.js";
 import type { Workspace } from "../workspace.js";
 
-export type AdapterLanguage = "rust";
-export type AdapterRunner = "nextest";
+export type AdapterLanguage = "rust" | "ruby";
+export type AdapterRunner = "nextest" | "rspec";
 
 export interface TestFacts {
   name: string;
