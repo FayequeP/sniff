@@ -17,6 +17,7 @@ export interface TestFacts {
   assertions: number;
   skips: string[];
   expectsPanic?: boolean;
+  disabled?: boolean;
   params: { group: string; rows: { key: string; skips: string[] }[] | null }[];
   patterns: LooseningFact[];
 }
@@ -38,6 +39,7 @@ export interface LanguageAdapter {
   isRunnerConfig(path: string): boolean;
   findProject(at: Workspace, file: string): { cwd: string } | string;
   census(request: CensusRequest): CensusRun<AdapterRunner>;
+  sourceFindings?(path: string, base: string | null, head: string | null): WeakeningFinding[];
   scan(
     files: readonly { path: string; source: string }[],
     budget?: RunBudget,

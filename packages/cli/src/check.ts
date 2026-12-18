@@ -358,7 +358,11 @@ export function runCheck(options: CheckOptions): Verdict {
         isPythonConfig(file.path) ||
         (file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))),
     );
-    if ((mutate && sources.length > 0) || needsPythonWeakening) {
+    const mutable =
+      scripts.length > 0 ||
+      python.length > 0 ||
+      [...adapterSources.keys()].some((adapter) => adapter.mutate !== undefined);
+    if ((mutate && mutable) || needsPythonWeakening) {
       withWorkspace(
         diff.root,
         options.cwd,

@@ -85,8 +85,26 @@ export function adapterWeakening({
     }
     const baseAdapter = file.status === "A" ? undefined : adapterFor(before);
     const headAdapter = file.status === "D" ? undefined : adapterFor(file.path);
+    const add = (source: AdapterSource) => {
+      try {
+        findings.push(
+          ...(source.adapter.sourceFindings?.(source.path, source.base, source.head) ?? []),
+        );
+      } catch (error) {
+        if (error instanceof BudgetExceeded) throw error;
+        findings.push({
+          rule: "census_unverified",
+          severity: "warning",
+          file: source.path,
+          line: 1,
+          test: null,
+          detail: `the ${source.adapter.id} source checks for this file failed, so it was not verified`,
+        });
+      }
+      sources.push(source);
+    };
     if (baseAdapter && baseAdapter === headAdapter) {
-      sources.push({
+      add({
         adapter: baseAdapter,
         path: file.path,
         oldPath: file.oldPath,
@@ -98,7 +116,7 @@ export function adapterWeakening({
       continue;
     }
     if (baseAdapter)
-      sources.push({
+      add({
         adapter: baseAdapter,
         path: before,
         status: "D",
@@ -107,7 +125,7 @@ export function adapterWeakening({
         head: null,
       });
     if (headAdapter)
-      sources.push({
+      add({
         adapter: headAdapter,
         path: file.path,
         status: "A",

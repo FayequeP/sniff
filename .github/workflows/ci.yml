@@ -247,3 +247,51 @@ jobs:
     env:
       PYTHON_VERSION: "3.13"
     steps: *mutmut_steps
+
+  rust:
+    name: Rust census (${{ matrix.os }})
+    if: *run_full
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos]
+    runs-on:
+      - ${{ matrix.os == 'linux' && 'namespace-profile-sniff-linux;job.priority=1' || 'namespace-profile-sniff-macos;job.priority=1' }}
+      - nscloud-cache-allow-commit-from-main
+      - ${{ github.event_name == 'push' && 'nscloud-cache-allow-commit-from-default' || 'nscloud-cache-exp-do-not-commit' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *load_gate
+      - *gate
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: *run_tests
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: *run_tests
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        if: *run_tests
+        continue-on-error: true
+        with:
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        if: *run_tests
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        if: *run_tests
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: pnpm install --frozen-lockfile
+        if: *run_tests
+      - run: pnpm build
+        if: *run_tests
+      - name: Run the Rust census, scanner and adapter tests
+        if: *run_tests
+        env:
+          SNIFF_REQUIRE_RUST: "1"
+        run: pnpm exec vitest run packages/cli/test/rust-census.test.ts packages/cli/test/rust-census-unit.test.ts packages/cli/test/rust-scan.test.ts packages/cli/test/language-adapter.test.ts

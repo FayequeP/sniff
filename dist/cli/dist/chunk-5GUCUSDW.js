@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-XLDY4PE2.js";
+} from "./chunk-5P5ZDKK2.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -71,6 +71,7 @@ function matchCensus(base, head, files) {
     )
   );
   const destination = (file) => renamed.get(file) ?? file;
+  const renamedRow = (before, after) => adapterForRunner(before.runner) !== void 0 && before.runner === after.runner && before.file !== after.file && destination(before.file) === after.file && before.name === after.name;
   const old = new Set(base.tests);
   const current = new Set(head.tests);
   const pairs = [];
@@ -88,7 +89,7 @@ function matchCensus(base, head, files) {
     );
     for (const before of sorted) {
       const candidates = [...current].filter(
-        (test) => test.status === headStatus && identity(test) === identity(before) && sameRunner(test, before) && (test.file === destination(before.file) || baseCounts.get(key(before)) === 1 && headCounts.get(key(test)) === 1) && (!preserveCounts || before.assertions === null || test.assertions === null || test.assertions >= before.assertions)
+        (test) => test.status === headStatus && (identity(test) === identity(before) || renamedRow(before, test)) && sameRunner(test, before) && (test.file === destination(before.file) || baseCounts.get(key(before)) === 1 && headCounts.get(key(test)) === 1) && (!preserveCounts || before.assertions === null || test.assertions === null || test.assertions >= before.assertions)
       );
       candidates.sort((a, b) => {
         const counts = preserveCounts ? (a.assertions ?? 0) - (b.assertions ?? 0) : (b.assertions ?? 0) - (a.assertions ?? 0);
@@ -281,6 +282,18 @@ function compareCensus(base, head, files, losses = [], matches = matchCensus(bas
         `Previously passing test is ${after.status}.`
       );
     }
+  }
+  for (const [before, after] of matches.pairs) {
+    if (!before.claimants && !after.claimants) continue;
+    if (before.claimants?.join("\n") === after.claimants?.join("\n")) continue;
+    findings.push({
+      rule: "census_unverified",
+      severity: "warning",
+      file: after.file,
+      line: after.line ?? 1,
+      test: after.name,
+      detail: "Several test functions can generate this test row and one of them changed, so the row cannot be attributed reliably."
+    });
   }
   for (const { before, after } of ambiguous) {
     const file = after[0]?.file ?? destination(before[0]?.file ?? ".");
@@ -3935,7 +3948,10 @@ function wireRunner(runner) {
 function wireRun(run2) {
   return {
     ...run2,
-    tests: run2.tests.map(({ runner, ...test }) => ({ ...test, ...wireRunner(runner) })),
+    tests: run2.tests.map(({ runner, claimants: _, ...test }) => ({
+      ...test,
+      ...wireRunner(runner)
+    })),
     focused: run2.focused.map(({ runner, ...focus }) => ({ ...focus, ...wireRunner(runner) }))
   };
 }
@@ -3990,6 +4006,48 @@ function runCensus(options2) {
       }
     }
   }
+  const baseAdapterSources = /* @__PURE__ */ new Set();
+  const headAdapterSources = /* @__PURE__ */ new Set();
+  const sourceText = (revision, path4, live) => {
+    try {
+      return live ? readFileSync10(join8(options2.root, path4), "utf8") : git(options2.root, ["show", `${revision}:${path4}`], options2.budget);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      return "";
+    }
+  };
+  const selectAdapterSources = (revision, live, paths, classify2, into) => {
+    const byAdapter = /* @__PURE__ */ new Map();
+    for (const path4 of paths) {
+      const classification = classify2(path4);
+      const adapter = classification?.role === "source" ? adapterForLanguage(classification.language) : void 0;
+      if (adapter) byAdapter.set(adapter, [...byAdapter.get(adapter) ?? [], path4]);
+    }
+    for (const [adapter, files] of byAdapter) {
+      const scanned = adapter.scan(
+        files.map((path4) => ({ path: path4, source: sourceText(revision, path4, live) })),
+        options2.budget
+      );
+      files.forEach((path4, index) => {
+        const facts = scanned[index];
+        if (typeof facts === "string" || (facts?.length ?? 0) > 0) into.add(path4);
+      });
+    }
+  };
+  selectAdapterSources(
+    options2.base,
+    false,
+    options2.files.filter((file) => file.status !== "A").map((file) => file.oldPath ?? file.path),
+    options2.classifyBase,
+    baseAdapterSources
+  );
+  selectAdapterSources(
+    options2.head,
+    options2.workingTree,
+    options2.files.filter((file) => file.status !== "D").map((file) => file.path),
+    options2.classifyHead,
+    headAdapterSources
+  );
   baseCandidates.splice(
     0,
     baseCandidates.length,
@@ -4023,7 +4081,7 @@ function runCensus(options2) {
     )
   );
   options2.budget?.check();
-  if (baseFiles.size === 0 && headFiles.size === 0 && baseCandidates.length === 0 && headCandidates.length === 0 && baseMochaSources.length === 0 && headMochaSources.length === 0 && baseExplicitUnknown.size === 0 && headExplicitUnknown.size === 0 && configs.size === 0)
+  if (baseFiles.size === 0 && headFiles.size === 0 && baseCandidates.length === 0 && headCandidates.length === 0 && baseMochaSources.length === 0 && headMochaSources.length === 0 && baseExplicitUnknown.size === 0 && headExplicitUnknown.size === 0 && baseAdapterSources.size === 0 && headAdapterSources.size === 0 && configs.size === 0)
     return void 0;
   const withSnapshot = (head, workingTree, run2) => withCensusWorkspace(options2.root, options2.cwd, head, workingTree, run2, options2.budget);
   return withSnapshot(
@@ -4034,9 +4092,15 @@ function runCensus(options2) {
         const classification = options2.classifyHead(file2.path);
         return classification?.role === "source" && isScriptLanguage(classification.language) && strykerTargetPath(headAt.root, headAt.cwd, file2) !== void 0;
       });
+      const baseCensusFiles = /* @__PURE__ */ new Set([...baseFiles, ...baseAdapterSources]);
+      const headCensusFiles = /* @__PURE__ */ new Set([...headFiles, ...headAdapterSources]);
+      const changedPaths = [
+        ...new Set(options2.files.flatMap((file2) => [file2.oldPath ?? file2.path, file2.path]))
+      ];
       const baseSide = runSide(
         baseAt,
-        baseFiles,
+        baseCensusFiles,
+        changedPaths,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -4049,7 +4113,8 @@ function runCensus(options2) {
       );
       const headSide = runSide(
         headAt,
-        headFiles,
+        headCensusFiles,
+        changedPaths,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -4060,6 +4125,8 @@ function runCensus(options2) {
         options2.workingTree ? options2.root : void 0,
         options2.equivalence
       );
+      for (const file2 of baseCensusFiles) if (!baseAdapterSources.has(file2)) baseFiles.add(file2);
+      for (const file2 of headCensusFiles) if (!headAdapterSources.has(file2)) headFiles.add(file2);
       for (const file2 of baseSide.mochaFiles) baseFiles.add(file2);
       for (const file2 of headSide.mochaFiles) headFiles.add(file2);
       if (options2.mutation !== false) {
@@ -4160,8 +4227,8 @@ function runCensus(options2) {
       if (base.state === "ok" && head.state === "ok") {
         for (const changed of options2.files) {
           const before = changed.oldPath ?? changed.path;
-          const isBaseTest = baseFiles.has(before);
-          const isHeadTest = headFiles.has(changed.path);
+          const isBaseTest = baseFiles.has(before) || baseAdapterSources.has(before);
+          const isHeadTest = headFiles.has(changed.path) || headAdapterSources.has(changed.path);
           if (!isBaseTest && !isHeadTest) continue;
           const fixture = [before, changed.path].some(
             (path4) => path4.split("/").at(-1) === "conftest.py"
@@ -4465,7 +4532,7 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
     return files;
   }
 }
-function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaSources, mutationTargets, originRoot, budget, liveRoot, equivalence = "off") {
+function runSide(at, files, changedPaths, candidates, unsupported, explicitUnsupported, mochaSources, mutationTargets, originRoot, budget, liveRoot, equivalence = "off") {
   const result = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = /* @__PURE__ */ new Set();
   const runnerIdentity = /* @__PURE__ */ Object.create(null);
@@ -4678,7 +4745,13 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
   for (const entry of groups.values()) {
     const adapter = adapterForRunner(entry.runner);
     if (adapter) {
-      runAdapter(adapter, { root: at.root, cwd: entry.cwd, files: entry.files, budget });
+      runAdapter(adapter, {
+        root: at.root,
+        cwd: entry.cwd,
+        files: entry.files,
+        ...changedPaths.length ? { scopeFiles: changedPaths } : {},
+        budget
+      });
       continue;
     }
     const group = entry;
@@ -5464,8 +5537,26 @@ function adapterWeakening({
     }
     const baseAdapter = file.status === "A" ? void 0 : adapterFor(before);
     const headAdapter = file.status === "D" ? void 0 : adapterFor(file.path);
+    const add = (source) => {
+      try {
+        findings.push(
+          ...source.adapter.sourceFindings?.(source.path, source.base, source.head) ?? []
+        );
+      } catch (error) {
+        if (error instanceof BudgetExceeded) throw error;
+        findings.push({
+          rule: "census_unverified",
+          severity: "warning",
+          file: source.path,
+          line: 1,
+          test: null,
+          detail: `the ${source.adapter.id} source checks for this file failed, so it was not verified`
+        });
+      }
+      sources.push(source);
+    };
     if (baseAdapter && baseAdapter === headAdapter) {
-      sources.push({
+      add({
         adapter: baseAdapter,
         path: file.path,
         oldPath: file.oldPath,
@@ -5477,7 +5568,7 @@ function adapterWeakening({
       continue;
     }
     if (baseAdapter)
-      sources.push({
+      add({
         adapter: baseAdapter,
         path: before,
         status: "D",
@@ -5486,7 +5577,7 @@ function adapterWeakening({
         head: null
       });
     if (headAdapter)
-      sources.push({
+      add({
         adapter: headAdapter,
         path: file.path,
         status: "A",
@@ -5945,7 +6036,8 @@ function runCheck(options2) {
     const needsPythonWeakening = diff.files.some(
       (file) => file.path.endsWith(".py") || isPythonConfig(file.path) || file.oldPath && (file.oldPath.endsWith(".py") || isPythonConfig(file.oldPath))
     );
-    if (mutate && sources.length > 0 || needsPythonWeakening) {
+    const mutable = scripts.length > 0 || python.length > 0 || [...adapterSources.keys()].some((adapter) => adapter.mutate !== void 0);
+    if (mutate && mutable || needsPythonWeakening) {
       withWorkspace(
         diff.root,
         options2.cwd,

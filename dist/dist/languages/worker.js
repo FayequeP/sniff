@@ -2,6 +2,7 @@ import { createRequire as __createRequire } from "node:module"; const require = 
 import "../../cli/dist/chunk-WX5NAWU6.js";
 
 // ../cli/src/languages/worker.ts
+import { createHash as createHash2 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -4041,6 +4042,52 @@ var WEAK_METHODS = /* @__PURE__ */ new Set(["unwrap", "expect", "unwrap_err", "e
 var VARIANTS = { is_ok: "Ok", is_err: "Err", is_some: "Some" };
 var COMMENTS = /* @__PURE__ */ new Set(["line_comment", "block_comment"]);
 var GENERATED_TEST = /# \[ (?:[A-Za-z_]\w* :: )*(?:test|rstest|test_case|quickcheck|wasm_bindgen_test)\b/;
+var CFG_STEPS = 1e3;
+function cfgEnabled(args2) {
+  if (args2?.type !== "token_tree" || !args2.text.startsWith("(")) return null;
+  let steps = 0;
+  const list = (tree) => {
+    const items = liveChildren(tree).slice(1, -1);
+    const values = [];
+    let index = 0;
+    while (index < items.length) {
+      if (++steps > CFG_STEPS) return null;
+      const item = items[index];
+      const next = items[index + 1];
+      if (item?.type.endsWith("_literal")) {
+        values.push(null);
+        index += 1;
+      } else if (item?.type !== "identifier") {
+        return null;
+      } else if (next?.type === "token_tree" && next.text.startsWith("(")) {
+        const inner = list(next);
+        if (!inner) return null;
+        if (item.text === "not")
+          values.push(inner.length === 1 && inner[0] !== null ? !inner[0] : null);
+        else if (item.text === "all")
+          values.push(inner.includes(false) ? false : inner.includes(null) ? null : true);
+        else if (item.text === "any")
+          values.push(inner.includes(true) ? true : inner.includes(null) ? null : false);
+        else values.push(null);
+        index += 2;
+      } else if (next?.text === "=") {
+        values.push(null);
+        index += 3;
+      } else {
+        values.push(item.text === "test" ? true : null);
+        index += 1;
+      }
+      if (index < items.length) {
+        if (items[index]?.text !== ",") return null;
+        index++;
+      }
+    }
+    return values;
+  };
+  const top = list(args2);
+  return top?.length === 1 ? top[0] ?? null : null;
+}
+var disabledBy = (attributes) => attributes.some((attribute) => attribute.name === "cfg" && attribute.enabled === false);
 function scanRust(parser2, source) {
   const tree = parser2.parse(source);
   if (!tree) return "the Rust parser returned no tree";
@@ -4051,7 +4098,7 @@ function scanRust(parser2, source) {
       return `Rust syntax error at line ${(error?.startPosition.row ?? 0) + 1}`;
     }
     const tests = [];
-    const failure = collect(parser2, root, [], [], tests);
+    const failure = collect(parser2, root, [], [], tests, false);
     return failure ?? tests;
   } finally {
     tree.delete();
@@ -4064,7 +4111,7 @@ function firstError(node) {
   }
   return null;
 }
-function collect(parser2, container, modules, inherited, tests) {
+function collect(parser2, container, modules, inherited, tests, disabled) {
   for (const item of container.namedChildren) {
     if (!item) continue;
     if (item.type === "mod_item") {
@@ -4074,10 +4121,17 @@ function collect(parser2, container, modules, inherited, tests) {
         return `module ${name2 ?? ""} is loaded from a #[path] location that cannot be analysed`;
       if (!body2 || !name2) continue;
       const gates = attributesOf(item).filter((attribute) => attribute.name === "cfg" && norm(attribute.args ?? "") !== "(test)").map((attribute) => `#[cfg${attribute.args ?? ""}]`);
-      const failure = collect(parser2, body2, [...modules, name2], [...inherited, ...gates], tests);
+      const failure = collect(
+        parser2,
+        body2,
+        [...modules, name2],
+        [...inherited, ...gates],
+        tests,
+        disabled || disabledBy(attributesOf(item))
+      );
       if (failure) return failure;
     } else if (item.type === "function_item") {
-      const test = testFunction(item, modules, inherited);
+      const test = testFunction(item, modules, inherited, disabled);
       if (test) tests.push(test);
     } else if (item.type === "macro_definition") {
       if (GENERATED_TEST.test(tokenText(item)))
@@ -4087,7 +4141,7 @@ function collect(parser2, container, modules, inherited, tests) {
       const body2 = item.namedChildren.find((child) => child?.type === "token_tree");
       if (!body2 || !GENERATED_TEST.test(tokenText(body2))) continue;
       if (name2 !== "proptest") return `tests generated inside ${name2}! cannot be analysed`;
-      const generated = proptests(body2, modules, inherited);
+      const generated = proptests(body2, modules, inherited, disabled);
       if (typeof generated === "string") return generated;
       tests.push(...generated);
     }
@@ -4105,12 +4159,13 @@ function attributesOf(item) {
     attributes.unshift({
       path: norm(path.text),
       name: norm(path.text).split("::").at(-1) ?? "",
-      args: attribute.childForFieldName("arguments")?.text ?? null
+      args: attribute.childForFieldName("arguments")?.text ?? null,
+      enabled: norm(path.text).split("::").at(-1) === "cfg" ? cfgEnabled(attribute.childForFieldName("arguments")) : void 0
     });
   }
   return attributes;
 }
-function testFunction(item, modules, inherited) {
+function testFunction(item, modules, inherited, disabled) {
   const attributes = attributesOf(item);
   if (!attributes.some(
     (attribute) => attribute.name === "test" || TEST_ATTRIBUTES.has(attribute.name)
@@ -4143,6 +4198,7 @@ function testFunction(item, modules, inherited) {
     assertions: facts.assertions,
     skips,
     expectsPanic: attributes.some((attribute) => attribute.name === "should_panic"),
+    ...disabled || disabledBy(attributes) ? { disabled: true } : {},
     params: [
       ...cases.length ? [{ group: "case", rows: cases }] : [],
       ...rows.length ? [{ group: "test_case", rows }] : []
@@ -4161,7 +4217,7 @@ function skipsOf(attributes) {
   }
   return skips;
 }
-function proptests(body2, modules, inherited) {
+function proptests(body2, modules, inherited, disabled) {
   const tests = [];
   const items = liveChildren(body2).slice(1, -1);
   let attributes = [];
@@ -4193,6 +4249,7 @@ function proptests(body2, modules, inherited) {
         hash: hash(block),
         assertions: tokenAssertions(block),
         skips: [...inherited, ...skipsOf(attributes)],
+        ...disabled || disabledBy(attributes) ? { disabled: true } : {},
         params: [],
         patterns: []
       });
@@ -4214,7 +4271,13 @@ function tokenAttribute(tree) {
     split++;
   const path = inner.slice(0, split).map((node) => node.text).join("");
   const rest = inner.slice(split).map(tokenText).join(" ");
-  return { path, name: path.split("::").at(-1) ?? "", args: rest ? norm(rest) : null };
+  const name2 = path.split("::").at(-1) ?? "";
+  return {
+    path,
+    name: name2,
+    args: rest ? norm(rest) : null,
+    enabled: name2 === "cfg" && inner.length === split + 1 ? cfgEnabled(inner[split]) : void 0
+  };
 }
 function tokenAssertions(tree) {
   const items = liveChildren(tree);
@@ -4491,16 +4554,28 @@ function hash(node) {
 }
 
 // ../cli/src/languages/worker.ts
+var GRAMMAR = "tree-sitter-rust-0.24.2.wasm";
+var GRAMMAR_SHA256 = "158bd555055271ba754f52574fc12c8d5c6aa7316fefeddd3fa563297f50d5c8";
 var request = JSON.parse(readFileSync(0, "utf8"));
 var runtime = join(request.grammars, "web-tree-sitter.wasm");
 await Parser.init(existsSync(runtime) ? { locateFile: () => runtime } : void 0);
+var loaded = (() => {
+  try {
+    const bytes = new Uint8Array(readFileSync(join(request.grammars, GRAMMAR)));
+    const digest = createHash2("sha256").update(bytes).digest("hex");
+    if (digest === GRAMMAR_SHA256) return { bytes, reason: null };
+    return {
+      bytes: null,
+      reason: `${GRAMMAR} does not match its pinned sha256 (expected ${GRAMMAR_SHA256}, got ${digest})`
+    };
+  } catch (error) {
+    return { bytes: null, reason: `${GRAMMAR} could not be read: ${error.message}` };
+  }
+})();
 var parser = new Parser();
-parser.setLanguage(
-  await Language.load(
-    new Uint8Array(readFileSync(join(request.grammars, "tree-sitter-rust.wasm")))
-  )
-);
+if (loaded.bytes) parser.setLanguage(await Language.load(loaded.bytes));
 var results = request.files.map(({ source }) => {
+  if (!loaded.bytes) return `the Rust scanner failed: ${loaded.reason}`;
   try {
     return scanRust(parser, source);
   } catch (error) {

@@ -1,10 +1,9 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Language, Parser } from "web-tree-sitter";
 import { computeDiff } from "../src/diff.js";
-import { ADAPTERS } from "../src/languages/index.js";
 import { rustConfigFindings } from "../src/languages/rust/config.js";
 import { isRustTestPath, rustAdapter } from "../src/languages/rust/index.js";
 import { scanRust } from "../src/languages/rust/scan.js";
@@ -12,7 +11,7 @@ import { scanWithGrammar } from "../src/languages/tree-sitter.js";
 import { adapterWeakening, compareTestFacts } from "../src/weakening/adapter.js";
 import { createRepo } from "./helpers/repo.js";
 
-const grammar = fileURLToPath(new URL("../grammars/tree-sitter-rust.wasm", import.meta.url));
+const grammar = fileURLToPath(new URL("../vendor/tree-sitter-rust-0.24.2.wasm", import.meta.url));
 let parser: Parser;
 
 beforeAll(async () => {
@@ -445,6 +444,22 @@ describe("Rust classification and configuration", () => {
   });
 });
 
+describe("Rust 2024 syntax", () => {
+  it("scans raw borrows and addr_of! without a syntax error", () => {
+    const facts = scanRust(
+      parser,
+      fn(
+        "let raw = 1; let x = 2; let y = 3; let z = 4;\n    some_call(&raw);\n    let p = &raw const x;\n    let q = &raw mut y;\n    let r = ptr::addr_of!(z);\n    assert!(p == &1 && q == &2 && r == &3);",
+      ),
+    );
+    expect(facts).toEqual([expect.objectContaining({ name: "it_works" })]);
+  });
+
+  // v0.24.2 still produces an ERROR for `fn f(x: Box<dyn 'a + Trait>)` (mp4-rs).
+  // Keep it visible until upstream fixes the grammar; never patch it by hand.
+  it.todo("scans a bounded dyn lifetime in a helper");
+});
+
 describe("out-of-process Rust scanner", () => {
   const worker = fileURLToPath(new URL("../dist/languages/worker.js", import.meta.url));
   it.skipIf(!existsSync(worker))("scans through the built worker and fails soft", () => {
@@ -467,7 +482,6 @@ describe("out-of-process Rust scanner", () => {
       repo.write("tests/api.rs", fn("assert!(!v.is_empty());", "#[test]\n#[ignore]"));
       repo.write("Cargo.toml", '[package]\nname = "a"\n\n[lib]\ntest = false\n');
       const head = repo.commit("head");
-      ADAPTERS.push(rustAdapter);
       const result = adapterWeakening({
         root: repo.dir,
         base,
@@ -480,16 +494,95 @@ describe("out-of-process Rust scanner", () => {
         "test_skipped:tests/api.rs",
       ]);
     } finally {
-      ADAPTERS.length = 0;
       repo.cleanup();
     }
   });
 
-  it("ships the vendored grammar byte-identical to tree-sitter-rust", () => {
-    const require = createRequire(import.meta.url);
-    const upstream = require.resolve("tree-sitter-rust/tree-sitter-rust.wasm", {
-      paths: [fileURLToPath(new URL("..", import.meta.url))],
-    });
-    expect(readFileSync(grammar).equals(readFileSync(upstream))).toBe(true);
+  it("ships the vendored grammar pinned by sha256", () => {
+    expect(createHash("sha256").update(readFileSync(grammar)).digest("hex")).toBe(
+      "158bd555055271ba754f52574fc12c8d5c6aa7316fefeddd3fa563297f50d5c8",
+    );
+  });
+});
+
+describe("Rust cfg evaluation under a test build", () => {
+  const disabled = (source: string) => {
+    const facts = scanRust(parser, source);
+    if (typeof facts === "string") throw new Error(facts);
+    return facts.map((test) => `${test.name}:${test.disabled === true}`);
+  };
+
+  it.each([
+    ["#[cfg(windows)]", false],
+    ['#[cfg(target_os = "linux")]', false],
+    ["#[cfg(not(test))]", true],
+    ["#[cfg(any())]", true],
+    ["#[cfg(all())]", false],
+    ["#[cfg(any(windows, not(test)))]", false],
+    ["#[cfg(all(unix, not(test)))]", true],
+    ["#[cfg(all(test, /* native */ unix))]", false],
+    ["#[cfg(all(not(test), /* native */ unix))]", true],
+    ["#[cfg(all(\n    not(test), // native\n    unix,\n))]", true],
+    ["#[cfg(not(test, unix))]", false],
+    ["#[cfg(all(test unix))]", false],
+  ])("evaluates %s on a function", { timeout: 5_000 }, (gate, expected) => {
+    expect(disabled(fn("assert!(true);", `${gate}\n#[test]`))).toEqual([`it_works:${expected}`]);
+  });
+
+  it("applies three-valued logic to all, any and not", { timeout: 5_000 }, () => {
+    const leaf = { T: "test", F: "not(test)", U: "windows", L: "true", M: "false" } as const;
+    const table: [string, "T" | "F" | "U"][] = [
+      ["all(T, T)", "T"],
+      ["all(T, F)", "F"],
+      ["all(T, U)", "U"],
+      ["all(F, U)", "F"],
+      ["all(U, U)", "U"],
+      ["all(F, L)", "F"],
+      ["all(T, L)", "U"],
+      ["any(F, F)", "F"],
+      ["any(F, T)", "T"],
+      ["any(F, U)", "U"],
+      ["any(T, U)", "T"],
+      ["any(U, U)", "U"],
+      ["any(T, M)", "T"],
+      ["any(F, M)", "U"],
+      ["not(T)", "F"],
+      ["not(F)", "T"],
+      ["not(U)", "U"],
+      ["not(L)", "U"],
+      ["not(any(T, M))", "F"],
+      ["not(all(F, L))", "T"],
+      ["all()", "T"],
+      ["any()", "F"],
+    ];
+    for (const [shape, expected] of table) {
+      const gate = shape.replace(/[TFULM]/g, (key) => leaf[key as keyof typeof leaf]);
+      const negated = `not(${gate})`;
+      expect(disabled(fn("assert!(true);", `#[cfg(${gate})]\n#[test]`)), shape).toEqual([
+        `it_works:${expected === "F"}`,
+      ]);
+      expect(
+        disabled(fn("assert!(true);", `#[cfg(${negated})]\n#[test]`)),
+        `not(${shape})`,
+      ).toEqual([`it_works:${expected === "T"}`]);
+    }
+  });
+
+  it("evaluates a commented module gate and inherits it", { timeout: 5_000 }, () => {
+    const module = (gate: string) => `${gate}\nmod inner {\n${fn("assert!(true);")}}\n`;
+    expect(disabled(module("#[cfg(all(test, /* native */ unix))]"))).toEqual([
+      "inner::it_works:false",
+    ]);
+    expect(disabled(module("#[cfg(all(not(test), /* native */ unix))]"))).toEqual([
+      "inner::it_works:true",
+    ]);
+  });
+
+  it("evaluates gates on proptest! functions", { timeout: 5_000 }, () => {
+    expect(
+      disabled(
+        "proptest! {\n    #[cfg(not(test))]\n    #[test]\n    fn holds(n in 0u8..) { prop_assert!(n >= 0); }\n}\n",
+      ),
+    ).toEqual(["holds:true"]);
   });
 });

@@ -140,8 +140,10 @@ beforeEach(() => {
   mutate.mockReset();
 });
 
+const registered = [...ADAPTERS];
+
 afterEach(() => {
-  ADAPTERS.length = 0;
+  ADAPTERS.splice(0, ADAPTERS.length, ...registered);
   repo.cleanup();
 });
 
@@ -159,7 +161,7 @@ describe("language adapter seam", () => {
 
   describe("with a registered adapter", () => {
     beforeEach(() => {
-      ADAPTERS.push(fakeAdapter);
+      ADAPTERS.splice(0, ADAPTERS.length, fakeAdapter);
       repo.write(
         "tests/api.fk",
         fake({ name: "alpha", status: "passed" }, { name: "beta", status: "passed" }),
@@ -342,6 +344,33 @@ describe("language adapter seam", () => {
         }),
       );
       findings.mockRestore();
+    });
+
+    it("reports a throwing source hook as an unverified file", () => {
+      fakeAdapter.sourceFindings = () => {
+        throw new Error("source hook crashed");
+      };
+      mutate.mockReturnValue({
+        version: null,
+        counts: { killed: 0, survived: 0, noCoverage: 0, excluded: 0 },
+        mutants: [],
+        skipped: [],
+        error: null,
+      });
+      try {
+        repo.write("src/lib.fk", "1\n");
+        const verdict = check();
+        expect(verdict.weakening).toContainEqual(
+          expect.objectContaining({
+            rule: "census_unverified",
+            severity: "warning",
+            file: "src/lib.fk",
+          }),
+        );
+        expect(JSON.stringify(verdict)).not.toContain("source hook crashed");
+      } finally {
+        delete fakeAdapter.sourceFindings;
+      }
     });
 
     it("reports a throwing mutation engine as engine_failed and keeps budget errors", () => {
