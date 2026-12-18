@@ -25,6 +25,7 @@ vi.mock("../src/budget.js", async (importOriginal) => {
         const at = (path: string) => join(String(options.cwd), path);
         return reply(
           JSON.stringify({
+            workspace_root: String(options.cwd),
             packages: [
               {
                 name: "demo",

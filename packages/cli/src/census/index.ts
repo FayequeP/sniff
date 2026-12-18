@@ -326,10 +326,13 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
             });
       const baseCensusFiles = new Set([...baseFiles, ...baseAdapterSources]);
       const headCensusFiles = new Set([...headFiles, ...headAdapterSources]);
+      const changedPaths = [
+        ...new Set(options.files.flatMap((file) => [file.oldPath ?? file.path, file.path])),
+      ];
       const baseSide = runSide(
         baseAt,
         baseCensusFiles,
-        headCensusFiles,
+        changedPaths,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -343,7 +346,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       const headSide = runSide(
         headAt,
         headCensusFiles,
-        baseCensusFiles,
+        changedPaths,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -850,7 +853,7 @@ function needsDiscovery(
 function runSide(
   at: Workspace,
   files: Set<string>,
-  peerFiles: ReadonlySet<string>,
+  changedPaths: readonly string[],
   candidates: string[],
   unsupported: Set<string>,
   explicitUnsupported: Set<string>,
@@ -1095,15 +1098,11 @@ function runSide(
   for (const entry of groups.values()) {
     const adapter = adapterForRunner(entry.runner);
     if (adapter) {
-      const scope = [...peerFiles].filter((file) => {
-        const project = adapter.findProject(at, file);
-        return typeof project !== "string" && project?.cwd === entry.cwd;
-      });
       runAdapter(adapter, {
         root: at.root,
         cwd: entry.cwd,
         files: entry.files,
-        ...(scope.length ? { scopeFiles: scope } : {}),
+        ...(changedPaths.length ? { scopeFiles: changedPaths } : {}),
         budget,
       });
       continue;

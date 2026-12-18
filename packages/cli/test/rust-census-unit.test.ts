@@ -7,8 +7,8 @@ import {
   findRustProject,
   modulePath,
   nextestConfigRefusal,
-  owningPackages,
   parseJunit,
+  rustPackageScope,
   toolConfig,
 } from "../src/languages/rust/census.js";
 import { docTests, rustAdapter } from "../src/languages/rust/index.js";
@@ -106,7 +106,61 @@ describe("nextest configuration refusals", () => {
   });
 });
 
-describe("Rust package ownership", () => {
+describe("Rust package scope", () => {
+  const workspace = (root: string, ...packages: [string, string][]) => ({
+    workspace_root: root,
+    packages: packages.map(([name, path]) => ({ name, manifest_path: join(root, path) })),
+  });
+  const virtual = workspace("/repo", ["a", "crates/a/Cargo.toml"], ["b", "crates/b/Cargo.toml"]);
+  const rooted = workspace(
+    "/repo",
+    ["root", "Cargo.toml"],
+    ["a", "crates/a/Cargo.toml"],
+    ["b", "crates/b/Cargo.toml"],
+  );
+
+  it("takes only changed Rust paths, unioned over base and head", () => {
+    expect(
+      rustPackageScope(
+        ["crates/a/tests/a.rs", "crates/a/tests/old.rs", "crates/b/src/lib.rs"],
+        virtual,
+        "/repo",
+      ),
+    ).toEqual(new Set(["a", "b"]));
+    expect(
+      rustPackageScope(["crates/a/tests/x.rs", "crates/b/tests/x.rs"], virtual, "/repo"),
+    ).toEqual(new Set(["a", "b"]));
+  });
+
+  it("ignores non-Rust paths, so they add no package and never refuse", () => {
+    expect(rustPackageScope(["crates/a/tests/a.rs", "test_a.py"], virtual, "/repo")).toEqual(
+      new Set(["a"]),
+    );
+    expect(rustPackageScope(["crates/a/tests/a.rs", "a.test.js"], virtual, "/repo")).toEqual(
+      new Set(["a"]),
+    );
+    expect(rustPackageScope(["Cargo.toml", "Cargo.lock"], virtual, "/repo")).toEqual(new Set());
+  });
+
+  it("adds no root package for a non-Rust test beside a member change", () => {
+    expect(rustPackageScope(["crates/a/tests/a.rs", "test_a.py"], rooted, "/repo")).toEqual(
+      new Set(["a"]),
+    );
+  });
+
+  it("ignores changed Rust paths outside the workspace root", () => {
+    expect(rustPackageScope(["../other/src/lib.rs"], virtual, "/repo")).toEqual(new Set());
+    expect(
+      rustPackageScope(["crates/a/tests/a.rs", "../other/src/lib.rs"], virtual, "/repo"),
+    ).toEqual(new Set(["a"]));
+  });
+
+  it("refuses a changed Rust path under the root that no package owns", () => {
+    expect(rustPackageScope(["tools/gen.rs"], virtual, "/repo")).toBe(
+      "could not map changed Rust files to Cargo packages",
+    );
+  });
+
   it.skipIf(process.platform === "win32")(
     "maps changed files through an aliased root and takes the longest package prefix",
     () => {
@@ -115,17 +169,12 @@ describe("Rust package ownership", () => {
       symlinkSync(real, alias, "dir");
       try {
         mkdirSync(join(real, "crates", "a"), { recursive: true });
-        const packages = [
-          { name: "a", manifestPath: join(real, "crates", "a", "Cargo.toml") },
-          { name: "root", manifestPath: join(real, "Cargo.toml") },
-        ];
-        expect(owningPackages(packages, alias, ["crates/a/tests/a.rs"])).toEqual(new Set(["a"]));
+        const metadata = workspace(real, ["a", "crates/a/Cargo.toml"], ["root", "Cargo.toml"]);
+        expect(rustPackageScope(["crates/a/tests/a.rs"], metadata, alias)).toEqual(new Set(["a"]));
         expect(
-          owningPackages(packages, alias, ["crates/a/tests/missing.rs", "src/lib.rs"]),
+          rustPackageScope(["crates/a/tests/missing.rs", "src/lib.rs"], metadata, alias),
         ).toEqual(new Set(["a", "root"]));
-        expect(owningPackages(packages, alias, ["../elsewhere/a.rs"])).toBe(
-          "could not map changed Rust files to Cargo packages",
-        );
+        expect(rustPackageScope(["../elsewhere/a.rs"], metadata, alias)).toEqual(new Set());
       } finally {
         rmSync(alias, { force: true });
         rmSync(real, { recursive: true, force: true });

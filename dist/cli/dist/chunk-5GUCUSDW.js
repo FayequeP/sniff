@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-DLBCM4F4.js";
+} from "./chunk-5P5ZDKK2.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -4094,10 +4094,13 @@ function runCensus(options2) {
       });
       const baseCensusFiles = /* @__PURE__ */ new Set([...baseFiles, ...baseAdapterSources]);
       const headCensusFiles = /* @__PURE__ */ new Set([...headFiles, ...headAdapterSources]);
+      const changedPaths = [
+        ...new Set(options2.files.flatMap((file2) => [file2.oldPath ?? file2.path, file2.path]))
+      ];
       const baseSide = runSide(
         baseAt,
         baseCensusFiles,
-        headCensusFiles,
+        changedPaths,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -4111,7 +4114,7 @@ function runCensus(options2) {
       const headSide = runSide(
         headAt,
         headCensusFiles,
-        baseCensusFiles,
+        changedPaths,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -4529,7 +4532,7 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
     return files;
   }
 }
-function runSide(at, files, peerFiles, candidates, unsupported, explicitUnsupported, mochaSources, mutationTargets, originRoot, budget, liveRoot, equivalence = "off") {
+function runSide(at, files, changedPaths, candidates, unsupported, explicitUnsupported, mochaSources, mutationTargets, originRoot, budget, liveRoot, equivalence = "off") {
   const result = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = /* @__PURE__ */ new Set();
   const runnerIdentity = /* @__PURE__ */ Object.create(null);
@@ -4742,15 +4745,11 @@ function runSide(at, files, peerFiles, candidates, unsupported, explicitUnsuppor
   for (const entry of groups.values()) {
     const adapter = adapterForRunner(entry.runner);
     if (adapter) {
-      const scope = [...peerFiles].filter((file) => {
-        const project = adapter.findProject(at, file);
-        return typeof project !== "string" && project?.cwd === entry.cwd;
-      });
       runAdapter(adapter, {
         root: at.root,
         cwd: entry.cwd,
         files: entry.files,
-        ...scope.length ? { scopeFiles: scope } : {},
+        ...changedPaths.length ? { scopeFiles: changedPaths } : {},
         budget
       });
       continue;
