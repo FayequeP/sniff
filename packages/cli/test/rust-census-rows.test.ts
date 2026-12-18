@@ -28,6 +28,7 @@ vi.mock("../src/budget.js", async (importOriginal) => {
             packages: [
               {
                 name: "demo",
+                manifest_path: at("Cargo.toml"),
                 targets: [
                   { name: "demo", kind: ["lib"], src_path: at("src/lib.rs") },
                   { name: "api", kind: ["test"], src_path: at("tests/api.rs") },

@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { BudgetExceeded, type RunBudget, spawnWithBudget } from "../../budget.js";
@@ -71,6 +71,7 @@ const Metadata = z.object({
   packages: z.array(
     z.object({
       name: z.string(),
+      manifest_path: z.string(),
       targets: z.array(
         z.object({ name: z.string(), kind: z.array(z.string()), src_path: z.string() }),
       ),
@@ -288,19 +289,41 @@ export function runRustCensus(request: CensusRequest): RustRun {
     const store = join(scratch, "store");
     writeFileSync(configFile, toolConfig(store));
     env.CARGO_TARGET_DIR = join(scratch, "target");
+    const metadata = cargo(
+      ["metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
+      request.budget,
+    );
+    if (metadata.error || metadata.status !== 0)
+      return unverified("could not map changed Rust files to Cargo packages");
+    const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
+    if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
+    const packageDirs = parsedMetadata.data.packages.map((pkg) => ({
+      name: pkg.name,
+      dir: canonical(dirname(pkg.manifest_path)),
+    }));
+    const packages = new Set<string>();
+    for (const file of new Set(
+      [...request.files, ...(request.scopeFiles ?? [])].map((file) =>
+        canonical(join(request.root, file)),
+      ),
+    )) {
+      let owner: { name: string; dir: string } | undefined;
+      for (const pkg of packageDirs) {
+        const rest = relative(pkg.dir, file);
+        if (rest.startsWith("..") || isAbsolute(rest)) continue;
+        if (!owner || pkg.dir.length > owner.dir.length) owner = pkg;
+      }
+      if (!owner) return unverified("could not map changed Rust files to Cargo packages");
+      packages.add(owner.name);
+    }
     const common = [
-      "--workspace",
+      ...(packages.size ? [...packages].sort().flatMap((name) => ["-p", name]) : ["--workspace"]),
       "--tool-config-file",
       `sniff:${configFile}`,
       "--profile",
       PROFILE,
       "--ignore-default-filter",
     ];
-    const metadata = cargo(["metadata", "--format-version", "1", "--no-deps"], request.budget);
-    if (metadata.error || metadata.status !== 0)
-      return failed("cargo metadata failed; the workspace manifest may be invalid");
-    const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
-    if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
     const targets = new Map<string, string>();
     for (const pkg of parsedMetadata.data.packages)
       for (const target of pkg.targets)

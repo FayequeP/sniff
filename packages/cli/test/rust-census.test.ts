@@ -233,6 +233,43 @@ describe.skipIf(!available && !required)(
       ).toBe(true);
     });
 
+    it("stays verified when an unrelated workspace member cannot build", () => {
+      repo.write("Cargo.toml", '[workspace]\nmembers = ["crates/a", "crates/b"]\nresolver = "2"\n');
+      repo.write("Cargo.lock", LOCK("sniff_a", "sniff_b"));
+      repo.remove("src");
+      repo.remove("tests");
+      repo.write("crates/a/Cargo.toml", MANIFEST("sniff_a"));
+      repo.write("crates/a/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n");
+      repo.write("crates/a/tests/a.rs", "#[test]\nfn one() {\n    assert!(true);\n}\n");
+      repo.write("crates/b/Cargo.toml", MANIFEST("sniff_b"));
+      repo.write("crates/b/src/lib.rs", 'compile_error!("unrelated");\n');
+      base = repo.commit("workspace");
+      repo.write(
+        "crates/a/tests/a.rs",
+        "#[test]\nfn one() {\n    assert!(true);\n}\n\n#[test]\nfn two() {\n    assert!(true);\n}\n",
+      );
+      const verdict = check();
+      expect(verdict.error, JSON.stringify(verdict.census?.head.reason)).toBeNull();
+      expect(verdict.census?.head.state).toBe("ok");
+      expect(verdict.status).toBe("pass");
+    });
+
+    it("still fails when the changed workspace member's test fails", () => {
+      repo.write("Cargo.toml", '[workspace]\nmembers = ["crates/a", "crates/b"]\nresolver = "2"\n');
+      repo.write("Cargo.lock", LOCK("sniff_a", "sniff_b"));
+      repo.remove("src");
+      repo.remove("tests");
+      repo.write("crates/a/Cargo.toml", MANIFEST("sniff_a"));
+      repo.write("crates/a/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n");
+      repo.write("crates/a/tests/a.rs", "#[test]\nfn one() {\n    assert!(true);\n}\n");
+      repo.write("crates/b/Cargo.toml", MANIFEST("sniff_b"));
+      repo.write("crates/b/src/lib.rs", 'compile_error!("unrelated");\n');
+      base = repo.commit("workspace");
+      repo.write("crates/a/tests/a.rs", "#[test]\nfn one() {\n    assert!(false);\n}\n");
+      const verdict = check();
+      expect(verdict.error?.code).toBe("test_failed");
+    });
+
     it("produces the same blocking verdict through the built CLI", () => {
       repo.write("tests/api.rs", API(INTEGRATION.creates));
       const verdict = check({ cli: true });

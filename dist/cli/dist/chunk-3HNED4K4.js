@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-LCRWKSV4.js";
+} from "./chunk-X3VN276W.js";
 import {
   PYTEST_CONFIGS,
   discover,
@@ -4097,6 +4097,7 @@ function runCensus(options2) {
       const baseSide = runSide(
         baseAt,
         baseCensusFiles,
+        headCensusFiles,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -4110,6 +4111,7 @@ function runCensus(options2) {
       const headSide = runSide(
         headAt,
         headCensusFiles,
+        baseCensusFiles,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -4527,7 +4529,7 @@ function needsDiscovery(root, revision, workingTree, files, budget) {
     return files;
   }
 }
-function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaSources, mutationTargets, originRoot, budget, liveRoot, equivalence = "off") {
+function runSide(at, files, peerFiles, candidates, unsupported, explicitUnsupported, mochaSources, mutationTargets, originRoot, budget, liveRoot, equivalence = "off") {
   const result = { tests: [], focused: [], state: "ok", reason: null };
   const consideredFiles = /* @__PURE__ */ new Set();
   const runnerIdentity = /* @__PURE__ */ Object.create(null);
@@ -4740,7 +4742,17 @@ function runSide(at, files, candidates, unsupported, explicitUnsupported, mochaS
   for (const entry of groups.values()) {
     const adapter = adapterForRunner(entry.runner);
     if (adapter) {
-      runAdapter(adapter, { root: at.root, cwd: entry.cwd, files: entry.files, budget });
+      const scope = [...peerFiles].filter((file) => {
+        const project = adapter.findProject(at, file);
+        return typeof project !== "string" && project?.cwd === entry.cwd;
+      });
+      runAdapter(adapter, {
+        root: at.root,
+        cwd: entry.cwd,
+        files: entry.files,
+        ...scope.length ? { scopeFiles: scope } : {},
+        budget
+      });
       continue;
     }
     const group = entry;

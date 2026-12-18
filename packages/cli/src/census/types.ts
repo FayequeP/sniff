@@ -43,6 +43,7 @@ export interface CensusRequest {
   root: string;
   cwd: string;
   files: readonly string[];
+  scopeFiles?: readonly string[];
   originRoot?: string;
   budget?: RunBudget;
   equivalence?: Equivalence;

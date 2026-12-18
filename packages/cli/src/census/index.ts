@@ -329,6 +329,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       const baseSide = runSide(
         baseAt,
         baseCensusFiles,
+        headCensusFiles,
         baseCandidates,
         baseUnknown,
         baseExplicitUnknown,
@@ -342,6 +343,7 @@ export function runCensus(options: CensusOptions): CensusResult | undefined {
       const headSide = runSide(
         headAt,
         headCensusFiles,
+        baseCensusFiles,
         headCandidates,
         headUnknown,
         headExplicitUnknown,
@@ -848,6 +850,7 @@ function needsDiscovery(
 function runSide(
   at: Workspace,
   files: Set<string>,
+  peerFiles: ReadonlySet<string>,
   candidates: string[],
   unsupported: Set<string>,
   explicitUnsupported: Set<string>,
@@ -1092,7 +1095,17 @@ function runSide(
   for (const entry of groups.values()) {
     const adapter = adapterForRunner(entry.runner);
     if (adapter) {
-      runAdapter(adapter, { root: at.root, cwd: entry.cwd, files: entry.files, budget });
+      const scope = [...peerFiles].filter((file) => {
+        const project = adapter.findProject(at, file);
+        return typeof project !== "string" && project?.cwd === entry.cwd;
+      });
+      runAdapter(adapter, {
+        root: at.root,
+        cwd: entry.cwd,
+        files: entry.files,
+        ...(scope.length ? { scopeFiles: scope } : {}),
+        budget,
+      });
       continue;
     }
     const group = entry as { runner: Runner; cwd: string; files: string[] };

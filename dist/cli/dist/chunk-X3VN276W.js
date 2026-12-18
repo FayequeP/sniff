@@ -57,7 +57,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 // ../../node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/error.js
 function getLineColFromPtr(string, ptr) {
@@ -866,6 +866,7 @@ var Metadata = external_exports.object({
   packages: external_exports.array(
     external_exports.object({
       name: external_exports.string(),
+      manifest_path: external_exports.string(),
       targets: external_exports.array(
         external_exports.object({ name: external_exports.string(), kind: external_exports.array(external_exports.string()), src_path: external_exports.string() })
       )
@@ -1047,19 +1048,41 @@ function runRustCensus(request) {
     const store = join(scratch, "store");
     writeFileSync(configFile, toolConfig(store));
     env.CARGO_TARGET_DIR = join(scratch, "target");
+    const metadata = cargo(
+      ["metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
+      request.budget
+    );
+    if (metadata.error || metadata.status !== 0)
+      return unverified("could not map changed Rust files to Cargo packages");
+    const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
+    if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
+    const packageDirs = parsedMetadata.data.packages.map((pkg) => ({
+      name: pkg.name,
+      dir: canonical(dirname(pkg.manifest_path))
+    }));
+    const packages = /* @__PURE__ */ new Set();
+    for (const file of new Set(
+      [...request.files, ...request.scopeFiles ?? []].map(
+        (file2) => canonical(join(request.root, file2))
+      )
+    )) {
+      let owner;
+      for (const pkg of packageDirs) {
+        const rest = relative(pkg.dir, file);
+        if (rest.startsWith("..") || isAbsolute(rest)) continue;
+        if (!owner || pkg.dir.length > owner.dir.length) owner = pkg;
+      }
+      if (!owner) return unverified("could not map changed Rust files to Cargo packages");
+      packages.add(owner.name);
+    }
     const common = [
-      "--workspace",
+      ...packages.size ? [...packages].sort().flatMap((name2) => ["-p", name2]) : ["--workspace"],
       "--tool-config-file",
       `sniff:${configFile}`,
       "--profile",
       PROFILE,
       "--ignore-default-filter"
     ];
-    const metadata = cargo(["metadata", "--format-version", "1", "--no-deps"], request.budget);
-    if (metadata.error || metadata.status !== 0)
-      return failed("cargo metadata failed; the workspace manifest may be invalid");
-    const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
-    if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
     const targets = /* @__PURE__ */ new Map();
     for (const pkg of parsedMetadata.data.packages)
       for (const target of pkg.targets)
