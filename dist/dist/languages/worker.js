@@ -2428,7 +2428,7 @@ async function Module2(moduleArg = {}) {
       }
     };
     if (flags.loadAsync) {
-      return metadata.neededDynlibs.reduce((chain, dynNeeded) => chain.then(() => loadDynamicLibrary(dynNeeded, flags, localScope)), Promise.resolve()).then(loadModule);
+      return metadata.neededDynlibs.reduce((chain2, dynNeeded) => chain2.then(() => loadDynamicLibrary(dynNeeded, flags, localScope)), Promise.resolve()).then(loadModule);
     }
     metadata.neededDynlibs.forEach((needed) => loadDynamicLibrary(needed, flags, localScope));
     return loadModule();
@@ -4026,7 +4026,6 @@ var Query = class {
 // ../cli/src/languages/php/scan.ts
 import { createHash } from "node:crypto";
 var PINNED_PHP = "8.5";
-var PINNED_OS = "Linux";
 var COMMENTS = /* @__PURE__ */ new Set(["comment"]);
 function scanPhp(parser2, source) {
   const tree = parser2.parse(source);
@@ -4077,9 +4076,11 @@ function collectClass(declaration, tests) {
   if (!isTestClass(declaration)) return;
   const body2 = declaration.childForFieldName("body");
   if (!body2) return;
+  const classAttributes = attributesOf(declaration);
+  const classDoc = docCommentOf(declaration);
   for (const member of body2.namedChildren) {
     if (member?.type !== "method_declaration") continue;
-    const test = phpunitTest(member);
+    const test = phpunitTest(member, classAttributes, classDoc);
     if (test) tests.push(test);
   }
 }
@@ -4087,8 +4088,9 @@ function isTestClass(declaration) {
   const base = declaration.namedChildren.find((child) => child?.type === "base_clause");
   return base?.text.includes("TestCase") ?? false;
 }
-function phpunitTest(method) {
-  const attributes = attributesOf(method);
+function phpunitTest(method, classAttributes, classDoc) {
+  const own = attributesOf(method);
+  const attributes = [...classAttributes, ...own];
   const nameNode = method.childForFieldName("name");
   const body2 = method.childForFieldName("body");
   if (!nameNode || !body2) return null;
@@ -4097,10 +4099,14 @@ function phpunitTest(method) {
   )?.text;
   if (visibility === "protected" || visibility === "private") return null;
   const name2 = nameNode.text;
-  if (!name2.startsWith("test") && !attributes.some((attribute) => attribute.name === "Test"))
-    return null;
+  if (!name2.startsWith("test") && !own.some((attribute) => attribute.name === "Test")) return null;
   const facts = bodyFacts(body2);
-  const skips = [...facts.skips, ...gateSkips(attributes), ...docGateSkips(docCommentOf(method))];
+  const skips = [
+    ...facts.skips,
+    ...gateSkips(attributes),
+    ...docGateSkips(`${classDoc}
+${docCommentOf(method)}`)
+  ];
   return {
     name: name2,
     line: nameNode.startPosition.row + 1,
@@ -4108,7 +4114,7 @@ function phpunitTest(method) {
     assertions: facts.assertions,
     skips,
     expectsPanic: facts.expectsPanic,
-    params: paramsOf(method, attributes),
+    params: paramsOf(method, own),
     patterns: facts.patterns
   };
 }
@@ -4128,7 +4134,7 @@ function pestTest(call, described) {
     hash: hash(body2),
     assertions: facts.assertions,
     skips: [...facts.skips, ...chainSkips(call)],
-    expectsPanic: facts.expectsPanic,
+    expectsPanic: facts.expectsPanic || chainExpectsPanic(call),
     params: [],
     patterns: facts.patterns
   };
@@ -4143,16 +4149,37 @@ function collectDescribe(call, described, tests) {
 }
 function chainSkips(call) {
   const skips = [];
+  for (const { name: name2, args: args2 } of chain(call)) {
+    if (name2 === "skip" && skipRequested(args2)) skips.push("->skip()");
+    else if (name2 === "todo") skips.push("->todo()");
+  }
+  return skips;
+}
+function chainExpectsPanic(call) {
+  return chain(call).some(
+    ({ name: name2, args: args2 }) => name2 === "throws" || name2 === "throwsIf" && booleanValue(args2[0]) === true
+  );
+}
+function chain(call) {
+  const links = [];
   let current = call;
   for (let parent = current.parent; parent; parent = current.parent) {
     if (parent.type !== "member_call_expression" || !parent.childForFieldName("object")?.equals(current))
       break;
-    const name2 = parent.childForFieldName("name")?.text;
-    if (name2 === "skip") skips.push("->skip()");
-    else if (name2 === "todo") skips.push("->todo()");
+    links.push({ name: parent.childForFieldName("name")?.text ?? "", args: argumentsOf(parent) });
     current = parent;
   }
-  return skips;
+  return links;
+}
+function skipRequested(args2) {
+  const first = args2[0];
+  if (!first) return true;
+  if (stringValue(first) !== null) return true;
+  return booleanValue(first) === true;
+}
+function booleanValue(node) {
+  if (!node || node.type !== "boolean") return null;
+  return node.text === "true";
 }
 function bodyFacts(body2) {
   const facts = { assertions: 0, patterns: [], skips: [], expectsPanic: false };
@@ -4400,56 +4427,61 @@ function attributesOf(node) {
 function gateSkips(attributes) {
   const skips = [];
   for (const attribute of attributes) {
-    const label = `#[${attribute.text}]`;
-    const argument = attribute.args[0];
-    if (attribute.name === "RequiresPhp") {
-      const constraint = stringValue(argument);
-      if (constraint !== null && constraintHolds(constraint, PINNED_PHP) === false)
-        skips.push(label);
-    } else if (attribute.name === "RequiresOperatingSystemFamily") {
-      const family = stringValue(argument);
-      if (family !== null && excludedFamily(family)) skips.push(label);
-    } else if (attribute.name === "RequiresOperatingSystem") {
-      const system = stringValue(argument);
-      if (system !== null && excludedSystem(system)) skips.push(label);
-    }
+    if (attribute.name !== "RequiresPhp") continue;
+    const constraint = stringValue(attribute.args[0]);
+    if (constraint !== null && constraintHolds(constraint, PINNED_PHP) === false)
+      skips.push(`#[${attribute.text}]`);
   }
   return skips;
 }
 function constraintHolds(constraint, version) {
-  const parts2 = constraint.split(",").map((part) => part.trim());
+  const bounds = versionBounds(version);
   let result = true;
-  for (const part of parts2) {
+  for (const part of constraint.split(",").map((part2) => part2.trim())) {
     const match = /^(>=|<=|>|<|==|=|!=)?\s*v?(\d+(?:\.\d+){0,2})$/.exec(part);
     if (!match?.[2] || !match[1]) return null;
-    const comparison = compareVersions(version, match[2]);
-    const op = match[1];
-    const holds = op === ">" ? comparison > 0 : op === ">=" ? comparison >= 0 : op === "<" ? comparison < 0 : op === "<=" ? comparison <= 0 : op === "!=" ? comparison !== 0 : comparison === 0;
-    result = result === null ? null : result && holds;
+    const holds = boundHolds(match[1], match[2], bounds);
+    if (holds === false) return false;
+    if (holds === null) result = null;
   }
   return result;
 }
-function compareVersions(left, right) {
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index++) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+function versionBounds(version) {
+  const parts2 = version.split(".").map(Number);
+  if (parts2.length >= 3) return { low: parts2.slice(0, 3), high: null };
+  const major = parts2[0] ?? 0;
+  const minor = parts2[1] ?? 0;
+  return { low: [major, minor, 0], high: [major, minor + 1, 0] };
+}
+function boundHolds(op, target, { low, high }) {
+  const value = target.split(".").map(Number);
+  const min = compareParts(low, value);
+  const max = high ? compareParts(high, value) : min;
+  switch (op) {
+    case ">":
+      return min > 0 ? true : max <= 0 ? false : null;
+    case ">=":
+      return min >= 0 ? true : max <= 0 ? false : null;
+    case "<":
+      return max <= 0 ? true : min >= 0 ? false : null;
+    case "<=":
+      return max <= 0 ? true : min > 0 ? false : null;
+    case "==":
+    case "=":
+      if (high === null) return min === 0;
+      return min < 0 || max >= 0 ? false : null;
+    case "!=":
+      if (high === null) return min !== 0;
+      return min < 0 || max >= 0 ? true : null;
+  }
+  return null;
+}
+function compareParts(left, right) {
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
     if (difference !== 0) return difference;
   }
   return 0;
-}
-function excludedFamily(family) {
-  const value = family.toLowerCase();
-  if (value.includes("windows") || value.includes("macos") || value.includes("darwin")) return true;
-  if (value.includes("linux")) return false;
-  return false;
-}
-function excludedSystem(system) {
-  const value = system.toLowerCase();
-  const pinned = PINNED_OS.toLowerCase();
-  if (value.includes("windows") || value.includes("darwin") || value.includes("mac")) return true;
-  if (value.includes(pinned)) return false;
-  return false;
 }
 function docCommentOf(node) {
   const parts2 = [];
@@ -4465,14 +4497,6 @@ function docGateSkips(comment) {
     const constraint = (match[1] ?? "").trim();
     if (constraint && constraintHolds(constraint, PINNED_PHP) === false)
       skips.push(`@requires PHP ${constraint}`);
-  }
-  for (const match of comment.matchAll(/@requires\s+OSFAMILY\s+([^\s*]+)/g)) {
-    const family = match[1] ?? "";
-    if (excludedFamily(family)) skips.push(`@requires OSFAMILY ${family}`);
-  }
-  for (const match of comment.matchAll(/@requires\s+OS\s+([^\s*]+)/g)) {
-    const system = match[1] ?? "";
-    if (excludedSystem(system)) skips.push(`@requires OS ${system}`);
   }
   return skips;
 }
@@ -4499,7 +4523,9 @@ function paramsOf(method, attributes) {
         group = { group: "TestWith", rows: [] };
         params.push(group);
       }
-      group.rows?.push({ key: `#${inline++}`, skips: [] });
+      const named = stringValue(attribute.args[1]);
+      group.rows?.push({ key: named ?? `#${inline}`, skips: [] });
+      if (named === null) inline++;
     }
   }
   for (const match of docCommentOf(method).matchAll(/@dataProvider\s+(\w+)/g)) {
@@ -4540,23 +4566,16 @@ function arrayRows(array) {
     if (arrow) {
       const [keyNode, value] = parts2;
       if (!keyNode || !value || parts2.length !== 2) return null;
-      const key = arrayKey(keyNode);
-      if (key === null) return null;
-      rows.push({ key, skips: [] });
-      const integer = integerKey(keyNode);
-      if (integer !== null && integer >= next) next = integer + 1;
+      const named = stringValue(keyNode);
+      if (named !== null) rows.push({ key: named, skips: [] });
+      else if (integerKey(keyNode) !== null) rows.push({ key: `#${next++}`, skips: [] });
+      else return null;
     } else {
       if (parts2[0]?.type === "variadic_unpacking") return null;
-      rows.push({ key: `#${next}`, skips: [] });
-      next++;
+      rows.push({ key: `#${next++}`, skips: [] });
     }
   }
   return rows;
-}
-function arrayKey(node) {
-  const integer = integerKey(node);
-  if (integer !== null) return `#${integer}`;
-  return stringValue(node);
 }
 function integerKey(node) {
   const value = numberOf(node);

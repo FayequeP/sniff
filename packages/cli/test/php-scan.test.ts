@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { Language, Parser } from "web-tree-sitter";
 import { scanPhp } from "../src/languages/php/scan.js";
 import { scanWithGrammar } from "../src/languages/tree-sitter.js";
+import { compareTestFacts } from "../src/weakening/adapter.js";
 
 const grammar = fileURLToPath(new URL("../grammars/tree-sitter-php_only.wasm", import.meta.url));
 let parser: Parser;
@@ -110,6 +111,33 @@ describe('math', function () {
       "math → it subtracts",
       "math → deep → nests",
     ]);
+  });
+
+  it("reads Pest chain exception expectations", () => {
+    const tests = scan(
+      php(`test('a', function () { throw new Exception(); })->throws(Exception::class);
+test('b', function () { throw new Exception(); })->throws(Exception::class, 'boom');
+test('c', function () { throw new Exception(); })->throwsIf(true, Exception::class);
+test('d', function () { throw new Exception(); })->throwsIf(false, Exception::class);`),
+    );
+    expect(tests.map(({ expectsPanic }) => expectsPanic)).toEqual([true, true, true, false]);
+  });
+
+  it("only records a Pest skip when it is certain", () => {
+    const base = php("test('a', function () {});");
+    const modified = (modifier: string) => php(`test('a', function () {})${modifier};`);
+    const skips = (modifier: string) => scan(modified(modifier))[0]?.skips;
+    expect(skips("->skip()")).toEqual(["->skip()"]);
+    expect(skips("->skip('reason')")).toEqual(["->skip()"]);
+    expect(skips("->skip(true)")).toEqual(["->skip()"]);
+    expect(skips("->skip(false)")).toEqual([]);
+    expect(skips("->skip(fn () => true)")).toEqual([]);
+    const findings = (modifier: string) =>
+      compareTestFacts("tests/a.php", scanPhp(parser, base), scanPhp(parser, modified(modifier)))
+        .map(({ rule }) => rule)
+        .filter((rule) => rule === "test_skipped");
+    expect(findings("->skip(false)")).toEqual([]);
+    expect(findings("->skip(true)")).toEqual(["test_skipped"]);
   });
 });
 
@@ -248,8 +276,8 @@ describe("PHP data providers", () => {
             group: "rows",
             rows: [
               { key: "one", skips: [] },
-              { key: "#2", skips: [] },
-              { key: "#3", skips: [] },
+              { key: "#0", skips: [] },
+              { key: "#1", skips: [] },
             ],
           },
         ],
@@ -297,6 +325,34 @@ describe("PHP data providers", () => {
       { group: "dynamic", rows: null },
     ]);
   });
+
+  it("keeps TestWith names and renumbers unnamed rows", () => {
+    const inline = (attributes: string) =>
+      php(`class ProviderTest extends TestCase
+{
+    ${attributes}
+    public function testInline(int $a): void {}
+}`);
+    expect(scan(inline("#[TestWith([1], 'one')]\n    #[TestWith([2], 'two')]"))[0]?.params).toEqual(
+      [
+        {
+          group: "TestWith",
+          rows: [
+            { key: "one", skips: [] },
+            { key: "two", skips: [] },
+          ],
+        },
+      ],
+    );
+    const findings = compareTestFacts(
+      "tests/a.php",
+      scanPhp(parser, inline("#[TestWith([1], 'one')]\n    #[TestWith([2], 'two')]")),
+      scanPhp(parser, inline("#[TestWith([2], 'two')]")),
+    );
+    expect(findings.map(({ rule, detail }) => `${rule}:${detail}`)).toEqual([
+      "test_deleted:parameter row [one] of testInline was removed",
+    ]);
+  });
 });
 
 describe("PHP gates", () => {
@@ -324,7 +380,7 @@ describe("PHP gates", () => {
     expect(byName.get("testOld")).toEqual([`#[RequiresPhp('< 8.0')]`]);
     expect(byName.get("testNew")).toEqual([]);
     expect(byName.get("testFuture")).toEqual([`#[RequiresPhp('>= 9.0')]`]);
-    expect(byName.get("testWindows")).toEqual([`#[RequiresOperatingSystemFamily('Windows')]`]);
+    expect(byName.get("testWindows")).toEqual([]);
     expect(byName.get("testLinux")).toEqual([]);
   });
 
@@ -347,6 +403,59 @@ describe("PHP gates", () => {
 }`),
     );
     expect(tests.map(({ skips }) => skips)).toEqual([[], [], [], []]);
+  });
+
+  it("carries class requirements into every test method", () => {
+    const tests = scan(
+      php(`#[RequiresPhp('>= 9.0')]
+class GateTest extends TestCase
+{
+    public function testCredit(): void {}
+
+    #[RequiresPhp('>= 8.2')]
+    public function testAllowed(): void {}
+}`),
+    );
+    expect(tests.map(({ skips }) => skips)).toEqual([
+      [`#[RequiresPhp('>= 9.0')]`],
+      [`#[RequiresPhp('>= 9.0')]`],
+    ]);
+  });
+
+  it("carries class docblock requirements into every test method", () => {
+    const tests = scan(
+      php(`/** @requires PHP < 8.0 */
+class GateTest extends TestCase
+{
+    public function testOld(): void {}
+}`),
+    );
+    expect(tests[0]?.skips).toEqual(["@requires PHP < 8.0"]);
+  });
+
+  it("does not guess the runner OS from a requirement", () => {
+    const tests = scan(
+      php(`class GateTest extends TestCase
+{
+    #[RequiresOperatingSystem('Linux|Darwin')]
+    public function testUnix(): void {}
+
+    #[RequiresOperatingSystemFamily('Windows')]
+    public function testWindows(): void {}
+}`),
+    );
+    expect(tests.map(({ skips }) => skips)).toEqual([[], []]);
+  });
+
+  it("treats patch-sensitive RequiresPhp bounds as unknown", () => {
+    const tests = scan(
+      php(`class GateTest extends TestCase
+{
+    #[RequiresPhp('>= 8.5.1')]
+    public function testPatch(): void {}
+}`),
+    );
+    expect(tests[0]?.skips).toEqual([]);
   });
 });
 
