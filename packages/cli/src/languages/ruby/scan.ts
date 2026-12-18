@@ -52,10 +52,11 @@ const FLIP: Record<Bound, Bound> = {
 interface Context {
   rspec: string[];
   rspecSkips: string[];
-  minitestClass: string[];
+  minitestClass: string;
   minitestKind: "test" | "spec" | null;
   minitestChain: string[];
   minitestSkips: string[];
+  namespace: string[];
 }
 
 interface BodyFacts {
@@ -84,10 +85,11 @@ function emptyContext(): Context {
   return {
     rspec: [],
     rspecSkips: [],
-    minitestClass: [],
+    minitestClass: "",
     minitestKind: null,
     minitestChain: [],
     minitestSkips: [],
+    namespace: [],
   };
 }
 
@@ -108,6 +110,10 @@ function walk(node: Node, context: Context, tests: TestFacts[]): void {
     scanClass(node, context, tests);
     return;
   }
+  if (node.type === "module") {
+    scanModule(node, context, tests);
+    return;
+  }
   if (node.type === "call") {
     scanCall(node, context, tests);
     return;
@@ -123,39 +129,55 @@ function walk(node: Node, context: Context, tests: TestFacts[]): void {
   for (const child of node.namedChildren) if (child) walk(child, context, tests);
 }
 
+function scanModule(node: Node, context: Context, tests: TestFacts[]): void {
+  const name = node.childForFieldName("name")?.text ?? "";
+  const body = node.childForFieldName("body");
+  const next = { ...context, namespace: nestedNamespace(context.namespace, name) };
+  if (!body) return;
+  for (const child of body.namedChildren) if (child) walk(child, next, tests);
+}
+
 function scanClass(node: Node, context: Context, tests: TestFacts[]): void {
-  const name = node.childForFieldName("name");
+  const name = node.childForFieldName("name")?.text ?? "";
   const superclass = node
     .childForFieldName("superclass")
     ?.text.replace(/^<\s*/, "")
     .replace(/^::/, "");
   const body = node.childForFieldName("body");
+  const identity = name.includes("::")
+    ? name.replace(/^::/, "")
+    : [...context.namespace, name].filter(Boolean).join("::");
   const kind: "test" | "spec" | null =
     superclass === "Minitest::Test" ? "test" : superclass === "Minitest::Spec" ? "spec" : null;
-  const next = kind
-    ? {
-        ...context,
-        minitestClass: name ? [...context.minitestClass, name.text] : context.minitestClass,
-        minitestKind: kind,
-        minitestChain: [],
-        minitestSkips: [],
-      }
-    : context;
+  const next = {
+    ...context,
+    namespace: identity.split("::").filter(Boolean),
+    ...(kind
+      ? { minitestClass: identity, minitestKind: kind, minitestChain: [], minitestSkips: [] }
+      : {}),
+  };
   if (!body) return;
   for (const child of body.namedChildren) if (child) walk(child, next, tests);
 }
 
+function nestedNamespace(namespace: readonly string[], name: string): string[] {
+  const qualified = name.includes("::")
+    ? name.replace(/^::/, "")
+    : [...namespace, name].filter(Boolean).join("::");
+  return qualified.split("::").filter(Boolean);
+}
+
 function minitestMethod(node: Node, context: Context, tests: TestFacts[]): void {
   const name = node.childForFieldName("name")?.text ?? "";
+  if (context.minitestKind === null || !name.startsWith("test_")) return;
   const body = node.childForFieldName("body");
-  if (context.minitestKind !== "test" || !name.startsWith("test_") || !body) return;
-  const facts = bodyFacts(body);
+  const facts = body ? bodyFacts(body) : { assertions: 0, patterns: [] };
   tests.push({
-    name: `${context.minitestClass.join("::")}#${name}`,
+    name: `${context.minitestClass}#${name}`,
     line: (node.childForFieldName("name")?.startPosition.row ?? node.startPosition.row) + 1,
-    hash: hash(body),
+    hash: body ? hash(body) : hashText(""),
     assertions: facts.assertions,
-    skips: bodySkips(body),
+    skips: body ? bodySkips(body) : [],
     params: [],
     patterns: facts.patterns,
   });
@@ -238,7 +260,7 @@ function minitestExample(node: Node, name: string, context: Context, tests: Test
     metadataSkips(node),
     context.minitestSkips,
   );
-  fact.name = `${context.minitestClass.join("::")}#${[...context.minitestChain, fact.name].join(" ")}`;
+  fact.name = `${context.minitestClass}#${[...context.minitestChain, fact.name].join(" ")}`;
   tests.push(fact);
 }
 
@@ -316,6 +338,11 @@ function metadataSkips(node: Node): string[] {
     if ((key === "skip" || key === "pending") && value !== "false") skips.push(key);
     else if (key === "if" || key === "unless") skips.push(`${key}:`);
   }
+  for (const arg of argsOf(node)) {
+    if (arg.type !== "simple_symbol") continue;
+    const name = arg.text.replace(/^:/, "");
+    if (name === "skip" || name === "pending") skips.push(name);
+  }
   return skips;
 }
 
@@ -331,16 +358,26 @@ function pairsOf(node: Node): Node[] {
 
 function bodySkips(body: Node): string[] {
   const skips: string[] = [];
-  const visit = (node: Node) => {
-    const name = methodName(node);
-    if (
-      (node.type === "call" || node.type === "identifier") &&
-      (name === "skip" || name === "pending")
-    )
-      skips.push(name);
-    for (const child of node.namedChildren) if (child) visit(child);
+  const visit = (node: Node, scopes: Set<string>[]) => {
+    if (node.type === "assignment") {
+      const left = node.childForFieldName("left");
+      if (left?.type === "identifier") scopes.at(-1)?.add(left.text);
+    }
+    const local =
+      node.type === "do_block" || node.type === "block" || node.type === "lambda"
+        ? [...scopes, new Set<string>()]
+        : scopes;
+    if (node.type === "call") {
+      const name = methodName(node);
+      if (name === "skip" || name === "pending") skips.push(name);
+    } else if (node.type === "identifier") {
+      const name = node.text;
+      if ((name === "skip" || name === "pending") && !scopes.some((scope) => scope.has(name)))
+        skips.push(name);
+    }
+    for (const child of node.namedChildren) if (child) visit(child, local);
   };
-  visit(body);
+  visit(body, [new Set<string>()]);
   return [...new Set(skips)];
 }
 

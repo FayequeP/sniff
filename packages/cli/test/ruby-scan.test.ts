@@ -6,6 +6,7 @@ import { Language, Parser } from "web-tree-sitter";
 import { scanRuby } from "../src/languages/ruby/scan.js";
 import { scanWithGrammar } from "../src/languages/tree-sitter.js";
 import type { TestFacts } from "../src/languages/types.js";
+import { compareTestFacts } from "../src/weakening/adapter.js";
 
 const grammar = fileURLToPath(new URL("../grammars/tree-sitter-ruby.wasm", import.meta.url));
 let parser: Parser;
@@ -133,6 +134,50 @@ end
 `);
     expect(tests).toMatchObject([{ name: "not implemented", skips: ["no body"] }]);
   });
+
+  it("treats :skip and :pending symbol metadata as skips", () => {
+    const tests = facts(`it "credit", :skip do
+end
+describe "group", :pending do
+  it "inner" do
+  end
+end
+`);
+    expect(tests).toMatchObject([
+      { name: "credit", skips: ["skip"] },
+      { name: "group inner", skips: ["pending"] },
+    ]);
+  });
+
+  it("does not treat skip: false or pending: false as skips", () => {
+    const tests = facts(`it "a", skip: false do
+end
+it "b", pending: false do
+end
+`);
+    expect(tests).toMatchObject([
+      { name: "a", skips: [] },
+      { name: "b", skips: [] },
+    ]);
+  });
+
+  it("does not treat a local variable read as a skip", () => {
+    const tests = facts(`it "x" do
+  pending = false
+  expect(pending).to eq(false)
+end
+`);
+    expect(tests[0]?.skips).toEqual([]);
+  });
+
+  it("treats skip and pending calls inside a body as skips", () => {
+    const tests = facts(`it "x" do
+  pending("reason")
+  skip
+end
+`);
+    expect(tests[0]?.skips).toEqual(["pending", "skip"]);
+  });
 });
 
 describe("Minitest facts", () => {
@@ -166,6 +211,85 @@ end
 end
 `);
     expect(tests).toMatchObject([{ skips: ["skip"], assertions: 1 }]);
+  });
+
+  it("keeps a Minitest method whose only assertion was removed", () => {
+    const before = `class WalletTest < Minitest::Test
+  def test_credit
+    assert_equal 1, 1
+  end
+end
+`;
+    const after = `class WalletTest < Minitest::Test
+  def test_credit
+  end
+end
+`;
+    const head = facts(after);
+    expect(head).toMatchObject([{ name: "WalletTest#test_credit", assertions: 0 }]);
+    const rules = compareTestFacts("test/wallet_test.rb", facts(before), head).map(
+      ({ rule }) => rule,
+    );
+    expect(rules).toContain("assertions_removed");
+    expect(rules).not.toContain("test_deleted");
+  });
+
+  it("keeps a flunk-only Minitest method", () => {
+    const tests = facts(`class WalletTest < Minitest::Test
+  def test_credit
+    flunk
+  end
+end
+`);
+    expect(tests).toMatchObject([{ name: "WalletTest#test_credit", assertions: 1 }]);
+  });
+
+  it("qualifies Minitest identities with their enclosing modules", () => {
+    const tests = facts(`module A
+  class WalletTest < Minitest::Test
+    def test_credit
+    end
+  end
+end
+module B
+  class WalletTest < Minitest::Test
+    def test_credit
+    end
+  end
+end
+`);
+    expect(tests.map(({ name }) => name)).toEqual([
+      "A::WalletTest#test_credit",
+      "B::WalletTest#test_credit",
+    ]);
+  });
+
+  it("treats a qualified class name the same as module nesting", () => {
+    const tests = facts(`class A::WalletTest < Minitest::Test
+  def test_credit
+  end
+end
+`);
+    expect(tests.map(({ name }) => name)).toEqual(["A::WalletTest#test_credit"]);
+  });
+
+  it("reports a deletion in one of two same-named classes", () => {
+    const wallet = (module: string) => `module ${module}
+  class WalletTest < Minitest::Test
+    def test_credit
+      assert_equal 1, 1
+    end
+  end
+end
+`;
+    const findings = compareTestFacts(
+      "test/wallet_test.rb",
+      facts(wallet("A") + wallet("B")),
+      facts(wallet("B")),
+    );
+    expect(findings).toMatchObject([
+      { rule: "test_deleted", detail: expect.stringContaining("A::WalletTest#test_credit") },
+    ]);
   });
 });
 

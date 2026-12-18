@@ -4087,10 +4087,11 @@ function emptyContext() {
   return {
     rspec: [],
     rspecSkips: [],
-    minitestClass: [],
+    minitestClass: "",
     minitestKind: null,
     minitestChain: [],
-    minitestSkips: []
+    minitestSkips: [],
+    namespace: []
   };
 }
 function firstError(node) {
@@ -4109,6 +4110,10 @@ function walk(node, context, tests) {
     scanClass(node, context, tests);
     return;
   }
+  if (node.type === "module") {
+    scanModule(node, context, tests);
+    return;
+  }
   if (node.type === "call") {
     scanCall(node, context, tests);
     return;
@@ -4123,32 +4128,42 @@ function walk(node, context, tests) {
   }
   for (const child of node.namedChildren) if (child) walk(child, context, tests);
 }
-function scanClass(node, context, tests) {
-  const name2 = node.childForFieldName("name");
-  const superclass = node.childForFieldName("superclass")?.text.replace(/^<\s*/, "").replace(/^::/, "");
+function scanModule(node, context, tests) {
+  const name2 = node.childForFieldName("name")?.text ?? "";
   const body2 = node.childForFieldName("body");
-  const kind = superclass === "Minitest::Test" ? "test" : superclass === "Minitest::Spec" ? "spec" : null;
-  const next = kind ? {
-    ...context,
-    minitestClass: name2 ? [...context.minitestClass, name2.text] : context.minitestClass,
-    minitestKind: kind,
-    minitestChain: [],
-    minitestSkips: []
-  } : context;
+  const next = { ...context, namespace: nestedNamespace(context.namespace, name2) };
   if (!body2) return;
   for (const child of body2.namedChildren) if (child) walk(child, next, tests);
 }
+function scanClass(node, context, tests) {
+  const name2 = node.childForFieldName("name")?.text ?? "";
+  const superclass = node.childForFieldName("superclass")?.text.replace(/^<\s*/, "").replace(/^::/, "");
+  const body2 = node.childForFieldName("body");
+  const identity = name2.includes("::") ? name2.replace(/^::/, "") : [...context.namespace, name2].filter(Boolean).join("::");
+  const kind = superclass === "Minitest::Test" ? "test" : superclass === "Minitest::Spec" ? "spec" : null;
+  const next = {
+    ...context,
+    namespace: identity.split("::").filter(Boolean),
+    ...kind ? { minitestClass: identity, minitestKind: kind, minitestChain: [], minitestSkips: [] } : {}
+  };
+  if (!body2) return;
+  for (const child of body2.namedChildren) if (child) walk(child, next, tests);
+}
+function nestedNamespace(namespace, name2) {
+  const qualified = name2.includes("::") ? name2.replace(/^::/, "") : [...namespace, name2].filter(Boolean).join("::");
+  return qualified.split("::").filter(Boolean);
+}
 function minitestMethod(node, context, tests) {
   const name2 = node.childForFieldName("name")?.text ?? "";
+  if (context.minitestKind === null || !name2.startsWith("test_")) return;
   const body2 = node.childForFieldName("body");
-  if (context.minitestKind !== "test" || !name2.startsWith("test_") || !body2) return;
-  const facts = bodyFacts(body2);
+  const facts = body2 ? bodyFacts(body2) : { assertions: 0, patterns: [] };
   tests.push({
-    name: `${context.minitestClass.join("::")}#${name2}`,
+    name: `${context.minitestClass}#${name2}`,
     line: (node.childForFieldName("name")?.startPosition.row ?? node.startPosition.row) + 1,
-    hash: hash(body2),
+    hash: body2 ? hash(body2) : hashText(""),
     assertions: facts.assertions,
-    skips: bodySkips(body2),
+    skips: body2 ? bodySkips(body2) : [],
     params: [],
     patterns: facts.patterns
   });
@@ -4226,7 +4241,7 @@ function minitestExample(node, name2, context, tests) {
     metadataSkips(node),
     context.minitestSkips
   );
-  fact.name = `${context.minitestClass.join("::")}#${[...context.minitestChain, fact.name].join(" ")}`;
+  fact.name = `${context.minitestClass}#${[...context.minitestChain, fact.name].join(" ")}`;
   tests.push(fact);
 }
 function exampleFact(name2, description, node, block, metadata2, inherited) {
@@ -4289,6 +4304,11 @@ function metadataSkips(node) {
     if ((key === "skip" || key === "pending") && value !== "false") skips.push(key);
     else if (key === "if" || key === "unless") skips.push(`${key}:`);
   }
+  for (const arg of argsOf(node)) {
+    if (arg.type !== "simple_symbol") continue;
+    const name2 = arg.text.replace(/^:/, "");
+    if (name2 === "skip" || name2 === "pending") skips.push(name2);
+  }
   return skips;
 }
 function pairsOf(node) {
@@ -4303,13 +4323,23 @@ function pairsOf(node) {
 }
 function bodySkips(body2) {
   const skips = [];
-  const visit = (node) => {
-    const name2 = methodName(node);
-    if ((node.type === "call" || node.type === "identifier") && (name2 === "skip" || name2 === "pending"))
-      skips.push(name2);
-    for (const child of node.namedChildren) if (child) visit(child);
+  const visit = (node, scopes) => {
+    if (node.type === "assignment") {
+      const left = node.childForFieldName("left");
+      if (left?.type === "identifier") scopes.at(-1)?.add(left.text);
+    }
+    const local = node.type === "do_block" || node.type === "block" || node.type === "lambda" ? [...scopes, /* @__PURE__ */ new Set()] : scopes;
+    if (node.type === "call") {
+      const name2 = methodName(node);
+      if (name2 === "skip" || name2 === "pending") skips.push(name2);
+    } else if (node.type === "identifier") {
+      const name2 = node.text;
+      if ((name2 === "skip" || name2 === "pending") && !scopes.some((scope) => scope.has(name2)))
+        skips.push(name2);
+    }
+    for (const child of node.namedChildren) if (child) visit(child, local);
   };
-  visit(body2);
+  visit(body2, [/* @__PURE__ */ new Set()]);
   return [...new Set(skips)];
 }
 function bodyFacts(body2) {
