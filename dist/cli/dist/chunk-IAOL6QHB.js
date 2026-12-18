@@ -939,6 +939,22 @@ function canonical(path) {
     return path;
   }
 }
+function owningPackages(packages, root, files) {
+  const base = canonical(root);
+  const dirs = packages.map((pkg) => ({ name: pkg.name, dir: canonical(dirname(pkg.manifestPath)) }));
+  const owned = /* @__PURE__ */ new Set();
+  for (const file of new Set(files.map((file2) => canonical(join(base, file2))))) {
+    let owner;
+    for (const pkg of dirs) {
+      const rest = relative(pkg.dir, file);
+      if (rest.startsWith("..") || isAbsolute(rest)) continue;
+      if (!owner || pkg.dir.length > owner.dir.length) owner = pkg;
+    }
+    if (!owner) return "could not map changed Rust files to Cargo packages";
+    owned.add(owner.name);
+  }
+  return owned;
+}
 function modulePath(targetRoot, file) {
   if (file === targetRoot) return "";
   const base = dirname(targetRoot);
@@ -1056,25 +1072,12 @@ function runRustCensus(request) {
       return unverified("could not map changed Rust files to Cargo packages");
     const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
     if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
-    const packageDirs = parsedMetadata.data.packages.map((pkg) => ({
-      name: pkg.name,
-      dir: canonical(dirname(pkg.manifest_path))
-    }));
-    const packages = /* @__PURE__ */ new Set();
-    for (const file of new Set(
-      [...request.files, ...request.scopeFiles ?? []].map(
-        (file2) => canonical(join(request.root, file2))
-      )
-    )) {
-      let owner;
-      for (const pkg of packageDirs) {
-        const rest = relative(pkg.dir, file);
-        if (rest.startsWith("..") || isAbsolute(rest)) continue;
-        if (!owner || pkg.dir.length > owner.dir.length) owner = pkg;
-      }
-      if (!owner) return unverified("could not map changed Rust files to Cargo packages");
-      packages.add(owner.name);
-    }
+    const packages = owningPackages(
+      parsedMetadata.data.packages.map((pkg) => ({ name: pkg.name, manifestPath: pkg.manifest_path })),
+      request.root,
+      [...request.files, ...request.scopeFiles ?? []]
+    );
+    if (typeof packages === "string") return unverified(packages);
     const common = [
       ...packages.size ? [...packages].sort().flatMap((name2) => ["-p", name2]) : ["--workspace"],
       "--tool-config-file",

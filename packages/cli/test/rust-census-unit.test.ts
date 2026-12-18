@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
   findRustProject,
   modulePath,
   nextestConfigRefusal,
+  owningPackages,
   parseJunit,
   toolConfig,
 } from "../src/languages/rust/census.js";
@@ -103,6 +104,34 @@ describe("nextest configuration refusals", () => {
     ).toBeNull();
     expect(nextestConfigRefusal("[profile.ci]\nretries = 2\n")).toBeNull();
   });
+});
+
+describe("Rust package ownership", () => {
+  it.skipIf(process.platform === "win32")(
+    "maps changed files through an aliased root and takes the longest package prefix",
+    () => {
+      const real = mkdtempSync(join(tmpdir(), "sniff-rust-ownership-"));
+      const alias = `${real}-link`;
+      symlinkSync(real, alias, "dir");
+      try {
+        mkdirSync(join(real, "crates", "a"), { recursive: true });
+        const packages = [
+          { name: "a", manifestPath: join(real, "crates", "a", "Cargo.toml") },
+          { name: "root", manifestPath: join(real, "Cargo.toml") },
+        ];
+        expect(owningPackages(packages, alias, ["crates/a/tests/a.rs"])).toEqual(new Set(["a"]));
+        expect(
+          owningPackages(packages, alias, ["crates/a/tests/missing.rs", "src/lib.rs"]),
+        ).toEqual(new Set(["a", "root"]));
+        expect(owningPackages(packages, alias, ["../elsewhere/a.rs"])).toBe(
+          "could not map changed Rust files to Cargo packages",
+        );
+      } finally {
+        rmSync(alias, { force: true });
+        rmSync(real, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("Rust test attribution", () => {

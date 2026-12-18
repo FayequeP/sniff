@@ -158,6 +158,30 @@ function canonical(path: string): string {
   }
 }
 
+export function owningPackages(
+  packages: readonly { name: string; manifestPath: string }[],
+  root: string,
+  files: readonly string[],
+): Set<string> | string {
+  const base = canonical(root);
+  const dirs = packages.map((pkg) => ({
+    name: pkg.name,
+    dir: canonical(dirname(pkg.manifestPath)),
+  }));
+  const owned = new Set<string>();
+  for (const file of new Set(files.map((file) => canonical(join(base, file))))) {
+    let owner: { name: string; dir: string } | undefined;
+    for (const pkg of dirs) {
+      const rest = relative(pkg.dir, file);
+      if (rest.startsWith("..") || isAbsolute(rest)) continue;
+      if (!owner || pkg.dir.length > owner.dir.length) owner = pkg;
+    }
+    if (!owner) return "could not map changed Rust files to Cargo packages";
+    owned.add(owner.name);
+  }
+  return owned;
+}
+
 export function modulePath(targetRoot: string, file: string): string | null {
   if (file === targetRoot) return "";
   const base = dirname(targetRoot);
@@ -297,25 +321,15 @@ export function runRustCensus(request: CensusRequest): RustRun {
       return unverified("could not map changed Rust files to Cargo packages");
     const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
     if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
-    const packageDirs = parsedMetadata.data.packages.map((pkg) => ({
-      name: pkg.name,
-      dir: canonical(dirname(pkg.manifest_path)),
-    }));
-    const packages = new Set<string>();
-    for (const file of new Set(
-      [...request.files, ...(request.scopeFiles ?? [])].map((file) =>
-        canonical(join(request.root, file)),
-      ),
-    )) {
-      let owner: { name: string; dir: string } | undefined;
-      for (const pkg of packageDirs) {
-        const rest = relative(pkg.dir, file);
-        if (rest.startsWith("..") || isAbsolute(rest)) continue;
-        if (!owner || pkg.dir.length > owner.dir.length) owner = pkg;
-      }
-      if (!owner) return unverified("could not map changed Rust files to Cargo packages");
-      packages.add(owner.name);
-    }
+    const packages = owningPackages(
+      parsedMetadata.data.packages.map((pkg) => ({
+        name: pkg.name,
+        manifestPath: pkg.manifest_path,
+      })),
+      request.root,
+      [...request.files, ...(request.scopeFiles ?? [])],
+    );
+    if (typeof packages === "string") return unverified(packages);
     const common = [
       ...(packages.size ? [...packages].sort().flatMap((name) => ["-p", name]) : ["--workspace"]),
       "--tool-config-file",
