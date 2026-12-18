@@ -1,6 +1,7 @@
+import { jvmAdapter } from "./jvm/index.js";
 import type { AdapterLanguage, LanguageAdapter } from "./types.js";
 
-export const ADAPTERS: LanguageAdapter[] = [];
+export const ADAPTERS: LanguageAdapter[] = [jvmAdapter];
 
 export function adapterFor(path: string): LanguageAdapter | undefined {
   const dot = path.lastIndexOf(".");

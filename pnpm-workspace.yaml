@@ -3,3 +3,5 @@ packages:
 allowBuilds:
   esbuild: false
   tree-sitter-rust: false
+  tree-sitter-java: false
+  "@tree-sitter-grammars/tree-sitter-kotlin": false

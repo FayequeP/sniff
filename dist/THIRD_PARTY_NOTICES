@@ -1542,7 +1542,11 @@ Input: @sniffci/cli@1.1.1/src/gate.ts
 Input: @sniffci/cli@1.1.1/src/hook.ts
 Input: @sniffci/cli@1.1.1/src/init.ts
 Input: @sniffci/cli@1.1.1/src/languages/index.ts
+Input: @sniffci/cli@1.1.1/src/languages/jvm/config.ts
+Input: @sniffci/cli@1.1.1/src/languages/jvm/index.ts
+Input: @sniffci/cli@1.1.1/src/languages/jvm/scan.ts
 Input: @sniffci/cli@1.1.1/src/languages/rust/scan.ts
+Input: @sniffci/cli@1.1.1/src/languages/tree-sitter.ts
 Input: @sniffci/cli@1.1.1/src/languages/worker.ts
 Input: @sniffci/cli@1.1.1/src/main.ts
 Input: @sniffci/cli@1.1.1/src/mcp.ts

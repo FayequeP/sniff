@@ -7,8 +7,8 @@ import type { WeakeningFinding } from "../verdict.js";
 import type { LooseningFact } from "../weakening/loosening.js";
 import type { Workspace } from "../workspace.js";
 
-export type AdapterLanguage = "rust";
-export type AdapterRunner = "nextest";
+export type AdapterLanguage = "rust" | "jvm";
+export type AdapterRunner = "nextest" | "junit";
 
 export interface TestFacts {
   name: string;
@@ -16,6 +16,7 @@ export interface TestFacts {
   hash: string;
   assertions: number;
   skips: string[];
+  conditions?: string[];
   expectsPanic?: boolean;
   params: { group: string; rows: { key: string; skips: string[] }[] | null }[];
   patterns: LooseningFact[];
