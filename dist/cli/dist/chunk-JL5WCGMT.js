@@ -941,7 +941,10 @@ function canonical(path) {
 }
 function owningPackages(packages, root, files) {
   const base = canonical(root);
-  const dirs = packages.map((pkg) => ({ name: pkg.name, dir: canonical(dirname(pkg.manifestPath)) }));
+  const dirs = packages.map((pkg) => ({
+    name: pkg.name,
+    dir: canonical(dirname(pkg.manifestPath))
+  }));
   const owned = /* @__PURE__ */ new Set();
   for (const file of new Set(files.map((file2) => canonical(join(base, file2))))) {
     let owner;
@@ -1073,7 +1076,10 @@ function runRustCensus(request) {
     const parsedMetadata = Metadata.safeParse(JSON.parse(metadata.stdout));
     if (!parsedMetadata.success) return unverified("cargo metadata returned an unexpected format");
     const packages = owningPackages(
-      parsedMetadata.data.packages.map((pkg) => ({ name: pkg.name, manifestPath: pkg.manifest_path })),
+      parsedMetadata.data.packages.map((pkg) => ({
+        name: pkg.name,
+        manifestPath: pkg.manifest_path
+      })),
       request.root,
       [...request.files, ...request.scopeFiles ?? []]
     );

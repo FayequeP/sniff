@@ -9,7 +9,7 @@ import {
   isDefaultJsTest,
   isScriptLanguage,
   isTestRunnerConfig
-} from "./chunk-IAOL6QHB.js";
+} from "./chunk-JL5WCGMT.js";
 import {
   PYTEST_CONFIGS,
   discover,
